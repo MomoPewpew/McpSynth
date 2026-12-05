@@ -130,18 +130,21 @@ def stop() -> str:
 
 
 @mcp.tool(structured_output=False)
-def save_preset(patch: dict[str, Any], name: Optional[str] = None, overwrite: bool = False) -> str:
+def save_preset(patch: dict[str, Any], name: Optional[str] = None, overwrite: bool = False,
+                folder: Optional[str] = None) -> str:
     """Save a patch straight into the user's library (the plugin's left list). Normally the USER saves from the
-    plugin's test bin; use this only when they ask you to save something directly."""
+    plugin's test bin; use this only when they ask you to save something directly. folder: optional library
+    folder, e.g. "stranger things" or "pads/dark" (created if missing)."""
     try:
-        return json.dumps({"ok": True, "path": studio.save_preset(patch, name, overwrite)})
+        return json.dumps({"ok": True, "path": studio.save_preset(patch, name, overwrite, folder)})
     except (studio.PatchError, ValueError, FileExistsError) as e:
         return _errors(e)
 
 
 @mcp.tool(structured_output=False)
 def list_presets() -> str:
-    """List presets: 'library/...' = the user's saved presets (shown in the plugin), 'repo/...' = examples/demos."""
+    """List presets: 'library/...' = the user's saved presets (shown in the plugin; may be in user-made folders,
+    e.g. 'library/pads/dark-pad.json'), 'repo/...' = examples/demos."""
     return json.dumps(studio.list_presets(), indent=1)
 
 

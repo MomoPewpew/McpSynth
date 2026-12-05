@@ -10,7 +10,7 @@
 4. The agent can see what's in each test bin and which preset is loaded, so "make 3 versions of the third melody
    with different filter levels" works: it reads that patch and writes variations back into the bin.
 5. **Save** (💾) moves a test preset into the shared **library** (left side, with search) and keeps it loaded.
-   **Reject** (✕) removes it from the test bin.
+   **Reject** (👎) removes it from the test bin.
 
 The plugin UI is deliberately minimal: library | test bin, a loaded-preset header, nothing else. Sound design
 happens through the agent.

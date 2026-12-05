@@ -7,6 +7,7 @@
 //! - GUI (editor.rs): reads the worker's snapshot, performs user actions (load / save / reject / rename).
 
 mod editor;
+mod focus;
 pub mod protocol;
 
 use mcpsynth_core::{compile, CompiledPatch, Patch, Synth};
@@ -39,7 +40,10 @@ pub struct PersistState {
 /// What the worker last saw on disk, for the GUI.
 #[derive(Default, Clone)]
 pub struct Snapshot {
+    /// library presets; `file` is the path relative to the library ("pads/dark.json")
     pub library: Vec<Entry>,
+    /// library folders, relative paths, including empty ones
+    pub folders: Vec<String>,
     pub test: Vec<Entry>,
     pub unsupported: Vec<String>,
     pub error: Option<String>,
@@ -189,7 +193,7 @@ fn worker_loop(shared: Arc<Shared>, mut patch_tx: rtrb::Producer<PatchBox>, mut 
         let dirty = shared.dirty.swap(false, Ordering::Relaxed);
         if dirty || last_poll.elapsed() >= Duration::from_millis(400) {
             last_poll = Instant::now();
-            let library = lib_cache.list(&protocol::library_dir());
+            let (library, folders) = lib_cache.list_tree(&protocol::library_dir());
             let test = test_cache.list(&protocol::test_dir(&id));
             if dirty || last_beat.elapsed() >= Duration::from_secs(2) {
                 last_beat = Instant::now();
@@ -208,7 +212,7 @@ fn worker_loop(shared: Arc<Shared>, mut patch_tx: rtrb::Producer<PatchBox>, mut 
                     let _ = protocol::write_atomic(&protocol::instance_dir(&id).join("instance.json"), &s);
                 }
             }
-            *shared.snapshot.lock().unwrap() = Snapshot { library, test, unsupported: unsupported.clone(), error: error.clone() };
+            *shared.snapshot.lock().unwrap() = Snapshot { library, folders, test, unsupported: unsupported.clone(), error: error.clone() };
         }
         std::thread::sleep(Duration::from_millis(50));
     }

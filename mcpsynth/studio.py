@@ -111,14 +111,20 @@ def analyze_file(path: str) -> dict:
     return analyze(x[:2], sr)
 
 
-def save_preset(patch, name: str | None = None, overwrite: bool = False) -> str:
-    """Save into the shared library (~/.mcpsynth/library), which the plugin shows on its left side."""
+def save_preset(patch, name: str | None = None, overwrite: bool = False, folder: str | None = None) -> str:
+    """Save into the shared library (~/.mcpsynth/library), which the plugin shows on its left side.
+    folder: optional library folder such as "stranger things" or "pads/dark" (created if missing)."""
     from .instances import library_dir
 
     p = parse_patch(patch)
     if name:
         p = p.model_copy(update={"name": name})
     d = library_dir()
+    if folder:
+        parts = [s.strip() for s in folder.replace("\\", "/").split("/") if s.strip()]
+        if any(s in ("..", ".") or s.startswith(".") for s in parts):
+            raise ValueError("folder must be a plain relative path like 'pads' or 'pads/dark'")
+        d = d.joinpath(*parts)
     d.mkdir(parents=True, exist_ok=True)
     path = d / f"{slugify(p.name)}.json"
     if path.exists() and not overwrite:
@@ -137,7 +143,9 @@ def list_presets() -> list[dict]:
     """The user's library (shown in the plugin) plus the repo's example/demo presets."""
     out = []
     for root_name, root in _preset_roots().items():
-        files = sorted(root.glob("*.json")) if root_name == "library" else sorted(root.rglob("*.json"))
+        files = sorted(root.rglob("*.json"))
+        if root_name == "library":  # skip hidden folders such as .trash
+            files = [f for f in files if not any(part.startswith(".") for part in f.relative_to(root).parts)]
         for f in files:
             path = f"{root_name}/{f.relative_to(root)}"
             try:

@@ -32,7 +32,10 @@ Each instance has a **test bin** (right side) and shows the shared **library** (
 - "Make 3 versions of the third melody": `get_instance("synth 14")` returns the test bin in the order the user
   sees it (`index` 1, 2, 3…) with full patches; base the variations on that patch and send them back.
 - `loaded` says what the user currently has loaded; `rejected` lists presets they dismissed: learn from it.
-- The **user** saves keepers from the plugin (moves them to the library). Only use `save_preset` when asked.
+- The **user** saves keepers from the plugin (moves them to the library). Only use `save_preset` when asked;
+  it takes an optional `folder` ("stranger things", "pads/dark"). The library can have user-made folders, so
+  `list_presets` paths may look like `library/pads/dark-pad.json`. The user can also rename presets in the
+  plugin (test bin too), so match by `get_instance` index, not by the name you gave.
 - **The plugin's engine is still being ported.** `unsupported_in_plugin` (from `list_instances`/`send_to_instance`)
   lists patch features the plugin ignores for now (currently: filters, mod envelopes, LFOs, modulation, voice
   modes/glide, effects). When your patches rely on those, tell the user they will sound different live than in your

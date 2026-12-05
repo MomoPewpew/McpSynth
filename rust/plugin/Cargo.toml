@@ -15,3 +15,8 @@ nih_plug_egui = { git = "https://github.com/robbert-vdh/nih-plug.git" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rtrb = "0.3"
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }  # export dialog (xdg desktop portal on Linux)
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# keyboard focus for text fields (baseview's X11 focus() is unimplemented; hosts like Ardour eat key presses)
+x11rb = "0.13"

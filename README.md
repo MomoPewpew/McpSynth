@@ -54,7 +54,7 @@ Tools: `synth_guide`, `validate_patch`, `render`, `render_batch`, `analyze_wav`,
 
 A VST3/CLAP plugin built with [nih-plug](https://github.com/robbert-vdh/nih-plug): a minimal UI with your
 saved **library** on the left (searchable) and a **test bin** on the right that your agent fills. Click to
-audition live in the DAW, **Save** to keep, **✕** to reject. Each instance has a name (e.g. `synth 13`) that you
+audition live in the DAW, 💾 to save, 👎 to reject. The library can have folders (drag presets onto them); a slow second click on a row renames it; hovering a library row reveals export and delete (deleted items go to `library/.trash/`). Each instance has a name (e.g. `synth 13`) that you
 use when talking to the agent. Plan and protocol: [docs/PLUGIN_PLAN.md](docs/PLUGIN_PLAN.md).
 
 ```bash

@@ -1,6 +1,6 @@
 """Agent side of the plugin file protocol (mirror of rust/plugin/src/protocol.rs, see docs/PLUGIN_PLAN.md).
 
-~/.mcpsynth/library/*.json                 saved presets (plugin: left list)
+~/.mcpsynth/library/**/*.json              saved presets (plugin: left list; user-made folders)
 ~/.mcpsynth/instances/<id>/instance.json   heartbeat + state, written by each plugin instance
 ~/.mcpsynth/instances/<id>/test/*.json     test bin (plugin: right list), written here
 ~/.mcpsynth/instances/<id>/rejected/*.json presets the user rejected in the plugin
