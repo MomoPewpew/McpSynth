@@ -18,7 +18,8 @@ the **spectrogram image** returned by `render`, the **analysis numbers**, and **
 6. Change one or two things per iteration and re-render. Stop when it matches the intent; don't polish forever.
 7. For a set of N sounds: use `render_batch` and compare them on the contact sheet. Then `save_preset`
    into one folder per request, with a `description` that says what the sound is for.
-8. Offer to `play` the results to the user and ask which directions to pursue.
+8. Offer to `play` the results to the user (pass several paths to play them in sequence; `stop` ends playback)
+   and ask which directions to pursue.
 
 ### Making N variations that belong together
 
@@ -133,12 +134,12 @@ Or pass explicit `notes`.
   Below 1.0 means energy sits under the played pitch (e.g. a -12 st sub layer).
 - `spectral_centroid_hz`: absolute brightness in Hz; useful to compare iterations of the same patch and preview.
 - `centroid_over_time_hz`: 8 snapshots. A filter/timbre sweep shows up here.
-- `band_energy_pct`: where the energy sits. Pads usually have most of it in bass/low_mid/mid; >35% above 4 kHz is often harsh, >70% in low_mid is often muddy.
+- `band_energy_pct`: where the energy sits. Pads usually have most of it in bass/low_mid/mid; >35% above 4 kHz is often harsh.
 - `attack_ms`: time to 90% of the first note's peak. `transient_db`: how much the start pokes out over the sustain.
 - `brightness_movement` (CV of centroid) and `level_movement_db`: how much the sound evolves.
 - `tail_s`: time after the last note-off until -60 dB.
 - `stereo_correlation`: 1 = mono, 0.3-0.7 = wide, <0 = phase problems.
-- `noisiness`: spectral flatness, 0 tonal → 1 white noise. `periodicity`: ~1 = clean pitch, low = noisy, inharmonic or dense.
+- `noisiness`: spectral flatness inside the band the sound occupies. Tonal sounds ≈ 0.00-0.01, band-passed noise ≈ 0.1-0.2, pink ≈ 0.18, white ≈ 0.56 (the practical maximum). Descriptor: >0.08 noisy, >0.02 breathy. `periodicity`: ~1 = clean pitch, low = noisy, inharmonic or dense.
 - `descriptors`: plain-language summary. Check them against your intent.
 
 **In the spectrogram:** horizontal lines are partials (evenly spaced = harmonic; irregular = inharmonic/bell).
@@ -168,7 +169,7 @@ The top panel shows level per channel; L and R lines that differ a lot = wide st
 - Levels add up: 4 chord notes × 3 oscillators × unison gets loud. Watch `peak_dbfs`; use `level_hint_db`.
 - `drive_db` and high resonance raise loudness and harshness.
 - Unison detune above ~40 cents sounds out of tune unless that's the point.
-- Lots of reverb on a dark pad = mud (watch low_mid %). Add an `eq` low_cut 80-150 Hz before or after the reverb.
+- Lots of reverb on a dark pad = mud. Add an `eq` low_cut 80-150 Hz before or after the reverb.
 - FM index > 8 or the `digital` table → harsh highs. Check presence/air %.
 - Short notes (plucks preview) never reach the sustain of slow-attack patches: they will be quiet. That's expected.
 - Same patch + same seed = identical audio. Change `seed` for a different random variant.

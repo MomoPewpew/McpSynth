@@ -143,12 +143,63 @@ def load_preset(path: str) -> dict:
     return json.loads(f.read_text())
 
 
-def play(path: str) -> str:
-    for cmd in (["pw-play"], ["paplay"], ["aplay", "-q"], ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet"]):
+_PLAYERS = (["pw-play"], ["paplay"], ["aplay", "-q"], ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet"])
+_playback: dict = {"cancel": None, "proc": None}
+
+
+def _player() -> list[str]:
+    for cmd in _PLAYERS:
         if shutil.which(cmd[0]):
-            subprocess.Popen(cmd + [path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            return f"playing with {cmd[0]}"
+            return cmd
     raise RuntimeError("no audio player found (tried pw-play, paplay, aplay, ffplay)")
+
+
+def stop() -> str:
+    """Stop the current playlist, if any."""
+    cancel, proc = _playback["cancel"], _playback["proc"]
+    if cancel is None:
+        return "nothing playing"
+    cancel.set()
+    if proc is not None and proc.poll() is None:
+        proc.terminate()
+    return "stopped"
+
+
+def play(paths: str | list[str], gap_s: float = 0.6, wait: bool = False) -> str:
+    """Play WAVs one after another (never overlapping). A new call stops the previous playlist.
+    wait=False returns immediately (server); wait=True blocks until done (CLI)."""
+    import threading
+
+    paths = [paths] if isinstance(paths, str) else list(paths)
+    for p in paths:
+        if not Path(p).is_file():
+            raise FileNotFoundError(f"no such file: {p}")
+    cmd = _player()
+    stop()
+    cancel = threading.Event()
+    _playback["cancel"] = cancel
+
+    def run():
+        for i, p in enumerate(paths):
+            if cancel.is_set():
+                break
+            proc = subprocess.Popen(cmd + [p], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            _playback["proc"] = proc
+            proc.wait()
+            if i < len(paths) - 1 and cancel.wait(gap_s):
+                break
+
+    if wait:
+        run()
+        return "done"
+    threading.Thread(target=run, daemon=True).start()
+    def dur(p):
+        sr, data = wavfile.read(p, mmap=True)
+        return len(data) / sr
+
+    total = sum(dur(p) for p in paths)
+    order = "; ".join(f"{i + 1}. {Path(p).name}" for i, p in enumerate(paths))
+    return f"playing {len(paths)} file(s) with {cmd[0]}, ~{total + gap_s * (len(paths) - 1):.0f} s total: {order}"
 
 
 def previews() -> dict:

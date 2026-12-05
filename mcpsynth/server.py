@@ -29,12 +29,12 @@ def _errors(e: Exception) -> str:
 
 def _compact(r: dict) -> dict:
     a = r["analysis"]
-    keys = ("loudness_lufs", "peak_dbfs", "spectral_centroid_hz", "attack_ms", "tail_s", "stereo_correlation",
-            "brightness_movement", "descriptors", "warnings")
+    keys = ("loudness_lufs", "level_hint_db", "peak_dbfs", "brightness_ratio", "spectral_centroid_hz", "attack_ms",
+            "tail_s", "stereo_correlation", "brightness_movement", "noisiness", "descriptors", "warnings")
     return {"name": r["name"], "wav": r["wav"], **{k: a.get(k) for k in keys}}
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 def synth_guide(section: str = "guide") -> str:
     """Read before designing sounds. section='guide' (workflow, reference, recipes, how to read analysis)
     or 'schema' (the full JSON Schema of a patch, for exact field names, ranges and defaults)."""
@@ -43,7 +43,7 @@ def synth_guide(section: str = "guide") -> str:
     return GUIDE.read_text()
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 def validate_patch(patch: dict[str, Any]) -> str:
     """Check a patch without rendering. Returns ok + the patch with all defaults filled in, or exact errors."""
     try:
@@ -52,7 +52,7 @@ def validate_patch(patch: dict[str, Any]) -> str:
         return _errors(e)
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 def render(patch: dict[str, Any], preview: str = "chord", notes: Optional[list[dict[str, Any]]] = None,
            include_image: bool = True) -> list:
     """Render a patch to WAV and return analysis numbers plus a spectrogram image (top: level in dBFS per
@@ -69,7 +69,7 @@ def render(patch: dict[str, Any], preview: str = "chord", notes: Optional[list[d
     return out
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 def render_batch(patches: list[dict[str, Any]], preview: str = "chord",
                  notes: Optional[list[dict[str, Any]]] = None) -> list:
     """Render several patches at once (e.g. a set of variations). Returns compact analysis per patch and ONE
@@ -82,7 +82,7 @@ def render_batch(patches: list[dict[str, Any]], preview: str = "chord",
     return out
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 def analyze_wav(path: str, include_image: bool = True) -> list:
     """Analyze any WAV file, e.g. a reference sound the user wants to approximate."""
     try:
@@ -108,16 +108,23 @@ def analyze_wav(path: str, include_image: bool = True) -> list:
     return out
 
 
-@mcp.tool()
-def play(path: str) -> str:
-    """Play a rendered WAV on the user's speakers so THEY can judge it. Ask for their opinion afterwards."""
+@mcp.tool(structured_output=False)
+def play(paths: list[str], gap_s: float = 0.6) -> str:
+    """Play one or more WAVs on the user's speakers, one after another (never overlapping), so THEY can judge.
+    Starting a new playback stops the current one. Tell the user the order, then ask for their opinion."""
     try:
-        return studio.play(path)
-    except RuntimeError as e:
+        return studio.play(paths, gap_s=gap_s)
+    except (RuntimeError, FileNotFoundError) as e:
         return str(e)
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
+def stop() -> str:
+    """Stop any playback started with play."""
+    return studio.stop()
+
+
+@mcp.tool(structured_output=False)
 def save_preset(patch: dict[str, Any], name: Optional[str] = None, folder: Optional[str] = None,
                 overwrite: bool = False) -> str:
     """Save a patch as presets/<folder>/<name>.json. Use a folder per request (e.g. 'space-scene')."""
@@ -127,13 +134,13 @@ def save_preset(patch: dict[str, Any], name: Optional[str] = None, folder: Optio
         return _errors(e)
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 def list_presets() -> str:
     """List saved presets (path, name, tags, description). presets/examples holds hand-made reference patches."""
     return json.dumps(studio.list_presets(), indent=1)
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 def load_preset(path: str) -> str:
     """Load a preset by its path relative to the presets folder (as list_presets shows it)."""
     try:

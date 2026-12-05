@@ -52,6 +52,22 @@ def loudness_lufs(x: np.ndarray, sr: int) -> float:
     return float(-0.691 + 10 * np.log10(z2.mean()))
 
 
+def _inband_flatness(f: np.ndarray, P: np.ndarray, w: np.ndarray) -> float:
+    """Spectral flatness measured only inside each frame's occupied band (5-95% of its energy, widened by
+    a factor 1.5 each side so a lone sine isn't 'flat'). Full-band flatness calls band-passed noise tonal
+    because the empty spectrum outside the band dominates."""
+    cum = np.cumsum(P, axis=0)
+    cum /= cum[-1:] + 1e-30
+    lo = f[np.argmax(cum >= 0.05, axis=0)] / 1.5
+    hi = f[np.argmax(cum >= 0.95, axis=0)] * 1.5
+    mask = (f[:, None] >= np.maximum(lo, f[1])) & (f[:, None] <= hi)
+    logp = np.where(mask, np.log(P + 1e-20), 0.0)
+    cnt = np.maximum(mask.sum(0), 1)
+    geo = np.exp(logp.sum(0) / cnt)
+    ari = np.where(mask, P, 0.0).sum(0) / cnt
+    return float(((geo / (ari + 1e-20)) * w).sum())
+
+
 def analyze(audio: np.ndarray, sr: int, notes: list | None = None) -> dict:
     """audio: (2, N) float. notes: list of Note (for attack / held-section / tail measures)."""
     x = np.asarray(audio, dtype=np.float64)
@@ -91,8 +107,7 @@ def analyze(audio: np.ndarray, sr: int, notes: list | None = None) -> dict:
     res["spectral_centroid_hz"] = round(float((cent * w).sum()))
     cum = np.cumsum(Pa.sum(1))
     res["rolloff85_hz"] = round(float(f[np.searchsorted(cum, 0.85 * cum[-1])]))
-    flat = np.exp(np.mean(np.log(Pa[1:] + 1e-20), 0)) / (np.mean(Pa[1:], 0) + 1e-20)
-    res["noisiness"] = round(float((flat * w).sum()), 3)  # spectral flatness: 0 tonal .. 1 white noise
+    res["noisiness"] = round(_inband_flatness(f, Pa, w), 3)  # 0 tonal .. 1 noise, within the occupied band
     tot = Pa.sum() + 1e-20
     res["band_energy_pct"] = {name: round(100 * float(Pa[(f >= lo) & (f < hi)].sum() / tot), 1) for name, lo, hi in BANDS}
 
@@ -178,7 +193,8 @@ def analyze(audio: np.ndarray, sr: int, notes: list | None = None) -> dict:
     lm = res.get("level_movement_db", 0)
     d.append("static timbre" if bm < 0.08 and lm < 1 else "gently moving" if bm < 0.25 and lm < 3 else "strongly evolving")
     d.append("narrow/mono" if corr > 0.95 else "moderately wide" if corr > 0.6 else "very wide")
-    d.append("noisy" if res["noisiness"] > 0.3 else "breathy" if res["noisiness"] > 0.1 else "tonal")
+    # calibrated: tonal sounds 0.00-0.01, band-passed noise 0.09-0.2, pink 0.18, white 0.56 (theoretical max ~0.56)
+    d.append("noisy" if res["noisiness"] > 0.08 else "breathy" if res["noisiness"] > 0.02 else "tonal")
     if res["tail_s"] > 2:
         d.append(f"long tail ({res['tail_s']} s)")
     res["descriptors"] = d

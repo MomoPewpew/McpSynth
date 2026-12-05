@@ -115,3 +115,13 @@ def test_analysis_basics():
     assert a["stereo_correlation"] > 0.99
     assert abs(a["spectral_centroid_hz"] - 440) < 30
     assert a["periodicity"] > 0.95
+
+
+def test_noisiness_separates_noise_from_tone():
+    from mcpsynth.studio import render_patch
+    tone = render_patch({"name": "t", "oscillators": [{"type": "va", "wave": "saw", "unison": {"voices": 5}}]},
+                        preview="single", image=False)["analysis"]
+    bp = render_patch({"name": "n", "oscillators": [{"type": "noise", "level_db": 0}],
+                       "filters": [{"type": "bandpass", "slope_db": 12, "cutoff_hz": 3000, "resonance": 0.5}]},
+                      preview="single", image=False)["analysis"]
+    assert "tonal" in tone["descriptors"] and "noisy" in bp["descriptors"]

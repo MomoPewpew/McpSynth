@@ -46,7 +46,7 @@ def main(argv=None):
                                       out_dir=args.out)
             print(json.dumps(res, indent=2))
             if args.play:
-                print(studio.play(res["wav"]), file=sys.stderr)
+                studio.play(res["wav"], wait=True)
         elif args.cmd == "batch":
             print(json.dumps(studio.render_batch([_load(p) for p in args.patches], preview=args.preview), indent=2))
         elif args.cmd == "validate":
