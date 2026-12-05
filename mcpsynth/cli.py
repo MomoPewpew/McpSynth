@@ -23,6 +23,7 @@ def main(argv=None):
     r.add_argument("-n", "--notes", help="JSON file with a note list (overrides --preview)")
     r.add_argument("-o", "--out", help="output folder (default: renders/)")
     r.add_argument("--play", action="store_true")
+    r.add_argument("--bpm", type=float, default=120.0, help="tempo for synced LFOs/delays")
 
     b = sub.add_parser("batch", help="render several patch files; writes a contact sheet")
     b.add_argument("patches", nargs="+")
@@ -43,7 +44,7 @@ def main(argv=None):
         if args.cmd == "render":
             notes = _load(args.notes) if args.notes else None
             res = studio.render_patch(_load(args.patch), preview=None if notes else args.preview, notes=notes,
-                                      out_dir=args.out)
+                                      out_dir=args.out, tempo_bpm=args.bpm)
             print(json.dumps(res, indent=2))
             if args.play:
                 studio.play(res["wav"], wait=True)

@@ -54,13 +54,15 @@ def validate_patch(patch: dict[str, Any]) -> str:
 
 @mcp.tool(structured_output=False)
 def render(patch: dict[str, Any], preview: str = "chord", notes: Optional[list[dict[str, Any]]] = None,
-           include_image: bool = True) -> list:
+           include_image: bool = True, tempo_bpm: float = 120.0) -> list:
     """Render a patch to WAV and return analysis numbers plus a spectrogram image (top: level in dBFS per
     channel; bottom: log-frequency spectrogram; green lines = note on, red dotted = note off).
-    preview: chord | single | low | drone | melody | bassline | plucks. Or pass notes:
-    [{"note": "C3" or 48, "start": s, "dur": s, "vel": 0..1}, ...] to play your own phrase."""
+    preview: chord | single | low | drone | melody | bassline | slides | plucks. Or pass notes:
+    [{"note": "C3" or 48, "start": s, "dur": s, "vel": 0..1}, ...] to play your own phrase (overlapping notes =
+    legato/slides in mono/legato voice modes). tempo_bpm drives synced LFOs and delays (previews are at 120)."""
     try:
-        r = studio.render_patch(patch, preview=None if notes else preview, notes=notes, image=include_image)
+        r = studio.render_patch(patch, preview=None if notes else preview, notes=notes, image=include_image,
+                                tempo_bpm=tempo_bpm)
     except (studio.PatchError, ValueError) as e:
         return [_errors(e)]
     out: list = [json.dumps({"ok": True, **{k: v for k, v in r.items() if k != "png"}}, indent=1)]
@@ -71,10 +73,13 @@ def render(patch: dict[str, Any], preview: str = "chord", notes: Optional[list[d
 
 @mcp.tool(structured_output=False)
 def render_batch(patches: list[dict[str, Any]], preview: str = "chord",
-                 notes: Optional[list[dict[str, Any]]] = None) -> list:
+                 notes: Optional[list[dict[str, Any]]] = None, tempo_bpm: float = 120.0) -> list:
     """Render several patches at once (e.g. a set of variations). Returns compact analysis per patch and ONE
     contact-sheet image with all spectrograms. Invalid patches report errors without stopping the others."""
-    b = studio.render_batch(patches, preview=None if notes else preview, notes=notes)
+    try:
+        b = studio.render_batch(patches, preview=None if notes else preview, notes=notes, tempo_bpm=tempo_bpm)
+    except ValueError as e:
+        return [_errors(e)]
     summary = [_compact(r) if "analysis" in r else r for r in b["results"]]
     out: list = [json.dumps({"results": summary}, indent=1)]
     if b["contact_sheet"]:

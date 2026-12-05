@@ -125,3 +125,73 @@ def test_noisiness_separates_noise_from_tone():
                        "filters": [{"type": "bandpass", "slope_db": 12, "cutoff_hz": 3000, "resonance": 0.5}]},
                       preview="single", image=False)["analysis"]
     assert "tonal" in tone["descriptors"] and "noisy" in bp["descriptors"]
+
+
+# ---------------------------------------------------------------- v0.2 features
+
+def inst_freq(x, t0, t1):
+    """Dominant frequency of x between t0 and t1 seconds (zero-crossing count of a near-sine)."""
+    seg = x[int(t0 * SR):int(t1 * SR)]
+    zc = np.nonzero((seg[:-1] < 0) & (seg[1:] >= 0))[0]
+    return (len(zc) - 1) / ((zc[-1] - zc[0]) / SR)
+
+
+def test_glide_moves_pitch_gradually():
+    p = P(voice={"mode": "legato", "glide_s": 0.2})
+    notes = [Note(note="A3", start=0, dur=0.6), Note(note="A4", start=0.5, dur=0.6)]  # overlapping -> slide
+    a = engine.render(p, notes)[0]
+    assert abs(inst_freq(a, 0.3, 0.45) - 220) < 3
+    mid = inst_freq(a, 0.52, 0.56)
+    assert 240 < mid < 420  # in transit
+    assert abs(inst_freq(a, 0.85, 1.05) - 440) < 4
+
+
+def test_legato_does_not_retrigger_but_mono_does():
+    env = {"amp": {"attack_s": 0.01, "decay_s": 0.2, "sustain": 0.3, "release_s": 0.1}}
+    notes = [Note(note="C4", start=0, dur=0.6), Note(note="D4", start=0.5, dur=0.6)]  # overlap
+    peak = lambda x, t0, t1: np.abs(x[int(t0 * SR):int(t1 * SR)]).max()
+    leg = engine.render(P(voice={"mode": "legato"}, envelopes=env), notes)[0]
+    mono = engine.render(P(voice={"mode": "mono"}, envelopes=env), notes)[0]
+    first = peak(leg, 0.0, 0.05)
+    assert abs(peak(leg, 0.52, 0.56) / first - 0.3) < 0.05   # stays at sustain: no retrigger
+    assert peak(mono, 0.505, 0.53) / first > 0.9             # re-attacks to full level
+
+
+def test_glide_requires_mono():
+    with pytest.raises(PatchError):
+        parse_patch({"oscillators": [{"type": "va"}], "voice": {"glide_s": 0.1}})
+
+
+def test_fixed_hz_ignores_note():
+    p = P(oscillators=[{"type": "va", "wave": "sine", "fixed_hz": 180, "random_phase": False}])
+    for nm in ("C2", "C5"):
+        a = engine.render(p, [Note(note=nm, dur=0.5)])[0]
+        assert abs(peak_freq(a) - 180) < 2
+
+
+def test_tempo_sync_lfo_and_delay():
+    from mcpsynth.schema import LFO
+    assert abs(engine.lfo_rate(LFO(sync="1/8"), 120) - 4.0) < 1e-9
+    assert abs(engine.lfo_rate(LFO(sync="1/4"), 90) - 1.5) < 1e-9
+    x = np.zeros((2, SR)); x[:, 0] = 1.0
+    y = fx.delay(Delay(type="delay", sync="1/8d", feedback=0, ping_pong=False, tone_hz=20000, mix=1.0), x, SR, 100)
+    assert abs(np.argmax(y[0]) - int(0.45 * SR)) <= 1  # dotted eighth at 100 bpm = 0.45 s
+
+
+def test_osc_amp_env_shapes_one_layer():
+    p = P(oscillators=[{"type": "va", "wave": "sine", "random_phase": False,
+                        "amp_env": {"attack_s": 0.001, "decay_s": 0.1, "sustain": 0.0, "release_s": 0.05}}],
+          envelopes={"amp": {"attack_s": 0.001, "sustain": 1.0, "release_s": 0.1}})
+    a = engine.render(p, [Note(note="A3", dur=1.0)])[0]
+    assert np.abs(a[int(0.5 * SR):int(0.6 * SR)]).max() < 0.01 * np.abs(a[:int(0.02 * SR)]).max()
+
+
+def test_reverb_does_not_ring():
+    from scipy.ndimage import median_filter
+    for size in (0.1, 0.5, 0.9):
+        x = np.zeros((2, SR * 2)); x[:, 0] = 1
+        y = fx.reverb(Reverb(type="reverb", decay_s=0.8, size=size, mix=1, predelay_ms=0), x, SR)[0]
+        f, p = signal.welch(y[int(0.15 * SR):int(0.6 * SR)], SR, nperseg=8192)
+        db_ = 10 * np.log10(p + 1e-30)
+        exc = (db_ - median_filter(db_, size=31))[(f > 150) & (f < 8000)]
+        assert exc.max() < 15  # decaying white noise scores ~10 on this measure

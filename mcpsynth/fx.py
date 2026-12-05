@@ -7,24 +7,28 @@ import math
 import numpy as np
 from scipy import signal
 
-from .schema import EQ, Chorus, Delay, Distortion, Reverb
+from .schema import EQ, Chorus, Delay, Distortion, Reverb, sync_seconds
 
 
-def tail_seconds(effects) -> float:
+def delay_time(e: Delay, bpm: float) -> float:
+    return min(sync_seconds(e.sync, bpm), 2.0) if e.sync else e.time_s
+
+
+def tail_seconds(effects, bpm: float = 120.0) -> float:
     t = 0.0
     for e in effects:
         if isinstance(e, Reverb):
             t += e.decay_s * 1.1 + e.predelay_ms / 1000
         elif isinstance(e, Delay) and e.feedback > 0:
-            t += e.time_s * (1 + math.log(1e-4) / math.log(e.feedback))
+            t += delay_time(e, bpm) * (1 + math.log(1e-4) / math.log(e.feedback))
         elif isinstance(e, Delay):
-            t += e.time_s
+            t += delay_time(e, bpm)
         elif isinstance(e, Chorus):
             t += 0.05
     return min(t, 30.0)
 
 
-def apply(e, x: np.ndarray, sr: int, seed: int) -> np.ndarray:
+def apply(e, x: np.ndarray, sr: int, seed: int, bpm: float = 120.0) -> np.ndarray:
     if isinstance(e, EQ):
         return eq(e, x, sr)
     if isinstance(e, Distortion):
@@ -32,7 +36,7 @@ def apply(e, x: np.ndarray, sr: int, seed: int) -> np.ndarray:
     if isinstance(e, Chorus):
         return chorus(e, x, sr)
     if isinstance(e, Delay):
-        return delay(e, x, sr)
+        return delay(e, x, sr, bpm)
     if isinstance(e, Reverb):
         return reverb(e, x, sr)
     raise ValueError(f"unknown effect {e}")
@@ -114,9 +118,9 @@ def _onepole(fc, sr):
     return np.array([1 - p]), np.array([1, -p])
 
 
-def delay(e: Delay, x, sr):
+def delay(e: Delay, x, sr, bpm: float = 120.0):
     n = x.shape[-1]
-    D = max(1, int(e.time_s * sr))
+    D = max(1, int(delay_time(e, bpm) * sr))
     b, a = _onepole(e.tone_hz, sr)
     w = np.zeros((2, n + D))  # w[:, i] = delay-line output at sample i
     zi = np.zeros((2, 1))
@@ -135,7 +139,8 @@ def delay(e: Delay, x, sr):
 
 # --------------------------------------------------------------------------- reverb (FDN)
 
-_FDN_MS = np.array([29.7, 37.1, 41.1, 43.7, 53.0, 59.9, 67.7, 73.1])
+_FDN_MS = np.array([23.1, 26.9, 29.7, 31.9, 37.1, 41.1, 43.7, 47.3,
+                    53.0, 56.3, 59.9, 63.1, 67.7, 71.3, 73.1, 79.7])
 _DIFF_MS = (4.8, 3.6, 12.7, 9.3)
 
 
@@ -173,20 +178,29 @@ def reverb(e: Reverb, x, sr):
     inj[: k // 2] = src[0] / np.sqrt(k / 2)
     inj[k // 2:] = src[1] / np.sqrt(k / 2)
 
-    L = int(lengths.max())
+    # Each line's delay is slowly modulated (different rate per line) so resonant modes keep moving instead of ringing.
+    depth = int(0.0012 * sr)  # 1.2 ms
+    rates = np.linspace(0.31, 1.13, k)
+    phases = np.arange(k) * 0.618
+    L = int(lengths.max()) + depth + 2
     s = np.zeros((k, n + L))  # line inputs (offset by L so negative indices are zero)
     y = np.zeros((k, n))       # line outputs
     b, a = _onepole(e.damping_hz, sr)
     zi = np.zeros((k, 1))
     for n0 in range(0, n, B):
         n1 = min(n0 + B, n)
+        t = np.arange(n0, n1) / sr
         for i in range(k):
-            y[i, n0:n1] = s[i, L + n0 - lengths[i]:L + n1 - lengths[i]]
+            m = depth * 0.5 * (1 + np.sin(2 * np.pi * (rates[i] * t + phases[i])))
+            pos = L + np.arange(n0, n1) - lengths[i] - m  # always < L + n0: only already-computed samples
+            i0 = pos.astype(np.int64)
+            fr = pos - i0
+            y[i, n0:n1] = s[i, i0] * (1 - fr) + s[i, i0 + 1] * fr
         damped, zi = signal.lfilter(b, a, y[:, n0:n1], axis=-1, zi=zi)
         s[:, L + n0:L + n1] = inj[:, n0:n1] + H @ (g[:, None] * damped)
 
-    signs_l = np.array([1, -1, 1, -1, 1, -1, 1, -1])
-    signs_r = np.array([1, 1, -1, -1, 1, 1, -1, -1])
+    signs_l = np.tile([1, -1], k // 2)
+    signs_r = np.tile([1, 1, -1, -1], k // 4)
     wl = signs_l @ y / np.sqrt(k)
     wr = signs_r @ y / np.sqrt(k)
     mid, side = (wl + wr) / 2, (wl - wr) / 2 * e.width

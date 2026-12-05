@@ -14,12 +14,32 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 SCHEMA_VERSION = "mcpsynth/0.1"
 
+SYNC_PATTERN = r"^[1-9][0-9]?/[1-9][0-9]?[dt]?$"
+SYNC_HELP = "Note length synced to tempo, e.g. '1/4', '1/8', '1/16', '1/8d' (dotted), '1/8t' (triplet), '2/1' (two bars)."
+
+
+def sync_seconds(sync: str, bpm: float) -> float:
+    """'1/8d' at 120 bpm -> 0.375 s. A whole note (1/1) = 4 beats."""
+    dotted, triplet = sync.endswith("d"), sync.endswith("t")
+    num, den = sync.rstrip("dt").split("/")
+    beats = 4 * int(num) / int(den)
+    beats *= 1.5 if dotted else (2 / 3 if triplet else 1)
+    return beats * 60.0 / bpm
+
 
 class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
 # --------------------------------------------------------------------------- oscillators
+
+class Envelope(Strict):
+    attack_s: float = Field(0.005, ge=0.0005, le=20)
+    decay_s: float = Field(0.3, ge=0.001, le=30)
+    sustain: float = Field(0.8, ge=0, le=1, description="Linear level held while the note is down.")
+    release_s: float = Field(0.3, ge=0.001, le=30)
+
+
 
 class Unison(Strict):
     voices: int = Field(1, ge=1, le=8, description="Stacked copies of this oscillator.")
@@ -34,6 +54,8 @@ class OscBase(Strict):
     pan: float = Field(0.0, ge=-1, le=1)
     unison: Unison = Field(default_factory=Unison)
     random_phase: bool = Field(True, description="Random start phase per note (more natural); false = phase 0 (punchier).")
+    fixed_hz: Optional[float] = Field(None, ge=1, le=20000, description="If set, ignore the played note and sound at this frequency (drum bodies, fixed tones). semitones/cents/pitch mods still apply.")
+    amp_env: Optional[Envelope] = Field(None, description="Own envelope for this oscillator's level (on top of envelopes.amp). E.g. a short body under a longer noise tail.")
 
 
 class VAOsc(OscBase):
@@ -68,6 +90,7 @@ class NoiseOsc(Strict):
     level_db: float = Field(-18.0, ge=-60, le=6)
     pan: float = Field(0.0, ge=-1, le=1)
     stereo: bool = Field(True, description="Independent noise per channel (wide) vs. mono.")
+    amp_env: Optional[Envelope] = Field(None, description="Own envelope for this oscillator's level (on top of envelopes.amp).")
 
 
 Oscillator = Annotated[Union[VAOsc, WavetableOsc, FMOsc, NoiseOsc], Field(discriminator="type")]
@@ -84,13 +107,6 @@ class Filter(Strict):
     key_track: float = Field(0.0, ge=0, le=1, description="1 = cutoff follows the played note fully (relative to C4).")
 
 
-class Envelope(Strict):
-    attack_s: float = Field(0.005, ge=0.0005, le=20)
-    decay_s: float = Field(0.3, ge=0.001, le=30)
-    sustain: float = Field(0.8, ge=0, le=1, description="Linear level held while the note is down.")
-    release_s: float = Field(0.3, ge=0.001, le=30)
-
-
 class Envelopes(Strict):
     amp: Envelope = Field(default_factory=Envelope, description="Hard-wired to the output level of each note.")
     env1: Optional[Envelope] = Field(None, description="Free modulation envelope (source 'env1').")
@@ -103,6 +119,7 @@ class LFO(Strict):
     phase: float = Field(0.0, ge=0, le=1, description="Start phase (ignored for random shapes).")
     fade_in_s: float = Field(0.0, ge=0, le=20, description="Depth ramps from 0 to full over this time after note start.")
     retrigger: bool = Field(False, description="true = restarts per note; false = one free-running LFO shared by all notes.")
+    sync: Optional[str] = Field(None, pattern=SYNC_PATTERN, description="Overrides rate_hz with one cycle per note length at the song tempo. " + SYNC_HELP)
 
 
 # --------------------------------------------------------------------------- modulation
@@ -162,6 +179,7 @@ class Chorus(Strict):
 class Delay(Strict):
     type: Literal["delay"]
     time_s: float = Field(0.375, ge=0.005, le=2.0)
+    sync: Optional[str] = Field(None, pattern=SYNC_PATTERN, description="Overrides time_s with a note length at the song tempo. " + SYNC_HELP)
     feedback: float = Field(0.4, ge=0, le=0.95)
     ping_pong: bool = True
     tone_hz: float = Field(5000.0, ge=200, le=20000, description="Lowpass in the feedback loop (darker repeats).")
@@ -183,6 +201,12 @@ Effect = Annotated[Union[EQ, Distortion, Chorus, Delay, Reverb], Field(discrimin
 
 # --------------------------------------------------------------------------- patch
 
+class Voice(Strict):
+    mode: Literal["poly", "mono", "legato"] = Field("poly", description="poly = every note is its own voice. mono = one voice, each note retriggers the envelopes. legato = one voice, overlapping notes do NOT retrigger (slides).")
+    glide_s: float = Field(0.0, ge=0, le=5, description="Portamento time (~99% of the way). Needs mode mono or legato.")
+    glide_mode: Literal["legato", "always"] = Field("legato", description="legato = glide only into overlapping notes (acid-style slides); always = glide into every note.")
+
+
 class Master(Strict):
     level_db: float = Field(-6.0, ge=-48, le=12)
     velocity_sensitivity: float = Field(0.5, ge=0, le=1)
@@ -197,6 +221,7 @@ class Patch(Strict):
     seed: int = Field(0, description="Seeds all randomness: same patch + same notes = identical audio.")
     oscillators: list[Oscillator] = Field(..., min_length=1, max_length=4)
     filters: list[Filter] = Field(default_factory=list, max_length=2, description="Applied in series.")
+    voice: Voice = Field(default_factory=Voice)
     envelopes: Envelopes = Field(default_factory=Envelopes)
     lfos: list[LFO] = Field(default_factory=list, max_length=4)
     modulation: list[Mod] = Field(default_factory=list, max_length=32)
@@ -216,6 +241,8 @@ class Patch(Strict):
     def _check_mods(self) -> "Patch":
         sources = set(MOD_SOURCES_STATIC) | {f"lfo{i + 1}" for i in range(len(self.lfos))}
         errors = []
+        if self.voice.glide_s > 0 and self.voice.mode == "poly":
+            errors.append("voice.glide_s: glide needs voice.mode 'mono' or 'legato'")
         for i, m in enumerate(self.modulation):
             where = f"modulation.{i}"
             if m.source not in sources:

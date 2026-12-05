@@ -54,15 +54,17 @@ def patch_to_dict(p: Patch) -> dict:
 
 
 def render_patch(patch, preview: str | None = None, notes: list | None = None, out_dir: Path | None = None,
-                 image: bool = True) -> dict:
+                 image: bool = True, tempo_bpm: float = 120.0) -> dict:
     """Validate, render, analyze; write WAV (+PNG, +JSON). Returns a result dict."""
     p = parse_patch(patch)
     nts = resolve_notes(preview, notes)
     t0 = time.perf_counter()
-    audio = engine.render(p, nts)
+    if not 20 <= tempo_bpm <= 300:
+        raise ValueError("tempo_bpm must be between 20 and 300")
+    audio = engine.render(p, nts, tempo_bpm)
     render_s = time.perf_counter() - t0
 
-    canon = json.dumps({"p": patch_to_dict(p), "n": [n.model_dump() for n in nts]}, sort_keys=True)
+    canon = json.dumps({"p": patch_to_dict(p), "n": [n.model_dump() for n in nts], "bpm": tempo_bpm}, sort_keys=True)
     h = hashlib.sha1(canon.encode()).hexdigest()[:8]
     out = Path(out_dir) if out_dir else RENDERS
     out.mkdir(parents=True, exist_ok=True)
@@ -81,12 +83,12 @@ def render_patch(patch, preview: str | None = None, notes: list | None = None, o
     return result
 
 
-def render_batch(patches: list, preview: str | None = None, notes: list | None = None) -> dict:
+def render_batch(patches: list, preview: str | None = None, notes: list | None = None, tempo_bpm: float = 120.0) -> dict:
     """Render several patches; returns per-patch results (or errors) and one contact-sheet PNG."""
     results, pngs, labels = [], [], []
     for i, pt in enumerate(patches):
         try:
-            r = render_patch(pt, preview=preview, notes=notes)
+            r = render_patch(pt, preview=preview, notes=notes, tempo_bpm=tempo_bpm)
             results.append(r)
             pngs.append(r["png"])
             labels.append(f"{i + 1}. {r['name']}")

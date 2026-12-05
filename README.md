@@ -12,9 +12,10 @@ before any real-time C++/Rust work starts:
 mcpsynth/
   schema.py    patch format (pydantic): units, ranges, defaults, mod matrix validation
   tables.py    band-limited wavetables, built per note (VA shapes are tables too)
-  engine.py    offline renderer: oscillators (va, wavetable, fm, noise), unison, filters,
-               envelopes, LFOs, mod matrix → stereo float audio. Deterministic per seed.
-  fx.py        eq, distortion (4x oversampled), chorus, delay, FDN reverb
+  engine.py    offline renderer: oscillators (va, wavetable, fm, noise; optional fixed pitch and own envelope),
+               unison, filters, envelopes, tempo-syncable LFOs, mod matrix, poly/mono/legato voices with glide
+               → stereo float audio. Deterministic per seed.
+  fx.py        eq, distortion (4x oversampled), chorus, tempo-syncable delay, 16-line modulated FDN reverb
   analysis.py  loudness (BS.1770), brightness, band energy, attack, movement, width, tail,
                plain-language descriptors and warnings
   plot.py      spectrogram + level image (the agent "looks" at sound), batch contact sheets
@@ -60,12 +61,14 @@ Tools: `synth_guide`, `validate_patch`, `render`, `render_batch`, `analyze_wav`,
 - **One engine, many oscillator types.** VA, wavetable and FM share an oscillator slot; noise too.
 - **Offline render = reference.** The future real-time plugin must reproduce this engine's output.
 
-## Known limitations of v0.1
+## Known limitations
 
 - Python, offline only (renders take ~0.2-1.5 s). No DAW plugin yet.
 - Filter modulation is computed in 64-sample blocks (may zipper with extreme, fast sweeps).
-- No glide, no cross-oscillator FM, no FM feedback, no granular/sample engine, no oscillator sync.
-- Analysis is coarse. It doesn't judge "beautiful", only shape and failures.
+- Mono/legato voices build their wavetables for the highest note reached, so wide glides lose some low-note harmonics,
+  and the formant table's vowels are computed for that pitch.
+- No cross-oscillator FM, FM feedback, oscillator sync, ring modulation, granular/sample or physical-modeling engines.
+- Analysis is coarse and its thresholds are calibrated on a few dozen sounds. It judges shape and failures, not beauty.
 
 ## Next steps
 

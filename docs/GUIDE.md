@@ -35,6 +35,7 @@ Tie the set together with shared choices: the same reverb character, a similar t
   "schema": "mcpsynth/0.1",
   "name": "Nebula Drift", "description": "slow dark pad for space scenes", "tags": ["pad", "space"],
   "seed": 0,
+  "voice":       {"mode": "poly", "glide_s": 0, "glide_mode": "legato"},
   "oscillators": [ {…}, … ],        // 1-4, summed
   "filters":     [ {…}, … ],        // 0-2, in series, per note
   "envelopes":   {"amp": {…}, "env1": {…}, "env2": {…}},
@@ -62,6 +63,12 @@ Use `synth_guide(section="schema")` for the exact JSON Schema.
 | unison.detune_cents | 0..100 total spread | 10 |
 | unison.spread | 0..1 stereo | 0.5 |
 | random_phase | bool | true |
+| fixed_hz | 1..20000 Hz, optional | none (follows the note) |
+| amp_env | envelope, optional | none |
+
+- `fixed_hz`: the oscillator ignores the played note (drum bodies, fixed resonances). semitones/cents/pitch mods still apply on top.
+- `amp_env`: the oscillator's own level envelope, multiplied with `envelopes.amp`. Use it for layers that must decay at
+  a different speed, e.g. a 80 ms snare body under a 250 ms noise tail, or a short click on a long pad.
 
 - **va**: `wave` saw | square | triangle | sine | pulse; `pulse_width` 0.05..0.95 (pulse only).
 - **wavetable**: `table` + `position` 0..1. Tables:
@@ -78,6 +85,13 @@ Use `synth_guide(section="schema")` for the exact JSON Schema.
   index driven by a decaying envelope (`env1 → oscN.index`), so the sound starts bright and mellows.
 - **noise**: `color` white | pink | brown; `stereo` bool. Through a resonant bandpass = wind, breath, ocean.
 
+### Voice
+`mode`: `poly` (default; every note is its own voice) · `mono` (one voice, last note wins, every note retriggers the
+envelopes) · `legato` (one voice; a note that starts before the previous one ends does NOT retrigger: slides).
+`glide_s` 0..5: portamento time (needs mono or legato). `glide_mode`: `legato` = glide only into overlapping notes
+(acid / 808 slides, controlled by which notes overlap), `always` = glide into every note.
+To make a slide in your own `notes`, let a note's `dur` extend past the next note's `start`.
+
 ### Filters
 `type` lowpass | highpass | bandpass | notch; `slope_db` 12 | 24; `cutoff_hz` 20..20000 (2000);
 `resonance` 0..1 (0.1; ≥0.7 is a pronounced whistle); `drive_db` 0..36 (pre-filter saturation; raises loudness);
@@ -89,7 +103,8 @@ Decay and release are exponential; the stated time is when ~99% of the change is
 
 ### LFOs
 `shape` sine | triangle | saw | square | sample_hold | smooth_random; `rate_hz` 0.01..50 (1);
-`phase` 0..1; `fade_in_s`; `retrigger` (false = one free LFO shared by all notes, true = per note, which
+`phase` 0..1; `fade_in_s`; `sync` (e.g. `"1/8"`, `"1/16"`, `"1/8d"` dotted, `"1/4t"` triplet, `"2/1"` = two bars;
+overrides rate_hz, follows the song tempo); `retrigger` (false = one free LFO shared by all notes, true = per note, which
 also makes `smooth_random` differ per note: organic).
 
 ### Modulation
@@ -117,13 +132,15 @@ Several mods on one target add up. An envelope with amount 4 on cutoff opens the
 - `eq`: low_cut_hz (20 = off), high_cut_hz (20000 = off), low_shelf_db @200 Hz, high_shelf_db @5 kHz.
 - `distortion`: mode soft | hard | fold | bitcrush; drive_db; bits (bitcrush); mix; output_db.
 - `chorus`: rate_hz 0.4, depth_ms 3, delay_ms 12, voices 1-4, mix 0.4. Width and shimmer.
-- `delay`: time_s, feedback 0..0.95, ping_pong, tone_hz (darker repeats when lower), mix.
+- `delay`: time_s or `sync` (e.g. `"1/8d"`, overrides time_s), feedback 0..0.95, ping_pong, tone_hz (darker repeats when lower), mix.
 - `reverb`: decay_s (RT60), size 0..1, predelay_ms, damping_hz, width, mix.
 
 ## Previews
 `chord` (Cadd9, 4 s) · `single` (C4, 2.5 s) · `low` (C2, 2 s) · `drone` (C2+G2, 8 s) ·
-`melody` (8 notes, 0.4 s) · `bassline` (16 eighths @120 bpm) · `plucks` (staccato arpeggio).
-Or pass explicit `notes`.
+`melody` (8 notes, 0.4 s) · `bassline` (16 eighths @120 bpm) · `slides` (16ths @120 bpm with overlapping notes and
+accents: use for mono/legato/glide basses) · `plucks` (staccato arpeggio).
+Or pass explicit `notes`. `render(..., tempo_bpm=…)` sets the tempo for synced LFOs/delays (default 120; previews are written at 120).
+Drums: render with your own `notes`, e.g. four hits `[{"note": "C2", "start": 0, "dur": 0.1, "vel": 1}, …]`.
 
 ## Reading the analysis
 - `loudness_lufs`: aim for about -16 for previews. `level_hint_db` says how far to move `master.level_db`;
@@ -168,6 +185,19 @@ The top panel shows level per channel; L and R lines that differ a lot = wide st
   at different rates (non-multiples) so it never repeats; long reverb.
 - **Sci-fi / unsettling**: inharmonic fm ratios (1.41, 2.76), mod_fixed_hz 20-200, slow pitch drift
   (smooth_random → pitch ±0.3), bandpass sweeps, ring-like `digital` table at low level.
+
+- **Acid line**: `voice` legato + glide_s 0.06-0.1; va saw (or square); lowpass 24 dB 250-400 Hz, res 0.75-0.9, drive 6;
+  env1 (D 0.15-0.25, S 0) → cutoff +3-4 oct; velocity → cutoff +1 oct (accents); soft distortion. Preview `slides`.
+- **808 with slides**: va sine, `voice` legato + glide 0.08; env1 (D 0.05) → pitch +12 for the punch; amp D 1-2 s, S 0.3-0.5;
+  soft distortion so it's audible on small speakers.
+- **Wobble bass**: lfo with `sync` "1/8" or "1/16" (retrigger) → filter cutoff +1.5-2 oct and/or FM index; resonance 0.5;
+  fold distortion. Sync makes it follow the song tempo.
+- **Kick**: va sine, `fixed_hz` 50-60 (so every key gives the same kick), env1 (A 0, D 0.04-0.08) → pitch +24-36;
+  amp D 0.3-0.5, S 0; soft clip. velocity_sensitivity 0 for a drum machine feel.
+- **Snare**: triangle `fixed_hz` 180-200 with `amp_env` D 0.06-0.1 S 0, plus white noise; highpass 200-300 Hz on the
+  whole voice; env (D 0.02) → pitch +5-7 for the snap; amp D 0.2-0.3, S 0; a little small reverb.
+- **Hi-hat**: white noise + fm (mod_ratio 7.13, index 8, `fixed_hz` ~ 3000-6000 for metal); highpass 24 dB 7-9 kHz;
+  amp D 0.04-0.08 (closed) / 0.3-0.6 (open), S 0. Hats measure quiet in LUFS: judge by peak and level_hint.
 
 ## Pitfalls
 - Levels add up: 4 chord notes × 3 oscillators × unison gets loud. Watch `peak_dbfs`; use `level_hint_db`.

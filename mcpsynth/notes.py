@@ -21,8 +21,13 @@ def to_midi(n: int | str) -> int:
     return to_midi(midi)
 
 
-def midi_to_hz(m: float) -> float:
+def midi_to_hz(m):
     return 440.0 * 2 ** ((m - 69) / 12)
+
+
+def hz_to_midi(f: float) -> float:
+    import math
+    return 69 + 12 * math.log2(f / 440.0)
 
 
 def _seq(names, step, dur, vel=0.8, start=0.0):
@@ -42,6 +47,11 @@ PREVIEWS: dict[str, tuple[str, list[Note]]] = {
                _seq(["C4", "E4", "G4", "B4", "A4", "G4", "E4", "D4"], 0.4, 0.35)),
     "bassline": ("Sixteen 8th notes at 120 bpm around C2. For basses.",
                  _seq(["C2", "C2", "C3", "C2", "Eb2", "C2", "G2", "Bb1"] * 2, 0.25, 0.18, vel=0.85)),
+    "slides": ("Acid-style 16th line at 120 bpm around C2. Some notes overlap the next one (slides in legato mode); accents at velocity 1.",
+               [Note(note=nm, start=i * 0.125, dur=(0.16 if sl else 0.09), vel=(1.0 if ac else 0.7))
+                for i, (nm, sl, ac) in enumerate([("C2", 0, 1), ("C2", 1, 0), ("C3", 0, 0), ("Eb2", 1, 1), ("G2", 0, 0),
+                                                  ("C2", 0, 0), ("Bb1", 1, 1), ("C2", 0, 0), ("C3", 1, 0), ("G2", 1, 0),
+                                                  ("Eb2", 0, 1), ("C2", 0, 0), ("F2", 1, 0), ("G2", 0, 1), ("C2", 0, 0), ("C3", 0, 0)])]),
     "plucks": ("Staccato arpeggio, 0.12 s notes. For plucks, bells, mallets.",
                _seq(["C4", "G4", "E5", "C5", "D5", "G4", "B4", "E4"], 0.3, 0.12)),
 }

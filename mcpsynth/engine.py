@@ -13,8 +13,8 @@ from scipy import signal
 
 from . import fx as fxmod
 from . import tables
-from .notes import midi_to_hz, to_midi
-from .schema import Envelope, FMOsc, LFO, NoiseOsc, Note, Patch, VAOsc, WavetableOsc
+from .notes import hz_to_midi, midi_to_hz, to_midi
+from .schema import Envelope, FMOsc, LFO, NoiseOsc, Note, Patch, VAOsc, WavetableOsc, sync_seconds
 
 SR = 48000
 MAX_SECONDS = 60.0
@@ -32,19 +32,44 @@ def db(x):
 # --------------------------------------------------------------------------- envelopes & LFOs
 
 def envelope(e: Envelope, n: int, gate: int, sr: int = SR) -> np.ndarray:
-    t = np.arange(n) / sr
+    """Single note: key down at 0, up at `gate` samples."""
+    return envelope_segments(e, n, [(0, gate)], sr)
+
+
+def envelope_segments(e: Envelope, n: int, segs: list[tuple[int, int]], sr: int = SR) -> np.ndarray:
+    """ADSR over one voice with retriggers. segs: sorted (on, off) sample pairs, off <= next on.
+    Each retrigger attacks from the current level (no click); release starts from the level at key-up."""
     a, d, s, r = e.attack_s, e.decay_s, e.sustain, e.release_s
     tau_d, tau_r = d / 4.6, r / 4.6  # reach ~99% of the way in the stated time
-    ads = np.where(t < a, t / a, s + (1 - s) * np.exp(-(t - a) / tau_d))
-    out = ads.copy()
-    if gate < n:
-        level = ads[gate - 1] if gate > 0 else 0.0
-        out[gate:] = level * np.exp(-(t[gate:] - t[gate]) / tau_r)
+    out = np.zeros(n)
+    level = 0.0
+    for k, (on, off) in enumerate(segs):
+        if on >= n:
+            break
+        end = segs[k + 1][0] if k + 1 < len(segs) else n
+        end = min(end, n)
+        off = min(max(off, on + 1), end)
+        t = np.arange(off - on) / sr
+        ta = a * (1 - level)
+        if ta > 0:
+            ads = np.where(t < ta, level + (1 - level) * t / ta, s + (1 - s) * np.exp(-(t - ta) / tau_d))
+        else:
+            ads = s + (1 - s) * np.exp(-t / tau_d)
+        out[on:off] = ads
+        level = float(ads[-1]) if len(ads) else level
+        if off < end:
+            tr = np.arange(end - off) / sr
+            out[off:end] = level * np.exp(-tr / tau_r)
+            level = float(out[end - 1])
     return out
 
 
-def lfo_wave(l: LFO, n: int, sr: int, rng: np.random.Generator) -> np.ndarray:
-    ph = l.phase + l.rate_hz * np.arange(n) / sr
+def lfo_rate(l: LFO, bpm: float) -> float:
+    return 1.0 / sync_seconds(l.sync, bpm) if l.sync else l.rate_hz
+
+
+def lfo_wave(l: LFO, n: int, sr: int, rng: np.random.Generator, rate: float | None = None) -> np.ndarray:
+    ph = l.phase + (l.rate_hz if rate is None else rate) * np.arange(n) / sr
     frac = ph % 1.0
     if l.shape == "sine":
         w = np.sin(2 * np.pi * ph)
@@ -66,10 +91,10 @@ def lfo_wave(l: LFO, n: int, sr: int, rng: np.random.Generator) -> np.ndarray:
     return w
 
 
-def _fade(n: int, fade_s: float, sr: int) -> np.ndarray | float:
+def _fade(t_on: np.ndarray, fade_s: float) -> np.ndarray | float:
     if fade_s <= 0:
         return 1.0
-    return np.clip(np.arange(n) / (fade_s * sr), 0, 1)
+    return np.clip(t_on / fade_s, 0, 1)
 
 
 # --------------------------------------------------------------------------- filters
@@ -168,29 +193,99 @@ def _tail_samples(e: Envelope) -> int:
     return int(2.0 * e.release_s * SR) + 64  # ~ -80 dB
 
 
-def render_voice(patch: Patch, note: Note, idx: int, global_lfos: list, start: int) -> np.ndarray:
-    midi = to_midi(note.note)
-    amp_env = patch.envelopes.amp
-    gate = max(1, int(note.dur * SR))
-    n = gate + _tail_samples(amp_env)
+class VoicePlan:
+    """What one voice plays: a pitch curve, key-down segments, and per-sample velocity / note index."""
 
+    def __init__(self, start: int, pitch: np.ndarray, segs: list, vel: np.ndarray, note_idx: np.ndarray):
+        self.start, self.pitch, self.segs, self.vel, self.note_idx = start, pitch, segs, vel, note_idx
+
+
+def _step(n: int, segs: list, values: list) -> np.ndarray:
+    """Per-sample array holding values[k] from segs[k].on until the next segment's on."""
+    out = np.full(n, float(values[0]))
+    for (on, _), v in zip(segs, values):
+        out[on:] = v
+    return out
+
+
+def plan_voices(patch: Patch, notes: list[Note]) -> list[VoicePlan]:
+    tail = _tail_samples(patch.envelopes.amp)
+    order = sorted(range(len(notes)), key=lambda i: notes[i].start)
+    if patch.voice.mode == "poly":
+        plans = []
+        for i in order:
+            nt = notes[i]
+            gate = max(1, int(nt.dur * SR))
+            n = gate + tail
+            plans.append(VoicePlan(int(nt.start * SR), np.full(n, float(to_midi(nt.note))), [(0, gate)],
+                                   np.full(n, nt.vel), np.full(n, i)))
+        return plans
+
+    # mono / legato: one voice, last-note priority
+    v = patch.voice
+    t0 = int(notes[order[0]].start * SR)
+    starts = [int(notes[i].start * SR) - t0 for i in order]
+    ends = [int((notes[i].start + notes[i].dur) * SR) - t0 for i in order]
+    pitches = [float(to_midi(notes[i].note)) for i in order]
+    n = max(ends) + tail
+    eff_end = [min(ends[j], starts[j + 1]) if j + 1 < len(order) else ends[j] for j in range(len(order))]
+    legato_into = [False] + [starts[j] < ends[j - 1] for j in range(1, len(order))]  # note j overlaps note j-1
+
+    segs, seg_vel, seg_idx = [], [], []
+    for j, i in enumerate(order):
+        if v.mode == "legato" and legato_into[j] and segs:
+            segs[-1] = (segs[-1][0], max(eff_end[j], starts[j] + 1))  # extend: no retrigger
+        else:
+            segs.append((starts[j], max(eff_end[j], starts[j] + 1)))
+            seg_vel.append(notes[i].vel)
+            seg_idx.append(i)
+
+    pitch = np.full(n, pitches[0])
+    tau = v.glide_s / 4.6
+    for j in range(len(order)):
+        s0 = starts[j]
+        s1 = starts[j + 1] if j + 1 < len(order) else n
+        if s1 <= s0:
+            continue
+        glide = v.glide_s > 0 and j > 0 and (v.glide_mode == "always" or legato_into[j])
+        if glide:
+            prev = pitch[s0 - 1] if s0 > 0 else pitches[j]
+            t = np.arange(s1 - s0) / SR
+            pitch[s0:s1] = pitches[j] + (prev - pitches[j]) * np.exp(-t / tau)
+        else:
+            pitch[s0:s1] = pitches[j]
+    return [VoicePlan(t0, pitch, segs, _step(n, segs, seg_vel), _step(n, segs, seg_idx))]
+
+
+def render_voice(patch: Patch, plan: VoicePlan, vi: int, global_lfos: list, bpm: float) -> np.ndarray:
+    n = len(plan.pitch)
+    segs = plan.segs
+    on_idx = np.zeros(n, dtype=np.int64)  # sample index of the current segment's key-down
+    for on, _ in segs:
+        on_idx[on:] = on
+    t_on = (np.arange(n) - on_idx) / SR
+
+    seg_rand = [float(_rng(patch.seed, "note_random", int(plan.note_idx[on])).uniform(-1, 1)) for on, _ in segs]
     sources: dict = {
-        "amp_env": envelope(amp_env, n, gate),
-        "velocity": note.vel,
-        "key": (midi - 60) / 12,
-        "note_random": float(_rng(patch.seed, "note_random", idx).uniform(-1, 1)),
-        "env1": envelope(patch.envelopes.env1, n, gate) if patch.envelopes.env1 else 0.0,
-        "env2": envelope(patch.envelopes.env2, n, gate) if patch.envelopes.env2 else 0.0,
+        "amp_env": envelope_segments(patch.envelopes.amp, n, segs),
+        "velocity": plan.vel,
+        "key": (plan.pitch - 60) / 12,
+        "note_random": _step(n, segs, seg_rand),
+        "env1": envelope_segments(patch.envelopes.env1, n, segs) if patch.envelopes.env1 else 0.0,
+        "env2": envelope_segments(patch.envelopes.env2, n, segs) if patch.envelopes.env2 else 0.0,
     }
     for li, l in enumerate(patch.lfos):
-        if l.retrigger:
-            w = lfo_wave(l, n, SR, _rng(patch.seed, "lfo", li, idx))
+        if l.retrigger:  # restart at every key-down
+            w = np.zeros(n)
+            for k, (on, _) in enumerate(segs):
+                end = segs[k + 1][0] if k + 1 < len(segs) else n
+                w[on:end] = lfo_wave(l, end - on, SR, _rng(patch.seed, "lfo", li, int(plan.note_idx[on])), lfo_rate(l, bpm))
         else:
             g = global_lfos[li]
-            w = g[start:start + n]
+            w = g[plan.start:plan.start + n]
             if len(w) < n:
                 w = np.pad(w, (0, n - len(w)))
-        sources[f"lfo{li + 1}"] = w * _fade(n, l.fade_in_s, SR)
+        sources[f"lfo{li + 1}"] = w * _fade(t_on, l.fade_in_s)
 
     mods = _Mods(patch, sources)
     global_pitch = mods.get("pitch", n)
@@ -199,10 +294,12 @@ def render_voice(patch: Patch, note: Note, idx: int, global_lfos: list, start: i
     for oi, osc in enumerate(patch.oscillators):
         key = f"osc{oi + 1}"
         level = db(osc.level_db + mods.get(f"{key}.level", n))
+        if osc.amp_env is not None:
+            level = level * envelope_segments(osc.amp_env, n, segs)
         pan = osc.pan + mods.get(f"{key}.pan", n)
 
         if isinstance(osc, NoiseOsc):
-            rng = _rng(patch.seed, "noise", idx, oi)
+            rng = _rng(patch.seed, "noise", vi, oi)
             ns = colored_noise(osc.color, (2 if osc.stereo else 1, n), rng)
             if not osc.stereo:
                 ns = np.repeat(ns, 2, axis=0)
@@ -211,7 +308,8 @@ def render_voice(patch: Patch, note: Note, idx: int, global_lfos: list, start: i
             out[1] += ns[1] * level * gr
             continue
 
-        base_pitch = midi + osc.semitones + osc.cents / 100
+        note_pitch = np.full(n, hz_to_midi(osc.fixed_hz)) if osc.fixed_hz else plan.pitch
+        base_pitch = note_pitch + osc.semitones + osc.cents / 100
         pitch_mod = global_pitch + mods.get(f"{key}.pitch", n)
         u = osc.unison
         if u.voices > 1:
@@ -221,24 +319,23 @@ def render_voice(patch: Patch, note: Note, idx: int, global_lfos: list, start: i
             detunes, pans = np.zeros(1), np.zeros(1)
         ugain = 1 / np.sqrt(u.voices)
         headroom = mods.max_abs("pitch", f"{key}.pitch") + u.detune_cents / 200
-        f_base = midi_to_hz(base_pitch)
+        f_table = midi_to_hz(float(base_pitch.max()))  # highest pitch the voice reaches: no aliasing anywhere
 
         frames = position = None
         if isinstance(osc, VAOsc):
             if osc.wave == "pulse":
-                frames = tables.build_frames("pwm", round(f_base, 3), SR, headroom)
+                frames = tables.build_frames("pwm", round(f_table, 3), SR, headroom)
                 position = tables.pw_to_position(np.asarray(osc.pulse_width + mods.get(f"{key}.pulse_width", n)))
             else:
                 tname, position = tables.VA_TABLE[osc.wave]
-                frames = tables.build_frames(tname, round(f_base, 3), SR, headroom)
+                frames = tables.build_frames(tname, round(f_table, 3), SR, headroom)
         elif isinstance(osc, WavetableOsc):
-            frames = tables.build_frames(osc.table, round(f_base, 3), SR, headroom)
+            frames = tables.build_frames(osc.table, round(f_table, 3), SR, headroom)
             position = np.clip(osc.position + mods.get(f"{key}.position", n), 0, 1)
 
-        rng = _rng(patch.seed, "phase", idx, oi)
+        rng = _rng(patch.seed, "phase", vi, oi)
         for ui in range(u.voices):
-            freq = midi_to_hz(base_pitch + detunes[ui] + pitch_mod)
-            freq = np.broadcast_to(freq, (n,))
+            freq = np.broadcast_to(midi_to_hz(base_pitch + detunes[ui] + pitch_mod), (n,))
             ph0 = rng.random() if osc.random_phase else 0.0
             phase = ph0 + np.cumsum(freq) / SR
             if isinstance(osc, FMOsc):
@@ -253,14 +350,14 @@ def render_voice(patch: Patch, note: Note, idx: int, global_lfos: list, start: i
             out[0] += sig * gl
             out[1] += sig * gr
 
-    key_oct = (midi - 60) / 12
+    key_oct = sources["key"]
     for fi, f in enumerate(patch.filters):
         fk = f"filter{fi + 1}"
         cutoff = f.cutoff_hz * 2 ** (f.key_track * key_oct + mods.get(f"{fk}.cutoff", n))
         res = f.resonance + mods.get(f"{fk}.resonance", n)
         out = apply_filter(out, f.type, f.slope_db, np.clip(cutoff, 20, 20000), res, f.drive_db)
 
-    vel_gain = note.vel ** (2 * patch.master.velocity_sensitivity)
+    vel_gain = plan.vel ** (2 * patch.master.velocity_sensitivity)
     amp = sources["amp_env"] * vel_gain * db(mods.get("amp.level", n))
     gl, gr = _pan_gains(mods.get("amp.pan", n))
     out[0] *= amp * gl
@@ -270,26 +367,31 @@ def render_voice(patch: Patch, note: Note, idx: int, global_lfos: list, start: i
 
 # --------------------------------------------------------------------------- patch
 
-def render(patch: Patch, notes: list[Note]) -> np.ndarray:
+def render(patch: Patch, notes: list[Note], tempo_bpm: float = 120.0) -> np.ndarray:
     if not notes:
         raise ValueError("no notes to render")
     note_end = max(nt.start + nt.dur for nt in notes)
-    tail = 2.0 * patch.envelopes.amp.release_s + fxmod.tail_seconds(patch.fx)
+    tail = 2.0 * patch.envelopes.amp.release_s + fxmod.tail_seconds(patch.fx, tempo_bpm)
     total = int(min(note_end + tail + 0.1, MAX_SECONDS) * SR)
 
-    global_lfos = [lfo_wave(l, total, SR, _rng(patch.seed, "lfo", li)) for li, l in enumerate(patch.lfos)]
+    global_lfos = [lfo_wave(l, total, SR, _rng(patch.seed, "lfo", li), lfo_rate(l, tempo_bpm))
+                   for li, l in enumerate(patch.lfos)]
     mix = np.zeros((2, total))
-    for i, nt in enumerate(notes):
-        s = int(nt.start * SR)
+    for vi, plan in enumerate(plan_voices(patch, notes)):
+        s = plan.start
         if s >= total:
             continue
-        v = render_voice(patch, nt, i, global_lfos, s)
+        v = render_voice(patch, plan, vi, global_lfos, tempo_bpm)
         e = min(total, s + v.shape[1])
         mix[:, s:e] += v[:, :e - s]
 
     mix *= INTERNAL_GAIN
     for effect in patch.fx:
-        mix = fxmod.apply(effect, mix, SR, patch.seed)
+        mix = fxmod.apply(effect, mix, SR, patch.seed, tempo_bpm)
+
+    # DC blocker (5 Hz highpass), as on any real synth output: asymmetric waveshaping (fold, drive) shifts the average
+    b, a = signal.butter(1, 5, "highpass", fs=SR)
+    mix = signal.lfilter(b, a, mix, axis=-1)
 
     w = patch.master.width
     if w != 1.0:
