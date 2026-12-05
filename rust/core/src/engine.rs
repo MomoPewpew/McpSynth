@@ -7,6 +7,7 @@
 //! Per voice and sample: pitch (with glide) -> envelopes -> modulation sources -> mod matrix -> oscillators
 //! -> filters (coefficients updated every 64 samples on an absolute grid) -> amp envelope, velocity, amp mods.
 
+use crate::fx::Fx;
 use crate::patch::{Envelope, Oscillator, Patch};
 use crate::tables::{self, NoteTable, NoteTables};
 use std::f64::consts::{PI, TAU};
@@ -92,7 +93,7 @@ pub fn hash_uniform(seed: i64, tag: u64, a: u64, b: i64) -> f64 {
 }
 
 /// "1/8d" -> length in beats (whole note = 4 beats), as `schema.sync_seconds`.
-fn sync_beats(s: &str) -> Option<f64> {
+pub(crate) fn sync_beats(s: &str) -> Option<f64> {
     let dotted = s.ends_with('d');
     let triplet = s.ends_with('t');
     let (num, den) = s.trim_end_matches(['d', 't']).split_once('/')?;
@@ -226,6 +227,8 @@ pub struct CompiledPatch {
     glide_always: bool,
     env1: Option<Envelope>,
     env2: Option<Envelope>,
+    /// effect chain with its buffers (a new patch starts with fresh, silent effects)
+    fx: Vec<Fx>,
 }
 
 impl CompiledPatch {
@@ -468,6 +471,7 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
         glide_always: v.glide_mode == "always",
         env1: patch.envelopes.env1.clone(),
         env2: patch.envelopes.env2.clone(),
+        fx: patch.fx.iter().map(|e| Fx::new(e, sr as f64)).collect(),
         unsupported,
         patch,
     }
@@ -1065,9 +1069,24 @@ impl Synth {
             }
         }
         self.rng = rng;
+
+        // effects in list order, on the sum of all voices
+        let bpm = self.bpm;
+        let p = self.patch.as_deref_mut().unwrap();
+        if !p.fx.is_empty() {
+            for i in 0..n {
+                let mut x = [out_l[i] as f64, out_r[i] as f64];
+                for f in p.fx.iter_mut() {
+                    x = f.process(x, clock + i as u64, sr, bpm);
+                }
+                out_l[i] = x[0] as f32;
+                out_r[i] = x[1] as f32;
+            }
+        }
         self.clock += n as u64;
 
         // master: DC blocker, width, level
+        let p = self.patch.as_deref().unwrap();
         let m = &p.patch.master;
         let gain = db(m.level_db as f64) as f32;
         let w = m.width;

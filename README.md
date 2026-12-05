@@ -15,7 +15,7 @@ mcpsynth/
   engine.py    offline renderer: oscillators (va, wavetable, fm, noise; optional fixed pitch and own envelope),
                unison, filters, envelopes, tempo-syncable LFOs, mod matrix, poly/mono/legato voices with glide
                → stereo float audio. Deterministic per seed.
-  fx.py        eq, distortion (4x oversampled), chorus, tempo-syncable delay, 16-line modulated FDN reverb
+  fx.py        eq, distortion (4x oversampled, 32-sample latency), chorus, tempo-syncable delay, 16-line modulated FDN reverb
   analysis.py  loudness (BS.1770), brightness, band energy, attack, movement, width, tail,
                plain-language descriptors and warnings
   plot.py      spectrogram + level image (the agent "looks" at sound), batch contact sheets
@@ -65,9 +65,9 @@ cargo build --release -p mcpsynth-core               # offline renderer used by 
 MCPSYNTH_DATA=/tmp/x cargo run -p mcpsynth-plugin --example headless   # protocol check without a DAW
 ```
 
-Status: milestone 2. The plugin plays the full voice (all oscillator types, filters, envelopes, LFOs, the mod
-matrix, mono/legato with glide), matching the Python reference to about -100 dB (golden tests). Effects are not
-ported yet; the plugin lists what it ignores. `cargo run --release -p mcpsynth-core --example bench` checks CPU.
+Status: milestone 3. The plugin plays every patch feature (all oscillator types, filters, envelopes, LFOs, the
+mod matrix, mono/legato with glide, and all effects), matching the Python reference to about -100 dB (26 golden
+tests). CPU: `cargo run --release -p mcpsynth-core --example bench` (voices) and `--example fxbench` (effects).
 
 ## Design decisions (from the brainstorm)
 

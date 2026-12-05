@@ -88,8 +88,9 @@ def find_instance(name: str) -> Path:
 
 
 def plugin_unsupported(p: Patch) -> list[str]:
-    """Patch features the plugin's real-time engine ignores (mirror of Patch::unsupported in rust/core/src/patch.rs)."""
-    return ["effects"] if p.fx else []
+    """Patch features the plugin's real-time engine ignores (mirror of Patch::unsupported in rust/core/src/patch.rs).
+    Everything is implemented now; kept so future features can be ported incrementally."""
+    return []
 
 
 def send_to_instance(name: str, patches: list, replace: bool = False) -> dict:

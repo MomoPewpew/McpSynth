@@ -1,5 +1,6 @@
 //! McpSynth core: patch format and real-time engine. The Python renderer in `mcpsynth/` is the reference.
 pub mod engine;
+pub mod fx;
 pub mod patch;
 pub mod tables;
 

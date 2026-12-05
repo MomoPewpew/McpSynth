@@ -25,8 +25,12 @@ fn main() {
       "filters": [{"type": "lowpass", "slope_db": 24, "cutoff_hz": 1200, "resonance": 0.3}],
       "lfos": [{"shape": "sine", "rate_hz": 0.3}],
       "modulation": [{"source": "lfo1", "target": "filter1.cutoff", "amount": 0.5}]}"#;
+    let with_fx = typical.trim_end_matches('}').to_string()
+        + r#", "fx": [{"type": "distortion", "mode": "soft", "drive_db": 6, "mix": 0.3},
+                    {"type": "chorus", "voices": 4}, {"type": "delay", "sync": "1/8d", "feedback": 0.5},
+                    {"type": "reverb", "decay_s": 4, "size": 1.0}]}"#;
     let sr = 48000.0;
-    for (label, json) in [("heavy", json), ("typical", typical)] {
+    for (label, json) in [("heavy", json), ("typical", typical), ("typical + distortion, chorus, delay, reverb", &with_fx)] {
     println!("{label} patch");
     for voices in [1usize, 8, 16, 32] {
         let mut s = Synth::new(sr, 32);

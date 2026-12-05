@@ -67,6 +67,8 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
    per feature (17 cases, Rust within -100 dB of Python). To make this possible the Python reference became
    causal: per-pitch wavetables, filter updates on an absolute 64-sample grid, event-driven mono voices, and
    shared hash randomness (`mcpsynth/rand.py`) for note_random and random LFOs.
-3. **Effects:** EQ, distortion, chorus, delay (host-tempo sync), reverb.
+3. **Effects (done):** EQ, distortion, chorus, delay (host-tempo sync), reverb; golden test per effect plus a
+   full chain. The reference's distortion oversampling became causal (shared Kaiser-windowed sinc, 32 samples of
+   latency, dry path delayed to match); delay and predelay lengths round to the nearest sample.
 4. **Polish:** transport-locked LFO phase, CPU optimization, smoother parameter changes on preset switch,
    Windows/macOS builds.

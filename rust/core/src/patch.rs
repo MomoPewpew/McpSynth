@@ -335,14 +335,10 @@ impl Patch {
         serde_json::from_str(s)
     }
 
-    /// Patch features the real-time engine does not implement yet (shown in the plugin UI).
-    /// Patch features the real-time engine doesn't implement yet (shown in the plugin, reported to the agent).
+    /// Patch features the real-time engine doesn't implement (shown in the plugin, reported to the agent).
+    /// Everything is implemented now; kept so future features can be ported incrementally.
     pub fn unsupported(&self) -> Vec<String> {
-        let mut out = Vec::new();
-        if !self.fx.is_empty() {
-            out.push("effects".into());
-        }
-        out
+        Vec::new()
     }
 }
 

@@ -36,10 +36,9 @@ Each instance has a **test bin** (right side) and shows the shared **library** (
   it takes an optional `folder` ("stranger things", "pads/dark"). The library can have user-made folders, so
   `list_presets` paths may look like `library/pads/dark-pad.json`. The user can also rename presets in the
   plugin (test bin too), so match by `get_instance` index, not by the name you gave.
-- **The plugin plays everything except effects (for now).** Oscillators, filters, envelopes, LFOs, the mod matrix
-  and voice modes sound live exactly as in your renders. Effects (eq, distortion, chorus, delay, reverb) are not
-  in the plugin yet: `unsupported_in_plugin` (from `send_to_instance`) says so. When a patch leans on its effects,
-  tell the user it will sound drier live, or get the character from oscillators and filters instead.
+- **The plugin plays everything, live, exactly as in your renders** (oscillators, filters, envelopes, LFOs, mod
+  matrix, voice modes, effects). Effects run on the plugin's whole output, after all voices. Delays and synced
+  LFOs follow the song tempo in the DAW. `unsupported_in_plugin` would list anything the plugin can't play.
 
 ### Making N variations that belong together
 

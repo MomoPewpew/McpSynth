@@ -77,21 +77,43 @@ def eq(e: EQ, x, sr):
 
 # --------------------------------------------------------------------------- distortion
 
+# 4x oversampling against aliasing, causal so a real-time engine can do the same: zero-stuff, lowpass with a
+# Kaiser-windowed sinc (OS_TAPS at the 4x rate), shape, lowpass again, keep every 4th sample. Each filter delays by
+# (OS_TAPS-1)/2 samples at 4x, so the wet signal lags by OS_LATENCY samples; the dry signal is delayed to match.
+OS_FACTOR = 4
+OS_TAPS = 129
+OS_LATENCY = (OS_TAPS - 1) // OS_FACTOR  # 32 samples at the base rate
+OS_CUTOFF = 0.11  # cycles per 4x sample (= 0.44 x base rate)
+OS_BETA = 6.0
+
+
+def oversampling_taps() -> np.ndarray:
+    """Same formula as rust/core/src/fx.rs `oversampling_taps` (Kaiser window via the I0 series)."""
+    m = (OS_TAPS - 1) / 2
+    k = np.arange(OS_TAPS) - m
+    h = 2 * OS_CUTOFF * np.sinc(2 * OS_CUTOFF * k) * np.kaiser(OS_TAPS, OS_BETA)
+    return h / h.sum()
+
+
 def distortion(e: Distortion, x):
     g = 10 ** (e.drive_db / 20)
     if e.mode == "bitcrush":
         q = 2 ** (e.bits - 1)
-        wet = np.round(np.clip(x * g, -1, 1) * q) / q
+        wet = np.round(np.clip(x * g, -1, 1) * q) / q  # np.round: halves to even
+        dry = x
     else:
-        up = signal.resample_poly(x, 4, 1, axis=-1)  # 4x oversampling against aliasing
+        n = x.shape[-1]
+        h = oversampling_taps()
+        up = signal.upfirdn(h, x * OS_FACTOR, up=OS_FACTOR, axis=-1)[..., :n * OS_FACTOR]
         if e.mode == "soft":
             w = np.tanh(up * g)
         elif e.mode == "hard":
             w = np.clip(up * g, -1, 1)
         else:  # fold
             w = np.sin(up * g * np.pi / 2)
-        wet = signal.resample_poly(w, 1, 4, axis=-1)[..., :x.shape[-1]]
-    out = (1 - e.mix) * x + e.mix * wet
+        wet = signal.upfirdn(h, w, down=OS_FACTOR, axis=-1)[..., :n]
+        dry = np.pad(x, ((0, 0), (OS_LATENCY, 0)))[..., :n]
+    out = (1 - e.mix) * dry + e.mix * wet
     return out * 10 ** (e.output_db / 20)
 
 
@@ -120,7 +142,7 @@ def _onepole(fc, sr):
 
 def delay(e: Delay, x, sr, bpm: float = 120.0):
     n = x.shape[-1]
-    D = max(1, int(delay_time(e, bpm) * sr))
+    D = max(1, int(delay_time(e, bpm) * sr + 0.5))
     b, a = _onepole(e.tone_hz, sr)
     w = np.zeros((2, n + D))  # w[:, i] = delay-line output at sample i
     zi = np.zeros((2, 1))
@@ -164,7 +186,7 @@ def _hadamard(k: int) -> np.ndarray:
 
 def reverb(e: Reverb, x, sr):
     n = x.shape[-1]
-    pre = int(e.predelay_ms * sr / 1000)
+    pre = int(e.predelay_ms * sr / 1000 + 0.5)
     src = np.pad(x, ((0, 0), (pre, 0)))[:, :n]
     for ms in _DIFF_MS:
         src = _allpass(src, max(1, int(ms * sr / 1000)))
