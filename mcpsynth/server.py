@@ -18,7 +18,9 @@ mcp = MCPServer(
         "Agent-programmable synthesizer. Call synth_guide first in a session: it holds the patch format, "
         "units, sound-design recipes and how to read the analysis. Patches are JSON; render them to get a WAV, "
         "a spectrogram image and analysis numbers, then iterate. You cannot hear: use the spectrogram, the "
-        "analysis, and the user's ears (play) together."
+        "analysis, and the user's ears (play) together. After you make or change sounds, tell the user in at most "
+        "3 sentences how you got the result, in plain synth terms (e.g. 'For the spacey feel I stacked detuned "
+        "saws under a slow filter sweep and a 9 s reverb'), so they learn what the parameters do."
     ),
 )
 

@@ -20,6 +20,14 @@ the **spectrogram image** returned by `render`, the **analysis numbers**, and **
    into one folder per request, with a `description` that says what the sound is for.
 8. Offer to `play` the results to the user (pass several paths to play them in sequence; `stop` ends playback)
    and ask which directions to pursue.
+9. **Tell the user, briefly, how you got the sound** (at most 3 sentences per reply, not per preset). Name the
+   one or two decisions that matter, in plain synth terms, so they learn what the knobs do:
+   - "For the spacey feel I stacked detuned saws with a slowly sweeping lowpass and put a 9 s dark reverb on it."
+   - "I made the bells quieter by lowering master level 4 dB and shortened the FM envelope so the attack is
+     less sharp."
+   - "The acid squelch is a resonant 24 dB lowpass whose envelope sweeps the cutoff up 3 octaves on every note;
+     velocity opens it further for accents."
+   Skip the parameter dump: say what a value does ("a long attack so it swells in"), not just its number.
 
 ### Working with the plugin in the user's DAW
 
