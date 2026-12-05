@@ -1,106 +1,190 @@
 # McpSynth
 
-An agent-programmable synthesizer. This is the **v0.1 reference prototype**: a Python engine,
-an offline renderer, audio analysis and an MCP server. Its purpose is to answer one question cheaply,
-before any real-time C++/Rust work starts:
+[![build](https://github.com/MomoPewpew/McpSynth/actions/workflows/build.yml/badge.svg)](https://github.com/MomoPewpew/McpSynth/actions/workflows/build.yml)
 
-> Can a CLI agent turn "10 peaceful presets for a space scene" into sounds that are actually good?
+**A synthesizer you program by talking to an AI agent.** Load McpSynth in your DAW and ask your agent (e.g. Claude
+Code) for *"five dreamy ambient pads with a long reverb in synth 1"*. A moment later the presets show up in the
+plugin, ready to audition on your own keyboard. Keep what you like, reject the rest, and ask for variations.
 
-## What's here
+Agents can't hear, so McpSynth gives them the next best thing. Every sound they design is rendered offline and
+returned as a spectrogram image, loudness and timbre numbers, and plain-language descriptors ("bright", "slow swell",
+"long tail"). The agent iterates until the sound matches your request and sends it to your plugin. Then it tells you
+in a sentence or two how it got there.
+
+## How it works
 
 ```
-mcpsynth/
-  schema.py    patch format (pydantic): units, ranges, defaults, mod matrix validation
-  tables.py    band-limited wavetables, built per note (VA shapes are tables too)
-  engine.py    offline renderer: oscillators (va, wavetable, fm, noise; optional fixed pitch and own envelope),
-               unison, filters, envelopes, tempo-syncable LFOs, mod matrix, poly/mono/legato voices with glide
-               → stereo float audio. Deterministic per seed.
-  fx.py        eq, distortion (4x oversampled, 32-sample latency), chorus, tempo-syncable delay, 16-line modulated FDN reverb
-  analysis.py  loudness (BS.1770), brightness, band energy, attack, movement, width, tail,
-               plain-language descriptors and warnings
-  plot.py      spectrogram + level image (the agent "looks" at sound), batch contact sheets
-  studio.py    render / batch / presets / playback, shared by the CLI and MCP
-  server.py    MCP server (stdio)
-  cli.py       command line
-docs/GUIDE.md  the agent's sound-design manual: workflow, reference, recipes, reading analysis
-presets/examples/  six hand-made reference patches (pad, bell, choir, pluck, bass, wind texture)
-tests/         DSP correctness tests (pitch, aliasing, filter response, RT60, delay, determinism…)
+ you ──"make me an acid bassline in synth 1"──▶ agent ──MCP──▶ McpSynth server (Python)
+                                                                 renders, analyzes, iterates
+                                                                         │ preset JSON
+                                                                         ▼
+ your DAW ◀── plays live ── McpSynth plugin (VST3/CLAP)  ◀── test bin (~/.mcpsynth/instances/…)
 ```
 
-## Use it
+- **The plugin** (Rust, [nih-plug](https://github.com/robbert-vdh/nih-plug)) is a full real-time synth with a
+  minimal UI. Your saved **library** is on the left (searchable, with folders), and a **test bin** that the agent
+  fills is on the right. Click a preset to audition it, 💾 to save it to the library, 👎 to reject it. Each instance
+  has a name (`synth 1`, `synth 2`, …) that you use when talking to the agent.
+- **The MCP server** (Python) holds the reference engine, the renderer and the analysis. Its tools let the agent
+  render sounds, look at them, play them to you, save presets and send them to a plugin instance.
+- **Both engines produce the same sound.** The plugin matches the Python reference to about -100 dB, checked by
+  26 golden tests on every build.
+
+## The synth
+
+- **Oscillators** (up to 4):
+  - Virtual analog: saw, square, pulse with PWM, triangle, sine.
+  - Wavetables: basic shapes, pulse width, harmonic sweep, formant vowels, odd/even, digital.
+  - 2-operator FM.
+  - White, pink or brown noise.
+
+  Each has unison (detune, stereo spread), its own pitch and pan, and optionally a fixed frequency and its own
+  envelope.
+- **Filters**: up to 2 in series. Lowpass, highpass, bandpass or notch, at 12 or 24 dB, with resonance, drive and
+  key tracking.
+- **Modulation**:
+  - Sources: the amp envelope plus 2 free envelopes; 4 LFOs; velocity, key tracking and per-note random.
+  - LFO shapes: sine, triangle, saw, square, sample & hold, smooth random. LFOs can sync to tempo (locked to your
+    song's bars), retrigger per note and fade in.
+  - A mod matrix routes the sources to pitch, oscillator levels and pans, wavetable position, pulse width, FM index,
+    filter cutoff and resonance, and overall level and pan.
+- **Voices**: polyphonic, mono or legato, with glide.
+- **Effects**: EQ; distortion (soft, hard, fold, bitcrush; oversampled); chorus; tempo-synced delay with ping-pong;
+  a lush 16-line reverb.
+- **Lightweight**: a typical voice uses about 0.3% of one CPU core.
+
+Patches are plain JSON in physical units (Hz, seconds, dB, semitones). The full format is the agent's manual,
+[docs/GUIDE.md](docs/GUIDE.md), which also has sound-design recipes.
+
+## Getting started
+
+You need Python 3.11+ and an MCP-capable agent. These instructions use
+[Claude Code](https://claude.com/claude-code).
+
+1. **Install the plugin.** Download the zip for your system from the
+   [latest build](https://github.com/MomoPewpew/McpSynth/actions/workflows/build.yml) or a
+   [release](https://github.com/MomoPewpew/McpSynth/releases). Copy `McpSynth.vst3` and `McpSynth.clap` to:
+
+   | | VST3 | CLAP |
+   |---|---|---|
+   | Linux | `~/.vst3/` | `~/.clap/` |
+   | Windows | `C:\Program Files\Common Files\VST3\` | `C:\Program Files\Common Files\CLAP\` |
+   | macOS | `~/Library/Audio/Plug-Ins/VST3/` | `~/Library/Audio/Plug-Ins/CLAP/` |
+
+   The macOS build is unsigned, so your DAW will refuse to load it until you run this once for each bundle:
+
+   ```bash
+   xattr -dr com.apple.quarantine <path to the bundle>
+   ```
+
+2. **Install the MCP server.**
+
+   ```bash
+   git clone https://github.com/MomoPewpew/McpSynth && cd McpSynth
+   python3 -m venv .venv && .venv/bin/pip install -e .
+   ```
+
+3. **Connect your agent.** If you start Claude Code inside the `McpSynth` folder, it picks up the server from
+   `.mcp.json`; approve it when asked. To use it from any folder instead, register it once:
+
+   ```bash
+   claude mcp add --scope user mcpsynth -- /path/to/McpSynth/.venv/bin/python -m mcpsynth.server
+   ```
+
+   On Windows the interpreter is `.venv\Scripts\python.exe`.
+
+4. **Make sounds.** Put McpSynth on an instrument track; its UI shows its name, e.g. `synth 1`. Then ask:
+
+   > Make me 4 ambient pads with long reverb in synth 1.
+
+   > The second one is great, make three variations that are darker.
+
+   > Make me an acid bassline with lots of glide.
+
+The plugin and the server talk through files in `~/.mcpsynth/`. Saved presets live in `library/`, and each plugin's
+test bin lives in `instances/`. Set `MCPSYNTH_DATA` to move this folder. The 📂 buttons in the plugin open it.
+
+### Without a DAW
+
+The server can also render sounds and play them on its own, and there's a command line:
 
 ```bash
-python3 -m venv .venv && .venv/bin/pip install -e .   # already done here
-
 .venv/bin/mcpsynth render presets/examples/glass-bell.json -p plucks --play
-.venv/bin/mcpsynth batch presets/examples/*.json -p chord
+.venv/bin/mcpsynth batch presets/space-scene/*.json -p chord     # writes a spectrogram contact sheet
 .venv/bin/mcpsynth analyze some-reference.wav
-.venv/bin/python -m pytest -q tests
 ```
 
 Output goes to `renders/`: WAV (32-bit float, 48 kHz), PNG spectrogram, and JSON (patch + analysis).
 
-### With Claude Code
+### Demo presets
 
-`.mcp.json` registers the server for this project. Start Claude Code in this folder, approve the
-`mcpsynth` server, and ask for sounds:
+`presets/` holds:
+- `space-scene/`: ten sounds the agent made for a peaceful, slightly unsettling space scene.
+- `ambient-pads/`: four pads the agent made.
+- `examples/`: hand-made reference patches.
 
-> Make me 10 presets for a peaceful but slightly unsettling space-exploration scene. Save them in a folder.
+Copy any of them into `~/.mcpsynth/library/` to see them in the plugin.
 
-Tools: `synth_guide`, `validate_patch`, `render`, `render_batch`, `analyze_wav`, `play`,
-`save_preset`, `list_presets`, `load_preset`.
+## MCP tools
 
-## The plugin (rust/)
+| Tool | What it does |
+|---|---|
+| `synth_guide` | Returns the patch format, units, recipes and how to read the analysis. |
+| `validate_patch` | Checks a patch; errors name the field and the allowed range. |
+| `render`, `render_batch` | Render to WAV and return the analysis plus a spectrogram (a contact sheet for batches). |
+| `analyze_wav` | Analyzes any audio file, such as a reference sound you want matched. |
+| `play`, `stop` | Play renders on your speakers. |
+| `save_preset`, `list_presets`, `load_preset` | Manage the shared preset library, with folders. |
+| `list_instances`, `send_to_instance`, `get_instance` | Find the plugins open in your DAW, fill their test bins, and see what you saved or rejected. |
 
-A VST3/CLAP plugin built with [nih-plug](https://github.com/robbert-vdh/nih-plug): a minimal UI with your
-saved **library** on the left (searchable) and a **test bin** on the right that your agent fills. Click to
-audition live in the DAW, 💾 to save, 👎 to reject. The library can have folders (drag presets onto them); a slow second click on a row renames it; hovering a library row reveals export and delete (deleted items go to `library/.trash/`). Each instance has a name (e.g. `synth 13`) that you
-use when talking to the agent. Plan and protocol: [docs/PLUGIN_PLAN.md](docs/PLUGIN_PLAN.md).
+## Repository
 
-```bash
-cd rust
-cargo xtask bundle mcpsynth-plugin --release        # -> target/bundled/McpSynth.vst3, McpSynth.clap
-cp -r target/bundled/McpSynth.vst3 ~/.vst3/ && cp target/bundled/McpSynth.clap ~/.clap/
-cargo build --release -p mcpsynth-core               # offline renderer used by tests/test_golden.py
-MCPSYNTH_DATA=/tmp/x cargo run -p mcpsynth-plugin --example headless   # protocol check without a DAW
+```
+mcpsynth/        Python: patch schema, reference engine, effects, analysis, plots, MCP server, CLI
+rust/core/       real-time engine (allocation-free), checked against the Python reference
+rust/plugin/     the VST3/CLAP plugin: UI, preset protocol, host integration
+docs/GUIDE.md    the agent's sound-design manual
+docs/PLUGIN_PLAN.md  plugin design, file protocol and milestones
+presets/         demo preset sets
+tests/           DSP tests and the Rust-vs-Python golden tests
 ```
 
-**Prebuilt bundles** for Linux, Windows and macOS come from GitHub Actions
-([.github/workflows/build.yml](.github/workflows/build.yml)): every push uploads them as workflow artifacts, and a
-`v*` tag publishes a release. Install locations: Windows `C:\Program Files\Common Files\VST3\` and `...\CLAP\`;
-macOS `~/Library/Audio/Plug-Ins/VST3/` and `.../CLAP/`. The macOS build is unsigned: after copying, run
-`xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/McpSynth.vst3` (same for the .clap), or the
-DAW refuses to load it.
+### Building from source
 
-Status: milestone 4 done. The plugin plays every patch feature (all oscillator types, filters, envelopes, LFOs, the
-mod matrix, mono/legato with glide, and all effects), matching the Python reference to about -100 dB (26 golden
-tests). CPU: `cargo run --release -p mcpsynth-core --example bench` (voices) and `--example fxbench` (effects).
+```bash
+.venv/bin/pip install pytest && .venv/bin/python -m pytest -q tests   # Python tests
 
-## Design decisions (from the brainstorm)
+cd rust
+cargo test --release --workspace
+cargo xtask bundle mcpsynth-plugin --release   # -> target/bundled/McpSynth.vst3, McpSynth.clap
+cargo build --release -p mcpsynth-core          # the renderer the golden tests compare against
+cargo run --release -p mcpsynth-core --example bench     # CPU per voice (fxbench: per effect)
+```
 
-- **The synth exposes precise parameters; the LLM translates intent.** No "make it ethereal" endpoint.
-  The sound-design knowledge lives in `docs/GUIDE.md` and the example presets.
-- **Physical units everywhere** (Hz, s, dB, semitones, octaves for filter modulation), defaults for everything,
-  validation errors that name the path and the allowed range.
-- **Feedback loop first.** Agents can't hear, so every render returns a spectrogram image, numbers,
-  and descriptors; `play` puts the human ear in the loop.
-- **One engine, many oscillator types.** VA, wavetable and FM share an oscillator slot; noise too.
-- **Offline render = reference.** The future real-time plugin must reproduce this engine's output.
+On Linux the plugin needs the usual X11/ALSA/JACK development packages; the workflow file lists them. GitHub
+Actions builds and tests all three platforms on every push, and a `v*` tag publishes a release.
+
+## Design
+
+- **The synth exposes precise parameters; the agent translates intent.** There is no "make it ethereal" knob. The
+  sound-design knowledge lives in the guide and the example presets.
+- **Physical units everywhere**, defaults for everything, and validation errors that say what to fix.
+- **Feedback loop first.** Agents can't hear, so every render comes back as an image, numbers and words, and `play`
+  puts your ears in the loop.
+- **One reference engine.** The Python renderer defines the sound. The real-time plugin must reproduce it, and the
+  golden tests hold it to that.
+- **Presets stay yours.** They're plain JSON files in a folder you can open, back up and share.
 
 ## Known limitations
 
-- Python, offline only (renders take ~0.2-1.5 s). No DAW plugin yet.
-- Filter modulation is computed in 64-sample blocks (may zipper with extreme, fast sweeps).
-- Wavetables are built per MIDI note; during glides and pitch modulation the voice uses the table of the current
-  pitch rounded up (switching tables at semitone boundaries), so the formant table's vowels follow in steps.
-- No cross-oscillator FM, FM feedback, oscillator sync, ring modulation, granular/sample or physical-modeling engines.
-- Analysis is coarse and its thresholds are calibrated on a few dozen sounds. It judges shape and failures, not beauty.
+- The synth has no cross-oscillator FM, FM feedback, oscillator sync or ring modulation yet, and no sampler,
+  granular or physical-modeling engines.
+- The plugin has no knobs. To change a sound, ask the agent or edit the JSON.
+- During glides and pitch modulation, wavetables switch at semitone boundaries, so formant vowels follow in steps.
+- The analysis judges shape and obvious failures (too quiet, clipping, harsh, muddy), not beauty. Your ears are
+  the final judge.
+- The macOS build is unsigned.
 
-## Next steps
+## License
 
-1. **Run the experiment**: ask an agent for preset sets, listen, and note where it fails
-   (wrong parameters? bad analysis readings? missing engine features?). Let that drive what comes next.
-2. Optional text–audio scoring with a CLAP model as an extra "ear" (heavy dependency: torch).
-3. Port the engine to Rust (`nih-plug`, VST3 + CLAP), checked against this renderer's output;
-   the plugin loads patch JSON files, e.g. by watching the presets folder.
-4. More engines once the experiment shows a need: granular (with a sample library), physical modeling.
+GPL-3.0, see [LICENSE](LICENSE).
