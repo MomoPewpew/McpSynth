@@ -336,23 +336,9 @@ impl Patch {
     }
 
     /// Patch features the real-time engine does not implement yet (shown in the plugin UI).
+    /// Patch features the real-time engine doesn't implement yet (shown in the plugin, reported to the agent).
     pub fn unsupported(&self) -> Vec<String> {
         let mut out = Vec::new();
-        if !self.filters.is_empty() {
-            out.push("filters".into());
-        }
-        if self.envelopes.env1.is_some() || self.envelopes.env2.is_some() {
-            out.push("mod envelopes".into());
-        }
-        if !self.lfos.is_empty() {
-            out.push("LFOs".into());
-        }
-        if !self.modulation.is_empty() {
-            out.push("modulation".into());
-        }
-        if self.voice.mode != "poly" || self.voice.glide_s > 0.0 {
-            out.push(format!("{} voice / glide", self.voice.mode));
-        }
         if !self.fx.is_empty() {
             out.push("effects".into());
         }

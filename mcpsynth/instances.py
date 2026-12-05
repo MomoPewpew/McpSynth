@@ -87,6 +87,11 @@ def find_instance(name: str) -> Path:
     return pick[0][0]
 
 
+def plugin_unsupported(p: Patch) -> list[str]:
+    """Patch features the plugin's real-time engine ignores (mirror of Patch::unsupported in rust/core/src/patch.rs)."""
+    return ["effects"] if p.fx else []
+
+
 def send_to_instance(name: str, patches: list, replace: bool = False) -> dict:
     """Validate patches and write them into the instance's test bin, numbered after what's already there."""
     d = find_instance(name)
@@ -106,8 +111,9 @@ def send_to_instance(name: str, patches: list, replace: bool = False) -> dict:
         files.append(fname)
     info = _read_json(d / "instance.json") or {}
     alive = time.time() - info.get("heartbeat_unix", 0) < ALIVE_SECS
+    unsupported = sorted({u for p in parsed for u in plugin_unsupported(p)})
     return {"instance": info.get("name", name), "alive": alive, "written": files,
-            "unsupported_in_plugin": info.get("unsupported", [])}
+            "unsupported_in_plugin": unsupported}
 
 
 def get_instance(name: str, include_patches: bool = True) -> dict:

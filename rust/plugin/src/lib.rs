@@ -274,6 +274,10 @@ impl Plugin for McpSynth {
             }
         }
 
+        if let Some(bpm) = context.transport().tempo {
+            self.synth.set_tempo(bpm); // synced LFOs follow the song tempo
+        }
+
         let len = buffer.samples();
         let channels = buffer.as_slice();
         let (left, right) = channels.split_at_mut(1);

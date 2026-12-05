@@ -1,7 +1,8 @@
 """Golden tests: the Rust real-time engine must reproduce the Python reference renderer.
 
 Requires `cargo build --release -p mcpsynth-core` in rust/ (skipped otherwise). Patches use fixed phases
-(random_phase false) and no noise, since those are random by design and differ between engines.
+(random_phase false) and no noise, since those are random by design and differ between engines. Modulation
+randomness (note_random, random LFO shapes) is shared bit-for-bit (mcpsynth/rand.py), so it is tested.
 """
 import json
 import subprocess
@@ -35,6 +36,72 @@ CASES = {
     "env_vel_master": ({"oscillators": [{"type": "va", "wave": "saw", **FP}],
                         "envelopes": {"amp": {"attack_s": 0.4, "decay_s": 0.6, "sustain": 0.5, "release_s": 0.8}},
                         "master": {"level_db": -3, "velocity_sensitivity": 0.9, "width": 1.6}}, "bassline"),
+
+    # ---- milestone 2: filters, mod envelopes, LFOs, mod matrix, voice modes
+    "filter_lp24_res_drive": ({"oscillators": [{"type": "va", "wave": "saw", **FP}],
+                               "filters": [{"type": "lowpass", "slope_db": 24, "cutoff_hz": 800, "resonance": 0.6,
+                                            "drive_db": 6, "key_track": 0.5}]}, "chord"),
+    "filter_env_sweep": ({"oscillators": [{"type": "va", "wave": "saw", **FP, "unison": {"voices": 2, "detune_cents": 12}}],
+                          "filters": [{"type": "lowpass", "slope_db": 12, "cutoff_hz": 300, "resonance": 0.35},
+                                      {"type": "highpass", "slope_db": 12, "cutoff_hz": 80}],
+                          "envelopes": {"amp": {"attack_s": 0.002, "decay_s": 0.5, "sustain": 0.3, "release_s": 0.3},
+                                        "env1": {"attack_s": 0.001, "decay_s": 0.25, "sustain": 0.1, "release_s": 0.2}},
+                          "modulation": [{"source": "env1", "target": "filter1.cutoff", "amount": 4},
+                                         {"source": "velocity", "target": "filter2.cutoff", "amount": 1.5}]}, "plucks"),
+    "filter_band_notch_lfo": ({"oscillators": [{"type": "wavetable", "table": "harmonic_sweep", "position": 0.8, **FP}],
+                               "filters": [{"type": "bandpass", "slope_db": 24, "cutoff_hz": 900, "resonance": 0.4},
+                                           {"type": "notch", "slope_db": 12, "cutoff_hz": 1800, "resonance": 0.2}],
+                               "lfos": [{"shape": "sine", "rate_hz": 0.7, "phase": 0.25}],
+                               "modulation": [{"source": "lfo1", "target": "filter1.cutoff", "amount": 1.5},
+                                              {"source": "lfo1", "target": "filter2.resonance", "amount": 0.3}]}, "drone"),
+    "lfo_shapes_fade": ({"oscillators": [{"type": "va", "wave": "saw", **FP}, {"type": "va", "wave": "square", "semitones": -12, **FP}],
+                         "lfos": [{"shape": "triangle", "rate_hz": 5.5, "retrigger": True, "fade_in_s": 0.4},
+                                  {"shape": "square", "rate_hz": 3, "phase": 0.1},
+                                  {"shape": "saw", "sync": "1/4t"}],
+                         "modulation": [{"source": "lfo1", "target": "pitch", "amount": 0.4},
+                                        {"source": "lfo2", "target": "osc2.level", "amount": -9},
+                                        {"source": "lfo3", "target": "amp.pan", "amount": 0.6},
+                                        {"source": "key", "target": "amp.level", "amount": -3}]}, "chord"),
+    "lfo_random_note_random": ({"oscillators": [{"type": "wavetable", "table": "formant", "position": 0.3, **FP},
+                                                {"type": "va", "wave": "triangle", "semitones": 7, "level_db": -14, **FP}],
+                                "filters": [{"type": "lowpass", "slope_db": 12, "cutoff_hz": 1500, "resonance": 0.2}],
+                                "seed": 7,
+                                "lfos": [{"shape": "sample_hold", "sync": "1/16"},
+                                         {"shape": "smooth_random", "rate_hz": 2.5, "retrigger": True}],
+                                "modulation": [{"source": "lfo1", "target": "filter1.cutoff", "amount": 1.2},
+                                               {"source": "lfo2", "target": "osc1.position", "amount": 0.3},
+                                               {"source": "note_random", "target": "osc2.pitch", "amount": 0.3},
+                                               {"source": "note_random", "target": "osc1.pan", "amount": 0.5}]}, "melody"),
+    "pwm_fm_index": ({"oscillators": [{"type": "va", "wave": "pulse", "pulse_width": 0.4, **FP},
+                                      {"type": "fm", "mod_ratio": 2, "index": 0.5, "level_db": -9, **FP}],
+                      "envelopes": {"env2": {"attack_s": 0.001, "decay_s": 0.4, "sustain": 0.2, "release_s": 0.3}},
+                      "lfos": [{"shape": "sine", "rate_hz": 0.9}],
+                      "modulation": [{"source": "lfo1", "target": "osc1.pulse_width", "amount": 0.3},
+                                     {"source": "env2", "target": "osc2.index", "amount": 4},
+                                     {"source": "velocity", "target": "amp.level", "amount": 6},
+                                     {"source": "lfo1", "target": "osc2.pan", "amount": -0.8}]}, "plucks"),
+    "mono_glide_always": ({"oscillators": [{"type": "va", "wave": "saw", **FP}, {"type": "va", "wave": "square", "semitones": -12, "level_db": -10, **FP}],
+                           "voice": {"mode": "mono", "glide_s": 0.08, "glide_mode": "always"},
+                           "filters": [{"type": "lowpass", "slope_db": 24, "cutoff_hz": 400, "resonance": 0.5}],
+                           "envelopes": {"amp": {"attack_s": 0.003, "decay_s": 0.2, "sustain": 0.6, "release_s": 0.08}},
+                           "modulation": [{"source": "amp_env", "target": "filter1.cutoff", "amount": 2.5}]}, "bassline"),
+    "legato_slides_acid": ({"oscillators": [{"type": "va", "wave": "saw", **FP}],
+                            "voice": {"mode": "legato", "glide_s": 0.06},
+                            "filters": [{"type": "lowpass", "slope_db": 24, "cutoff_hz": 250, "resonance": 0.75, "drive_db": 9}],
+                            "envelopes": {"amp": {"attack_s": 0.002, "decay_s": 0.3, "sustain": 0.7, "release_s": 0.05},
+                                          "env1": {"attack_s": 0.001, "decay_s": 0.18, "sustain": 0.0, "release_s": 0.1}},
+                            "modulation": [{"source": "env1", "target": "filter1.cutoff", "amount": 3.5},
+                                           {"source": "velocity", "target": "filter1.cutoff", "amount": 1.0}]}, "slides"),
+    # held-note stack: release the top note -> back to the held one; long gap -> the voice dies and restarts
+    "mono_stack_restart": ({"oscillators": [{"type": "wavetable", "table": "pwm", "position": 0.5, **FP}],
+                            "voice": {"mode": "mono", "glide_s": 0.05},
+                            "lfos": [{"shape": "smooth_random", "rate_hz": 4, "retrigger": True}],
+                            "envelopes": {"amp": {"attack_s": 0.01, "decay_s": 0.3, "sustain": 0.5, "release_s": 0.1}},
+                            "modulation": [{"source": "lfo1", "target": "osc1.position", "amount": 0.4},
+                                           {"source": "note_random", "target": "pitch", "amount": 0.2}]},
+                           [{"note": "C3", "start": 0.0, "dur": 1.5, "vel": 0.8}, {"note": "G3", "start": 0.4, "dur": 0.4, "vel": 0.6},
+                            {"note": "Eb3", "start": 0.6, "dur": 0.5, "vel": 0.9}, {"note": "F2", "start": 2.2, "dur": 0.5, "vel": 0.7},
+                            {"note": "F3", "start": 2.45, "dur": 0.3, "vel": 0.7}]),
 }
 
 
@@ -42,7 +109,7 @@ CASES = {
 def test_rust_matches_python(case, tmp_path):
     patch, preview = CASES[case]
     p = Patch.model_validate(patch)
-    notes = resolve_notes(preview, None)
+    notes = resolve_notes(preview, None) if isinstance(preview, str) else resolve_notes(None, preview)
     ref = engine.render(p, notes)
 
     (tmp_path / "p.json").write_text(json.dumps(p.model_dump(by_alias=True, exclude_none=True)))

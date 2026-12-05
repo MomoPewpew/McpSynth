@@ -36,11 +36,10 @@ Each instance has a **test bin** (right side) and shows the shared **library** (
   it takes an optional `folder` ("stranger things", "pads/dark"). The library can have user-made folders, so
   `list_presets` paths may look like `library/pads/dark-pad.json`. The user can also rename presets in the
   plugin (test bin too), so match by `get_instance` index, not by the name you gave.
-- **The plugin's engine is still being ported.** `unsupported_in_plugin` (from `list_instances`/`send_to_instance`)
-  lists patch features the plugin ignores for now (currently: filters, mod envelopes, LFOs, modulation, voice
-  modes/glide, effects). When your patches rely on those, tell the user they will sound different live than in your
-  renders, or design within what the plugin supports (oscillators of all types, unison, fixed pitch, per-oscillator
-  envelopes, amp envelope, velocity, master level/width).
+- **The plugin plays everything except effects (for now).** Oscillators, filters, envelopes, LFOs, the mod matrix
+  and voice modes sound live exactly as in your renders. Effects (eq, distortion, chorus, delay, reverb) are not
+  in the plugin yet: `unsupported_in_plugin` (from `send_to_instance`) says so. When a patch leans on its effects,
+  tell the user it will sound drier live, or get the character from oscillators and filters instead.
 
 ### Making N variations that belong together
 
@@ -112,6 +111,8 @@ envelopes) · `legato` (one voice; a note that starts before the previous one en
 `glide_s` 0..5: portamento time (needs mono or legato). `glide_mode`: `legato` = glide only into overlapping notes
 (acid / 808 slides, controlled by which notes overlap), `always` = glide into every note.
 To make a slide in your own `notes`, let a note's `dur` extend past the next note's `start`.
+Mono/legato keep a stack of held notes: releasing the newest note returns (with glide) to the newest one still held,
+like a classic mono synth played live.
 
 ### Filters
 `type` lowpass | highpass | bandpass | notch; `slope_db` 12 | 24; `cutoff_hz` 20..20000 (2000);

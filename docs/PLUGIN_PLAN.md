@@ -57,13 +57,16 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
 
 ## Milestones
 
-1. **Skeleton (this step).** Plugin builds as VST3 + CLAP and loads in Ardour. Full patch parsing.
+1. **Skeleton (done).** Plugin builds as VST3 + CLAP and loads in Ardour. Full patch parsing.
    Engine subset: VA oscillators (band-limited tables, unison, pulse width), amp envelope, velocity, polyphony.
    Complete UX: instance name, library with search, test bin, click-to-load, save, reject. File protocol and
    MCP tools (`list_instances`, `send_to_instance`, `get_instance`). Golden test against Python for a VA patch.
    Unsupported patch features are listed in the UI.
-2. **Full voice:** wavetable, FM, noise oscillators; filters; mod envelopes; LFOs; mod matrix; mono/legato/glide;
-   fixed pitch; per-osc envelopes. Golden tests per feature.
+2. **Full voice (done):** wavetable, FM, noise oscillators; filters; mod envelopes; LFOs; mod matrix;
+   mono/legato/glide (held-note stack); fixed pitch; per-osc envelopes; host tempo for synced LFOs. Golden tests
+   per feature (17 cases, Rust within -100 dB of Python). To make this possible the Python reference became
+   causal: per-pitch wavetables, filter updates on an absolute 64-sample grid, event-driven mono voices, and
+   shared hash randomness (`mcpsynth/rand.py`) for note_random and random LFOs.
 3. **Effects:** EQ, distortion, chorus, delay (host-tempo sync), reverb.
-4. **Polish:** host tempo for synced LFOs, CPU profiling, smoother parameter changes on preset switch,
+4. **Polish:** transport-locked LFO phase, CPU optimization, smoother parameter changes on preset switch,
    Windows/macOS builds.

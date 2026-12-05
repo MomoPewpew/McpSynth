@@ -13,12 +13,14 @@ from scipy import signal
 
 from . import fx as fxmod
 from . import tables
+from .rand import GLOBAL, TAG_LFO, TAG_NOTE_RANDOM, hash_uniform
 from .notes import hz_to_midi, midi_to_hz, to_midi
 from .schema import Envelope, FMOsc, LFO, NoiseOsc, Note, Patch, VAOsc, WavetableOsc, sync_seconds
 
 SR = 48000
 MAX_SECONDS = 60.0
 INTERNAL_GAIN = 1.0  # a default single note (osc -6 dB, master -6 dB) peaks around -12 dBFS
+FILTER_BLOCK = 64  # filter coefficients follow modulation every 64 samples, on a grid aligned to absolute time
 
 
 def _rng(*keys) -> np.random.Generator:
@@ -68,7 +70,8 @@ def lfo_rate(l: LFO, bpm: float) -> float:
     return 1.0 / sync_seconds(l.sync, bpm) if l.sync else l.rate_hz
 
 
-def lfo_wave(l: LFO, n: int, sr: int, rng: np.random.Generator, rate: float | None = None) -> np.ndarray:
+def lfo_wave(l: LFO, n: int, sr: int, rand_key: tuple, rate: float | None = None) -> np.ndarray:
+    """rand_key = (seed, lfo index, note ordinal or rand.GLOBAL): picks the random values of random shapes."""
     ph = l.phase + (l.rate_hz if rate is None else rate) * np.arange(n) / sr
     frac = ph % 1.0
     if l.shape == "sine":
@@ -80,14 +83,15 @@ def lfo_wave(l: LFO, n: int, sr: int, rng: np.random.Generator, rate: float | No
     elif l.shape == "square":
         w = np.where(frac < 0.5, 1.0, -1.0)
     else:
+        seed, li, who = rand_key
         cyc = np.floor(ph - l.phase).astype(np.int64)
-        vals = rng.uniform(-1, 1, int(cyc.max()) + 2)
+        v0 = hash_uniform(seed, TAG_LFO + li, who, cyc)
         if l.shape == "sample_hold":
-            w = vals[cyc]
+            w = v0
         else:  # smooth_random: cosine interpolation between random points
             f = (ph - l.phase) % 1.0
             m = (1 - np.cos(np.pi * f)) / 2
-            w = vals[cyc] * (1 - m) + vals[cyc + 1] * m
+            w = v0 * (1 - m) + hash_uniform(seed, TAG_LFO + li, who, cyc + 1) * m
     return w
 
 
@@ -118,33 +122,42 @@ def _biquad_coeffs(kind: str, fc: np.ndarray, q: np.ndarray, sr: int):
     return b / a[:, :1], a / a[:, :1]
 
 
-def biquad_mod(x: np.ndarray, kind: str, fc, q, sr: int = SR, block: int = 64) -> np.ndarray:
-    """Filter x (C, N) with possibly time-varying fc/q (scalar or (N,))."""
+def block_starts(n: int, offset: int, block: int = FILTER_BLOCK) -> np.ndarray:
+    """Coefficient update points of a voice starting at absolute sample `offset`: its first sample, then every
+    absolute multiple of `block` (the real-time engine updates on the same grid)."""
+    first = (-offset) % block
+    starts = np.arange(first, n, block)
+    return starts if first == 0 else np.concatenate([[0], starts])
+
+
+def biquad_mod(x: np.ndarray, kind: str, fc, q, sr: int = SR, offset: int = 0) -> np.ndarray:
+    """Filter x (C, N) with possibly time-varying fc/q (scalar or (N,)). offset = absolute start sample."""
     n = x.shape[-1]
     fc = np.broadcast_to(np.asarray(fc, dtype=np.float64), (n,))
     q = np.broadcast_to(np.asarray(q, dtype=np.float64), (n,))
     if np.ptp(fc) < 1e-6 and np.ptp(q) < 1e-9:
         b, a = _biquad_coeffs(kind, fc[:1], q[:1], sr)
         return signal.lfilter(b[0], a[0], x, axis=-1)
-    starts = np.arange(0, n, block)
+    starts = block_starts(n, offset)
+    ends = np.append(starts[1:], n)
     b, a = _biquad_coeffs(kind, fc[starts], q[starts], sr)
     y = np.empty_like(x)
     zi = np.zeros(x.shape[:-1] + (2,))
-    for k, s in enumerate(starts):
-        y[..., s:s + block], zi = signal.lfilter(b[k], a[k], x[..., s:s + block], axis=-1, zi=zi)
+    for k, (s, e) in enumerate(zip(starts, ends)):
+        y[..., s:e], zi = signal.lfilter(b[k], a[k], x[..., s:e], axis=-1, zi=zi)
     return y
 
 
-def apply_filter(x: np.ndarray, kind: str, slope: int, fc, res, drive_db: float, sr: int = SR) -> np.ndarray:
+def apply_filter(x: np.ndarray, kind: str, slope: int, fc, res, drive_db: float, sr: int = SR, offset: int = 0) -> np.ndarray:
     if drive_db > 0:
         g = db(drive_db)
         x = np.tanh(g * x) / np.tanh(g)
     res = np.clip(res, 0, 1)
     if slope == 12:
-        return biquad_mod(x, kind, fc, 0.707 + res ** 2 * 24, sr)
+        return biquad_mod(x, kind, fc, 0.707 + res ** 2 * 24, sr, offset)
     # 24 dB: Butterworth-ish first stage, resonant second stage
-    y = biquad_mod(x, kind, fc, 0.541, sr)
-    return biquad_mod(y, kind, fc, 1.307 + res ** 2 * 22, sr)
+    y = biquad_mod(x, kind, fc, 0.541, sr, offset)
+    return biquad_mod(y, kind, fc, 1.307 + res ** 2 * 22, sr, offset)
 
 
 # --------------------------------------------------------------------------- noise
@@ -194,10 +207,11 @@ def _tail_samples(e: Envelope) -> int:
 
 
 class VoicePlan:
-    """What one voice plays: a pitch curve, key-down segments, and per-sample velocity / note index."""
+    """What one voice plays: a pitch curve, key-down segments, and per-sample velocity / note ordinal.
+    note_ord = position of the note-on in time order (keys note_random and retriggered random LFOs)."""
 
-    def __init__(self, start: int, pitch: np.ndarray, segs: list, vel: np.ndarray, note_idx: np.ndarray):
-        self.start, self.pitch, self.segs, self.vel, self.note_idx = start, pitch, segs, vel, note_idx
+    def __init__(self, start: int, pitch: np.ndarray, segs: list, vel: np.ndarray, note_ord: np.ndarray):
+        self.start, self.pitch, self.segs, self.vel, self.note_ord = start, pitch, segs, vel, note_ord
 
 
 def _step(n: int, segs: list, values: list) -> np.ndarray:
@@ -208,53 +222,111 @@ def _step(n: int, segs: list, values: list) -> np.ndarray:
     return out
 
 
+def note_events(notes: list[Note]) -> list[tuple[int, bool, int, float, int]]:
+    """(sample, is_on, midi, vel, ordinal), in time order; at the same sample note-offs come first
+    (the real-time render feeds the plugin engine the same sequence)."""
+    order = sorted(range(len(notes)), key=lambda i: notes[i].start)
+    ev = []
+    for j, i in enumerate(order):
+        nt = notes[i]
+        on = int(nt.start * SR)
+        ev.append((on, True, to_midi(nt.note), nt.vel, j))
+        ev.append((on + max(1, int(nt.dur * SR)), False, to_midi(nt.note), 0.0, j))
+    ev.sort(key=lambda e: (e[0], e[1]))
+    return ev
+
+
+def _mono_plans(patch: Patch, events: list, tail: int) -> list[VoicePlan]:
+    """One voice with a stack of held notes (last note wins; releasing it returns to the newest one still held).
+    mono retriggers the envelopes on every note change, legato only when no note was held. Glide goes into
+    notes played while another is held (glide_mode legato) or into every note (always). A voice that has
+    finished its release (amp release x2) is gone: the next note starts a new one."""
+    v = patch.voice
+    tau = v.glide_s / 4.6
+    plans: list[VoicePlan] = []
+    cur = None  # the sounding voice: dict(start, segs, vel, ord, changes, off)
+    stack: list[tuple[int, float, int]] = []  # held (midi, vel, ordinal)
+    last_pitch = None  # where the previous voice ended (for glide_mode always)
+
+    def finish(c, n):
+        pitch = np.empty(n)
+        prev = c["from"]
+        for k, (s0, target, glide) in enumerate(c["changes"]):
+            s1 = c["changes"][k + 1][0] if k + 1 < len(c["changes"]) else n
+            if s1 <= s0:
+                continue
+            p_before = pitch[s0 - 1] if s0 > 0 else prev
+            if glide and p_before is not None:
+                t = np.arange(s1 - s0) / SR
+                pitch[s0:s1] = target + (p_before - target) * np.exp(-t / tau)
+            else:
+                pitch[s0:s1] = target
+        segs = [(on, off if off is not None else n) for on, off in c["segs"]]
+        plans.append(VoicePlan(c["start"], pitch, segs, _step(n, segs, c["vel"]), _step(n, segs, c["ord"])))
+        return float(pitch[n - 1])
+
+    def change_to(t, midi, vel, ordn, retrig, glide):
+        nonlocal cur
+        rel = t - cur["start"]
+        if retrig:
+            if cur["segs"] and cur["segs"][-1][1] is None:
+                cur["segs"][-1] = (cur["segs"][-1][0], rel)  # cut short by the retrigger
+            cur["segs"].append((rel, None))
+            cur["vel"].append(vel)
+            cur["ord"].append(ordn)
+        cur["changes"].append((rel, float(midi), glide and v.glide_s > 0))
+        cur["off"] = None
+
+    for t, is_on, midi, vel, ordn in events:
+        if cur is not None and cur["off"] is not None and t >= cur["off"] + tail:
+            last_pitch = finish(cur, cur["off"] + tail - cur["start"])
+            cur = None
+        if is_on:
+            held = bool(stack)
+            stack.append((midi, vel, ordn))
+            if cur is None:
+                cur = {"start": t, "segs": [], "vel": [], "ord": [], "changes": [], "off": None, "from": last_pitch}
+                change_to(t, midi, vel, ordn, True, v.glide_mode == "always")
+            elif held:
+                change_to(t, midi, vel, ordn, v.mode == "mono", True)
+            else:
+                change_to(t, midi, vel, ordn, True, v.glide_mode == "always")
+        else:
+            idx = next((k for k in range(len(stack) - 1, -1, -1) if stack[k][2] == ordn), None)
+            if idx is None:
+                continue
+            was_top = idx == len(stack) - 1
+            stack.pop(idx)
+            if not was_top or cur is None:
+                continue
+            if stack:
+                m, vl, o = stack[-1]
+                change_to(t, m, vl, o, v.mode == "mono", True)
+            else:
+                rel = t - cur["start"]
+                on = cur["segs"][-1][0]
+                cur["segs"][-1] = (on, max(rel, on + 1))
+                cur["off"] = cur["start"] + max(rel, on + 1)
+    if cur is not None:
+        end = (cur["off"] + tail) if cur["off"] is not None else max(e[0] for e in events) + tail
+        finish(cur, end - cur["start"])
+    return plans
+
+
 def plan_voices(patch: Patch, notes: list[Note]) -> list[VoicePlan]:
     tail = _tail_samples(patch.envelopes.amp)
-    order = sorted(range(len(notes)), key=lambda i: notes[i].start)
-    if patch.voice.mode == "poly":
-        plans = []
-        for i in order:
-            nt = notes[i]
-            gate = max(1, int(nt.dur * SR))
-            n = gate + tail
-            plans.append(VoicePlan(int(nt.start * SR), np.full(n, float(to_midi(nt.note))), [(0, gate)],
-                                   np.full(n, nt.vel), np.full(n, i)))
-        return plans
-
-    # mono / legato: one voice, last-note priority
-    v = patch.voice
-    t0 = int(notes[order[0]].start * SR)
-    starts = [int(notes[i].start * SR) - t0 for i in order]
-    ends = [int((notes[i].start + notes[i].dur) * SR) - t0 for i in order]
-    pitches = [float(to_midi(notes[i].note)) for i in order]
-    n = max(ends) + tail
-    eff_end = [min(ends[j], starts[j + 1]) if j + 1 < len(order) else ends[j] for j in range(len(order))]
-    legato_into = [False] + [starts[j] < ends[j - 1] for j in range(1, len(order))]  # note j overlaps note j-1
-
-    segs, seg_vel, seg_idx = [], [], []
-    for j, i in enumerate(order):
-        if v.mode == "legato" and legato_into[j] and segs:
-            segs[-1] = (segs[-1][0], max(eff_end[j], starts[j] + 1))  # extend: no retrigger
-        else:
-            segs.append((starts[j], max(eff_end[j], starts[j] + 1)))
-            seg_vel.append(notes[i].vel)
-            seg_idx.append(i)
-
-    pitch = np.full(n, pitches[0])
-    tau = v.glide_s / 4.6
-    for j in range(len(order)):
-        s0 = starts[j]
-        s1 = starts[j + 1] if j + 1 < len(order) else n
-        if s1 <= s0:
+    events = note_events(notes)
+    if patch.voice.mode != "poly":
+        return _mono_plans(patch, events, tail)
+    offs = {e[4]: e[0] for e in events if not e[1]}
+    plans = []
+    for t, is_on, midi, vel, ordn in events:
+        if not is_on:
             continue
-        glide = v.glide_s > 0 and j > 0 and (v.glide_mode == "always" or legato_into[j])
-        if glide:
-            prev = pitch[s0 - 1] if s0 > 0 else pitches[j]
-            t = np.arange(s1 - s0) / SR
-            pitch[s0:s1] = pitches[j] + (prev - pitches[j]) * np.exp(-t / tau)
-        else:
-            pitch[s0:s1] = pitches[j]
-    return [VoicePlan(t0, pitch, segs, _step(n, segs, seg_vel), _step(n, segs, seg_idx))]
+        gate = offs[ordn] - t
+        n = gate + tail
+        plans.append(VoicePlan(t, np.full(n, float(midi)), [(0, gate)], np.full(n, vel), np.full(n, ordn)))
+    return plans
 
 
 def render_voice(patch: Patch, plan: VoicePlan, vi: int, global_lfos: list, bpm: float) -> np.ndarray:
@@ -265,7 +337,7 @@ def render_voice(patch: Patch, plan: VoicePlan, vi: int, global_lfos: list, bpm:
         on_idx[on:] = on
     t_on = (np.arange(n) - on_idx) / SR
 
-    seg_rand = [float(_rng(patch.seed, "note_random", int(plan.note_idx[on])).uniform(-1, 1)) for on, _ in segs]
+    seg_rand = [float(hash_uniform(patch.seed, TAG_NOTE_RANDOM, int(plan.note_ord[on]), 0)[0]) for on, _ in segs]
     sources: dict = {
         "amp_env": envelope_segments(patch.envelopes.amp, n, segs),
         "velocity": plan.vel,
@@ -279,7 +351,7 @@ def render_voice(patch: Patch, plan: VoicePlan, vi: int, global_lfos: list, bpm:
             w = np.zeros(n)
             for k, (on, _) in enumerate(segs):
                 end = segs[k + 1][0] if k + 1 < len(segs) else n
-                w[on:end] = lfo_wave(l, end - on, SR, _rng(patch.seed, "lfo", li, int(plan.note_idx[on])), lfo_rate(l, bpm))
+                w[on:end] = lfo_wave(l, end - on, SR, (patch.seed, li, int(plan.note_ord[on])), lfo_rate(l, bpm))
         else:
             g = global_lfos[li]
             w = g[plan.start:plan.start + n]
@@ -319,19 +391,29 @@ def render_voice(patch: Patch, plan: VoicePlan, vi: int, global_lfos: list, bpm:
             detunes, pans = np.zeros(1), np.zeros(1)
         ugain = 1 / np.sqrt(u.voices)
         headroom = mods.max_abs("pitch", f"{key}.pitch") + u.detune_cents / 200
-        f_table = midi_to_hz(float(base_pitch.max()))  # highest pitch the voice reaches: no aliasing anywhere
+        # Band-limited tables per MIDI note: the voice uses the table of the current pitch rounded up (so glides
+        # never alias); fixed-pitch oscillators use one table.
+        offset = osc.semitones + osc.cents / 100
+        if osc.fixed_hz:
+            table_note = np.zeros(n, dtype=np.int64)
+            table_f = lambda _k: midi_to_hz(hz_to_midi(osc.fixed_hz) + offset)  # noqa: E731
+        else:
+            table_note = np.clip(np.ceil(plan.pitch - 1e-6), 0, 127).astype(np.int64)
+            table_f = lambda k: midi_to_hz(k + offset)  # noqa: E731
 
-        frames = position = None
+        tname = position = None
         if isinstance(osc, VAOsc):
             if osc.wave == "pulse":
-                frames = tables.build_frames("pwm", round(f_table, 3), SR, headroom)
+                tname = "pwm"
                 position = tables.pw_to_position(np.asarray(osc.pulse_width + mods.get(f"{key}.pulse_width", n)))
             else:
                 tname, position = tables.VA_TABLE[osc.wave]
-                frames = tables.build_frames(tname, round(f_table, 3), SR, headroom)
         elif isinstance(osc, WavetableOsc):
-            frames = tables.build_frames(osc.table, round(f_table, 3), SR, headroom)
+            tname = osc.table
             position = np.clip(osc.position + mods.get(f"{key}.position", n), 0, 1)
+        if tname is not None:
+            position = np.broadcast_to(np.asarray(position, dtype=np.float64), (n,))
+            runs = [(k, table_note == k) for k in np.unique(table_note)]
 
         rng = _rng(patch.seed, "phase", vi, oi)
         for ui in range(u.voices):
@@ -344,7 +426,10 @@ def render_voice(patch: Patch, plan: VoicePlan, vi: int, global_lfos: list, bpm:
                 mphase = np.cumsum(mod_freq) / SR
                 wave = np.sin(2 * np.pi * phase * osc.carrier_ratio + index * np.sin(2 * np.pi * mphase))
             else:
-                wave = tables.lookup(frames, phase, position)
+                wave = np.empty(n)
+                for k, mask in runs:
+                    frames = tables.build_frames(tname, round(float(table_f(k)), 3), SR, headroom)
+                    wave[mask] = tables.lookup(frames, phase[mask], position[mask])
             gl, gr = _pan_gains(pan + pans[ui])
             sig = wave * level * ugain
             out[0] += sig * gl
@@ -355,7 +440,7 @@ def render_voice(patch: Patch, plan: VoicePlan, vi: int, global_lfos: list, bpm:
         fk = f"filter{fi + 1}"
         cutoff = f.cutoff_hz * 2 ** (f.key_track * key_oct + mods.get(f"{fk}.cutoff", n))
         res = f.resonance + mods.get(f"{fk}.resonance", n)
-        out = apply_filter(out, f.type, f.slope_db, np.clip(cutoff, 20, 20000), res, f.drive_db)
+        out = apply_filter(out, f.type, f.slope_db, np.clip(cutoff, 20, 20000), res, f.drive_db, SR, plan.start)
 
     vel_gain = plan.vel ** (2 * patch.master.velocity_sensitivity)
     amp = sources["amp_env"] * vel_gain * db(mods.get("amp.level", n))
@@ -374,7 +459,7 @@ def render(patch: Patch, notes: list[Note], tempo_bpm: float = 120.0) -> np.ndar
     tail = 2.0 * patch.envelopes.amp.release_s + fxmod.tail_seconds(patch.fx, tempo_bpm)
     total = int(min(note_end + tail + 0.1, MAX_SECONDS) * SR)
 
-    global_lfos = [lfo_wave(l, total, SR, _rng(patch.seed, "lfo", li), lfo_rate(l, tempo_bpm))
+    global_lfos = [lfo_wave(l, total, SR, (patch.seed, li, GLOBAL), lfo_rate(l, tempo_bpm))
                    for li, l in enumerate(patch.lfos)]
     mix = np.zeros((2, total))
     for vi, plan in enumerate(plan_voices(patch, notes)):

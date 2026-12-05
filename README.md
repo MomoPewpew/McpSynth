@@ -65,9 +65,9 @@ cargo build --release -p mcpsynth-core               # offline renderer used by 
 MCPSYNTH_DATA=/tmp/x cargo run -p mcpsynth-plugin --example headless   # protocol check without a DAW
 ```
 
-Status: milestone 1. The plugin plays all oscillator types, unison, fixed pitch, per-oscillator and amp
-envelopes, velocity and master settings, matching the Python reference to better than -60 dB (golden tests).
-Filters, modulation, voice modes and effects are not ported yet; the plugin lists what it ignores.
+Status: milestone 2. The plugin plays the full voice (all oscillator types, filters, envelopes, LFOs, the mod
+matrix, mono/legato with glide), matching the Python reference to about -100 dB (golden tests). Effects are not
+ported yet; the plugin lists what it ignores. `cargo run --release -p mcpsynth-core --example bench` checks CPU.
 
 ## Design decisions (from the brainstorm)
 
@@ -84,8 +84,8 @@ Filters, modulation, voice modes and effects are not ported yet; the plugin list
 
 - Python, offline only (renders take ~0.2-1.5 s). No DAW plugin yet.
 - Filter modulation is computed in 64-sample blocks (may zipper with extreme, fast sweeps).
-- Mono/legato voices build their wavetables for the highest note reached, so wide glides lose some low-note harmonics,
-  and the formant table's vowels are computed for that pitch.
+- Wavetables are built per MIDI note; during glides and pitch modulation the voice uses the table of the current
+  pitch rounded up (switching tables at semitone boundaries), so the formant table's vowels follow in steps.
 - No cross-oscillator FM, FM feedback, oscillator sync, ring modulation, granular/sample or physical-modeling engines.
 - Analysis is coarse and its thresholds are calibrated on a few dozen sounds. It judges shape and failures, not beauty.
 
