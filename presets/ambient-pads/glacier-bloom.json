@@ -1,0 +1,107 @@
+{
+  "schema": "mcpsynth/0.1",
+  "name": "Glacier Bloom",
+  "description": "Slow detuned-saw pad through a gently breathing lowpass, drowned in a huge dark hall. Swells in, hangs in the air for seconds.",
+  "tags": [
+    "pad",
+    "ambient",
+    "reverb",
+    "slow"
+  ],
+  "seed": 0,
+  "oscillators": [
+    {
+      "level_db": -9.0,
+      "semitones": 0.0,
+      "cents": 0.0,
+      "pan": 0.0,
+      "unison": {
+        "voices": 5,
+        "detune_cents": 16.0,
+        "spread": 0.8
+      },
+      "random_phase": true,
+      "type": "va",
+      "wave": "saw",
+      "pulse_width": 0.5
+    },
+    {
+      "level_db": -12.0,
+      "semitones": -12.0,
+      "cents": 0.0,
+      "pan": 0.0,
+      "unison": {
+        "voices": 1,
+        "detune_cents": 10.0,
+        "spread": 0.5
+      },
+      "random_phase": true,
+      "type": "va",
+      "wave": "triangle",
+      "pulse_width": 0.5
+    }
+  ],
+  "filters": [
+    {
+      "type": "lowpass",
+      "slope_db": 24,
+      "cutoff_hz": 1400.0,
+      "resonance": 0.15,
+      "drive_db": 0.0,
+      "key_track": 0.3
+    }
+  ],
+  "voice": {
+    "mode": "poly",
+    "glide_s": 0.0,
+    "glide_mode": "legato"
+  },
+  "envelopes": {
+    "amp": {
+      "attack_s": 2.0,
+      "decay_s": 2.0,
+      "sustain": 0.85,
+      "release_s": 3.0
+    }
+  },
+  "lfos": [
+    {
+      "shape": "sine",
+      "rate_hz": 0.08,
+      "phase": 0.0,
+      "fade_in_s": 0.0,
+      "retrigger": false
+    }
+  ],
+  "modulation": [
+    {
+      "source": "lfo1",
+      "target": "filter1.cutoff",
+      "amount": 0.7
+    }
+  ],
+  "fx": [
+    {
+      "type": "chorus",
+      "rate_hz": 0.25,
+      "depth_ms": 5.0,
+      "delay_ms": 12.0,
+      "voices": 3,
+      "mix": 0.35
+    },
+    {
+      "type": "reverb",
+      "decay_s": 9.0,
+      "size": 1.0,
+      "predelay_ms": 60.0,
+      "damping_hz": 4000.0,
+      "width": 1.0,
+      "mix": 0.55
+    }
+  ],
+  "master": {
+    "level_db": -2.5,
+    "velocity_sensitivity": 0.5,
+    "width": 1.0
+  }
+}

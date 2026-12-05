@@ -1,0 +1,119 @@
+{
+  "schema": "mcpsynth/0.1",
+  "name": "Deep Field",
+  "description": "Dark, near-subsonic drone pad: sub sine plus a slowly sweeping harmonic wavetable and brown-noise air, under a vast, dark, very long reverb.",
+  "tags": [
+    "pad",
+    "ambient",
+    "drone",
+    "dark",
+    "reverb"
+  ],
+  "seed": 0,
+  "oscillators": [
+    {
+      "level_db": -9.0,
+      "semitones": -12.0,
+      "cents": 0.0,
+      "pan": 0.0,
+      "unison": {
+        "voices": 1,
+        "detune_cents": 10.0,
+        "spread": 0.5
+      },
+      "random_phase": true,
+      "type": "va",
+      "wave": "sine",
+      "pulse_width": 0.5
+    },
+    {
+      "level_db": -10.0,
+      "semitones": 0.0,
+      "cents": 0.0,
+      "pan": 0.0,
+      "unison": {
+        "voices": 3,
+        "detune_cents": 8.0,
+        "spread": 0.6
+      },
+      "random_phase": true,
+      "type": "wavetable",
+      "table": "harmonic_sweep",
+      "position": 0.2
+    },
+    {
+      "type": "noise",
+      "color": "brown",
+      "level_db": -28.0,
+      "pan": 0.0,
+      "stereo": true
+    }
+  ],
+  "filters": [
+    {
+      "type": "lowpass",
+      "slope_db": 12,
+      "cutoff_hz": 700.0,
+      "resonance": 0.1,
+      "drive_db": 0.0,
+      "key_track": 0.0
+    }
+  ],
+  "voice": {
+    "mode": "poly",
+    "glide_s": 0.0,
+    "glide_mode": "legato"
+  },
+  "envelopes": {
+    "amp": {
+      "attack_s": 3.0,
+      "decay_s": 3.0,
+      "sustain": 0.9,
+      "release_s": 4.0
+    }
+  },
+  "lfos": [
+    {
+      "shape": "triangle",
+      "rate_hz": 0.05,
+      "phase": 0.0,
+      "fade_in_s": 0.0,
+      "retrigger": false
+    },
+    {
+      "shape": "sine",
+      "rate_hz": 0.11,
+      "phase": 0.3,
+      "fade_in_s": 0.0,
+      "retrigger": false
+    }
+  ],
+  "modulation": [
+    {
+      "source": "lfo1",
+      "target": "osc2.position",
+      "amount": 0.4
+    },
+    {
+      "source": "lfo2",
+      "target": "filter1.cutoff",
+      "amount": 0.6
+    }
+  ],
+  "fx": [
+    {
+      "type": "reverb",
+      "decay_s": 14.0,
+      "size": 1.0,
+      "predelay_ms": 80.0,
+      "damping_hz": 2500.0,
+      "width": 1.0,
+      "mix": 0.6
+    }
+  ],
+  "master": {
+    "level_db": -6.5,
+    "velocity_sensitivity": 0.5,
+    "width": 1.0
+  }
+}

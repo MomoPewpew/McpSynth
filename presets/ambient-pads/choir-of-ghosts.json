@@ -1,0 +1,109 @@
+{
+  "schema": "mcpsynth/0.1",
+  "name": "Choir of Ghosts",
+  "description": "Formant wavetable slowly drifting between vowels, with a random per-note shimmer; airy, vocal, haunted. Long bright reverb tail.",
+  "tags": [
+    "pad",
+    "ambient",
+    "choir",
+    "vocal",
+    "reverb"
+  ],
+  "seed": 0,
+  "oscillators": [
+    {
+      "level_db": -8.0,
+      "semitones": 0.0,
+      "cents": 0.0,
+      "pan": 0.0,
+      "unison": {
+        "voices": 4,
+        "detune_cents": 12.0,
+        "spread": 0.9
+      },
+      "random_phase": true,
+      "type": "wavetable",
+      "table": "formant",
+      "position": 0.3
+    },
+    {
+      "type": "noise",
+      "color": "pink",
+      "level_db": -34.0,
+      "pan": 0.0,
+      "stereo": true
+    }
+  ],
+  "filters": [
+    {
+      "type": "highpass",
+      "slope_db": 12,
+      "cutoff_hz": 180.0,
+      "resonance": 0.1,
+      "drive_db": 0.0,
+      "key_track": 0.0
+    }
+  ],
+  "voice": {
+    "mode": "poly",
+    "glide_s": 0.0,
+    "glide_mode": "legato"
+  },
+  "envelopes": {
+    "amp": {
+      "attack_s": 1.5,
+      "decay_s": 1.5,
+      "sustain": 0.9,
+      "release_s": 3.5
+    }
+  },
+  "lfos": [
+    {
+      "shape": "smooth_random",
+      "rate_hz": 0.15,
+      "phase": 0.0,
+      "fade_in_s": 0.0,
+      "retrigger": true
+    },
+    {
+      "shape": "sine",
+      "rate_hz": 4.5,
+      "phase": 0.0,
+      "fade_in_s": 2.0,
+      "retrigger": true
+    }
+  ],
+  "modulation": [
+    {
+      "source": "lfo1",
+      "target": "osc1.position",
+      "amount": 0.35
+    },
+    {
+      "source": "lfo2",
+      "target": "pitch",
+      "amount": 0.06
+    },
+    {
+      "source": "note_random",
+      "target": "osc1.pan",
+      "amount": 0.3
+    }
+  ],
+  "fx": [
+    {
+      "type": "reverb",
+      "decay_s": 11.0,
+      "size": 0.95,
+      "predelay_ms": 40.0,
+      "damping_hz": 8000.0,
+      "width": 1.0,
+      "mix": 0.6
+    }
+  ],
+  "master": {
+    "level_db": -3.7,
+    "velocity_sensitivity": 0.5,
+    "width": 1.0
+  }
+}
