@@ -68,6 +68,28 @@ def _inband_flatness(f: np.ndarray, P: np.ndarray, w: np.ndarray) -> float:
     return float(((geo / (ari + 1e-20)) * w).sum())
 
 
+def _frame_periodicity(mono: np.ndarray, sr: int) -> float:
+    """Median normalized autocorrelation peak over 40 ms frames within 30 dB of the loudest frame.
+    ~1 = waveform repeats (pitched, even if dynamic), low = noise."""
+    n = int(0.04 * sr)
+    hop = n // 2
+    lo, hi = int(sr / 2000), int(sr / 25)
+    starts = range(0, max(len(mono) - n, 1), hop)
+    e = np.array([np.sum(mono[i:i + n] ** 2) for i in starts])
+    win = np.hanning(n)
+    vals = []
+    for i, ei in zip(starts, e):
+        if ei <= e.max() * 1e-3:
+            continue
+        fr = mono[i:i + n]
+        if len(fr) < n:
+            continue
+        fr = (fr - fr.mean()) * win
+        ac = signal.correlate(fr, fr, mode="full", method="fft")[n - 1:]
+        vals.append(float(np.max(ac[lo:hi]) / (ac[0] + 1e-20)))
+    return float(np.median(vals)) if vals else 0.0
+
+
 def analyze(audio: np.ndarray, sr: int, notes: list | None = None) -> dict:
     """audio: (2, N) float. notes: list of Note (for attack / held-section / tail measures)."""
     x = np.asarray(audio, dtype=np.float64)
@@ -93,7 +115,8 @@ def analyze(audio: np.ndarray, sr: int, notes: list | None = None) -> dict:
         warnings.append(f"DC offset {dc:.3f}")
 
     # loudness hint toward a comfortable preview level (-16 LUFS)
-    res["level_hint_db"] = round(-16 - res["loudness_lufs"], 1)
+    # never suggest a gain that would push peaks above -1 dBFS (short percussive hits measure quiet but peak high)
+    res["level_hint_db"] = round(min(-16 - res["loudness_lufs"], -1 - res["peak_dbfs"]), 1)
 
     # ---- spectrum (STFT on mono)
     nfft, hop = 4096, 1024
@@ -107,7 +130,17 @@ def analyze(audio: np.ndarray, sr: int, notes: list | None = None) -> dict:
     res["spectral_centroid_hz"] = round(float((cent * w).sum()))
     cum = np.cumsum(Pa.sum(1))
     res["rolloff85_hz"] = round(float(f[np.searchsorted(cum, 0.85 * cum[-1])]))
-    res["noisiness"] = round(_inband_flatness(f, Pa, w), 3)  # 0 tonal .. 1 noise, within the occupied band
+    # noisiness needs fine frequency resolution: at low notes harmonics are only a few 4096-point bins apart
+    fn, _, Zn = signal.stft(mono, sr, nperseg=16384, noverlap=16384 - 2048, boundary=None, padded=True)
+    Pn = np.abs(Zn) ** 2
+    en = Pn.sum(0)
+    act_n = en > en.max() * 1e-5
+    flat = _inband_flatness(fn, Pn[:, act_n], en[act_n] / en[act_n].sum())
+    per = _frame_periodicity(mono, sr)
+    # noise is spectrally flat AND non-repeating; dynamic pitched sounds (basses, kicks) are flat-ish but repeat
+    res["noisiness"] = round(flat * (1 - per), 3)
+    res["spectral_flatness"] = round(flat, 3)
+    res["periodicity"] = round(per, 3)
     tot = Pa.sum() + 1e-20
     res["band_energy_pct"] = {name: round(100 * float(Pa[(f >= lo) & (f < hi)].sum() / tot), 1) for name, lo, hi in BANDS}
 
@@ -163,20 +196,10 @@ def analyze(audio: np.ndarray, sr: int, notes: list | None = None) -> dict:
     if corr < -0.2:
         warnings.append("PHASE: strongly negative L/R correlation; will collapse badly in mono")
 
-    # ---- harmonicity (autocorrelation peak in a held window)
-    c0 = a0 + int(0.25 * (a1 - a0))
-    wseg = mono[c0:c0 + int(0.1 * sr)]
-    if len(wseg) > int(0.05 * sr):
-        wseg = wseg - wseg.mean()
-        ac = signal.correlate(wseg, wseg, mode="full", method="fft")[len(wseg) - 1:]
-        ac /= ac[0] + 1e-20
-        lo, hi = int(sr / 2000), int(sr / 30)
-        res["periodicity"] = round(float(np.max(ac[lo:hi])), 3)  # ~1 clean pitched, low = noisy/inharmonic/dense chord
-
     # ---- plain-language descriptors
     d = []
     c = res["spectral_centroid_hz"]
-    if notes:
+    if notes and res["noisiness"] <= 0.07:
         # brightness relative to the pitches played (register-independent): centroid / geometric-mean f0
         from .notes import midi_to_hz, to_midi
         f0 = float(np.exp(np.mean([np.log(midi_to_hz(to_midi(nt.note))) for nt in notes])))
@@ -193,8 +216,8 @@ def analyze(audio: np.ndarray, sr: int, notes: list | None = None) -> dict:
     lm = res.get("level_movement_db", 0)
     d.append("static timbre" if bm < 0.08 and lm < 1 else "gently moving" if bm < 0.25 and lm < 3 else "strongly evolving")
     d.append("narrow/mono" if corr > 0.95 else "moderately wide" if corr > 0.6 else "very wide")
-    # calibrated: tonal sounds 0.00-0.01, band-passed noise 0.09-0.2, pink 0.18, white 0.56 (theoretical max ~0.56)
-    d.append("noisy" if res["noisiness"] > 0.08 else "breathy" if res["noisiness"] > 0.02 else "tonal")
+    # calibrated: pads/keys/808/kick < 0.01, distorted or acid basses 0.02-0.06, hats/noise textures 0.08-0.1, snare 0.5
+    d.append("noisy" if res["noisiness"] > 0.07 else "breathy/gritty" if res["noisiness"] > 0.02 else "tonal")
     if res["tail_s"] > 2:
         d.append(f"long tail ({res['tail_s']} s)")
     res["descriptors"] = d

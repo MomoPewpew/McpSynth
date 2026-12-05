@@ -126,7 +126,8 @@ Several mods on one target add up. An envelope with amount 4 on cutoff opens the
 Or pass explicit `notes`.
 
 ## Reading the analysis
-- `loudness_lufs`: aim for about -16 for previews. `level_hint_db` says how far to move `master.level_db`.
+- `loudness_lufs`: aim for about -16 for previews. `level_hint_db` says how far to move `master.level_db`;
+  it is capped so peaks stay below -1 dBFS (short percussive sounds measure quiet in LUFS but peak high).
 - `peak_dbfs` > 0 or `clipped_samples` > 0: lower master.level_db.
 - `brightness_ratio`: spectral centroid divided by the (geometric mean) pitch played, so it doesn't depend on register.
   Calibration: sine ≈ 1.0, saw through a 500 Hz lowpass ≈ 1.2, through 1.5 kHz ≈ 1.7, raw square ≈ 2.4,
@@ -139,7 +140,10 @@ Or pass explicit `notes`.
 - `brightness_movement` (CV of centroid) and `level_movement_db`: how much the sound evolves.
 - `tail_s`: time after the last note-off until -60 dB.
 - `stereo_correlation`: 1 = mono, 0.3-0.7 = wide, <0 = phase problems.
-- `noisiness`: spectral flatness inside the band the sound occupies. Tonal sounds ≈ 0.00-0.01, band-passed noise ≈ 0.1-0.2, pink ≈ 0.18, white ≈ 0.56 (the practical maximum). Descriptor: >0.08 noisy, >0.02 breathy. `periodicity`: ~1 = clean pitch, low = noisy, inharmonic or dense.
+- `noisiness`: spectral_flatness × (1 − periodicity): noise is flat AND non-repeating. Pads, keys, 808s, kicks < 0.01;
+  distorted/acid basses 0.02-0.06; hats and noise textures 0.08-0.1; snare ~0.5. Descriptor: >0.07 noisy, >0.02 breathy/gritty.
+  `spectral_flatness` (in the occupied band) and `periodicity` (median over 40 ms frames, ~1 = repeating waveform) are reported separately.
+  `brightness_ratio` is only reported for pitched (non-noisy) sounds.
 - `descriptors`: plain-language summary. Check them against your intent.
 
 **In the spectrogram:** horizontal lines are partials (evenly spaced = harmonic; irregular = inharmonic/bell).
