@@ -16,7 +16,9 @@ pub fn data_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("MCPSYNTH_DATA") {
         return PathBuf::from(d);
     }
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).unwrap_or_else(|| ".".into());
+    // the same folder as Python's Path.home(): USERPROFILE on Windows (HOME there may be a Git Bash/MSYS one)
+    let order = if cfg!(windows) { ["USERPROFILE", "HOME"] } else { ["HOME", "USERPROFILE"] };
+    let home = order.iter().find_map(std::env::var_os).unwrap_or_else(|| ".".into());
     PathBuf::from(home).join(".mcpsynth")
 }
 

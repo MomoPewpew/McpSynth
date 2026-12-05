@@ -1,0 +1,98 @@
+# Builds and tests the plugin on Linux, Windows and macOS; uploads the VST3/CLAP bundles as artifacts.
+# Pushing a tag like v0.1.0 also publishes them as a GitHub release.
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write # for releases on tags
+
+jobs:
+  plugin:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux, os: ubuntu-22.04, bundle: bundle }
+          - { name: windows, os: windows-latest, bundle: bundle }
+          - { name: macos, os: macos-latest, bundle: bundle-universal } # arm64 + x86_64 in one bundle
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libgl-dev libjack-dev libx11-xcb-dev libxcb1-dev \
+            libxcb-dri2-0-dev libxcb-icccm4-dev libxcursor-dev libxkbcommon-dev libxcb-shape0-dev libxcb-xfixes0-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ runner.os == 'macOS' && 'x86_64-apple-darwin,aarch64-apple-darwin' || '' }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: Test
+        run: cargo test --release --workspace --locked
+
+      - name: Bundle
+        run: cargo xtask ${{ matrix.bundle }} mcpsynth-plugin --release
+
+      - name: Package
+        run: |
+          mkdir -p ../dist
+          cd target/bundled
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            7z a -r "../../../dist/McpSynth-${{ matrix.name }}.zip" McpSynth.vst3 McpSynth.clap
+          else
+            zip -r -y "../../../dist/McpSynth-${{ matrix.name }}.zip" McpSynth.vst3 McpSynth.clap
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: McpSynth-${{ matrix.name }}
+          path: dist/*.zip
+
+  # Python reference + MCP server, and the golden tests comparing it to the Rust engine
+  reference:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - run: cargo build --release --locked -p mcpsynth-core
+        working-directory: rust
+      - run: pip install -e . pytest
+      - run: pytest -q tests
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [plugin, reference]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.zip
+          generate_release_notes: true

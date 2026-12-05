@@ -65,7 +65,14 @@ cargo build --release -p mcpsynth-core               # offline renderer used by 
 MCPSYNTH_DATA=/tmp/x cargo run -p mcpsynth-plugin --example headless   # protocol check without a DAW
 ```
 
-Status: milestone 4 (all but Windows/macOS builds). The plugin plays every patch feature (all oscillator types, filters, envelopes, LFOs, the
+**Prebuilt bundles** for Linux, Windows and macOS come from GitHub Actions
+([.github/workflows/build.yml](.github/workflows/build.yml)): every push uploads them as workflow artifacts, and a
+`v*` tag publishes a release. Install locations: Windows `C:\Program Files\Common Files\VST3\` and `...\CLAP\`;
+macOS `~/Library/Audio/Plug-Ins/VST3/` and `.../CLAP/`. The macOS build is unsigned: after copying, run
+`xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/McpSynth.vst3` (same for the .clap), or the
+DAW refuses to load it.
+
+Status: milestone 4 done. The plugin plays every patch feature (all oscillator types, filters, envelopes, LFOs, the
 mod matrix, mono/legato with glide, and all effects), matching the Python reference to about -100 dB (26 golden
 tests). CPU: `cargo run --release -p mcpsynth-core --example bench` (voices) and `--example fxbench` (effects).
 
