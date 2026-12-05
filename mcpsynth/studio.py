@@ -111,35 +111,53 @@ def analyze_file(path: str) -> dict:
     return analyze(x[:2], sr)
 
 
-def save_preset(patch, name: str | None = None, folder: str | None = None, overwrite: bool = False) -> str:
+def save_preset(patch, name: str | None = None, overwrite: bool = False) -> str:
+    """Save into the shared library (~/.mcpsynth/library), which the plugin shows on its left side."""
+    from .instances import library_dir
+
     p = parse_patch(patch)
     if name:
         p = p.model_copy(update={"name": name})
-    d = PRESETS / folder if folder else PRESETS
+    d = library_dir()
     d.mkdir(parents=True, exist_ok=True)
     path = d / f"{slugify(p.name)}.json"
     if path.exists() and not overwrite:
-        raise FileExistsError(f"{path} exists; pass overwrite=true or choose another name")
+        raise FileExistsError(f"{path.name} already exists in the library; pass overwrite=true or choose another name")
     path.write_text(json.dumps(patch_to_dict(p), indent=2) + "\n")
     return str(path)
 
 
+def _preset_roots() -> dict[str, Path]:
+    from .instances import library_dir
+
+    return {"library": library_dir(), "repo": PRESETS}
+
+
 def list_presets() -> list[dict]:
+    """The user's library (shown in the plugin) plus the repo's example/demo presets."""
     out = []
-    for f in sorted(PRESETS.rglob("*.json")):
-        try:
-            d = json.loads(f.read_text())
-            out.append({"path": str(f.relative_to(PRESETS)), "name": d.get("name"), "tags": d.get("tags", []),
-                        "description": d.get("description", "")})
-        except (json.JSONDecodeError, OSError):
-            out.append({"path": str(f.relative_to(PRESETS)), "error": "unreadable"})
+    for root_name, root in _preset_roots().items():
+        files = sorted(root.glob("*.json")) if root_name == "library" else sorted(root.rglob("*.json"))
+        for f in files:
+            path = f"{root_name}/{f.relative_to(root)}"
+            try:
+                d = json.loads(f.read_text())
+                out.append({"path": path, "name": d.get("name"), "tags": d.get("tags", []),
+                            "description": d.get("description", "")})
+            except (json.JSONDecodeError, OSError):
+                out.append({"path": path, "error": "unreadable"})
     return out
 
 
 def load_preset(path: str) -> dict:
-    f = (PRESETS / path).resolve()
-    if PRESETS.resolve() not in f.parents:
-        raise ValueError("preset path must be inside the presets folder")
+    root_name, _, rel = path.partition("/")
+    roots = _preset_roots()
+    if root_name not in roots:
+        raise ValueError("path must start with 'library/' or 'repo/' (as list_presets shows it)")
+    root = roots[root_name].resolve()
+    f = (root / rel).resolve()
+    if root not in f.parents:
+        raise ValueError("preset path must stay inside its folder")
     if f.suffix != ".json":
         f = f.with_suffix(".json")
     return json.loads(f.read_text())

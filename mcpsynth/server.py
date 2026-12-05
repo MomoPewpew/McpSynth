@@ -7,8 +7,8 @@ from typing import Any, Optional
 
 from mcp.server.mcpserver import Image, MCPServer
 
-from . import studio
-from .schema import Patch
+from . import instances, studio
+from .schema import Patch, format_validation_error
 
 GUIDE = Path(__file__).resolve().parent.parent / "docs" / "GUIDE.md"
 
@@ -130,27 +130,59 @@ def stop() -> str:
 
 
 @mcp.tool(structured_output=False)
-def save_preset(patch: dict[str, Any], name: Optional[str] = None, folder: Optional[str] = None,
-                overwrite: bool = False) -> str:
-    """Save a patch as presets/<folder>/<name>.json. Use a folder per request (e.g. 'space-scene')."""
+def save_preset(patch: dict[str, Any], name: Optional[str] = None, overwrite: bool = False) -> str:
+    """Save a patch straight into the user's library (the plugin's left list). Normally the USER saves from the
+    plugin's test bin; use this only when they ask you to save something directly."""
     try:
-        return json.dumps({"ok": True, "path": studio.save_preset(patch, name, folder, overwrite)})
+        return json.dumps({"ok": True, "path": studio.save_preset(patch, name, overwrite)})
     except (studio.PatchError, ValueError, FileExistsError) as e:
         return _errors(e)
 
 
 @mcp.tool(structured_output=False)
 def list_presets() -> str:
-    """List saved presets (path, name, tags, description). presets/examples holds hand-made reference patches."""
+    """List presets: 'library/...' = the user's saved presets (shown in the plugin), 'repo/...' = examples/demos."""
     return json.dumps(studio.list_presets(), indent=1)
 
 
 @mcp.tool(structured_output=False)
 def load_preset(path: str) -> str:
-    """Load a preset by its path relative to the presets folder (as list_presets shows it)."""
+    """Load a preset by the path list_presets shows (e.g. 'library/dark-pad.json', 'repo/examples/glass-bell.json')."""
     try:
         return json.dumps(studio.load_preset(path), indent=1)
     except (OSError, ValueError) as e:
+        return _errors(e)
+
+
+# ---------------------------------------------------------------- plugin instances (live in the user's DAW)
+
+@mcp.tool(structured_output=False)
+def list_instances() -> str:
+    """McpSynth plugin instances running in the user's DAW, by name (e.g. 'synth 13'), with what they have loaded
+    and which patch features their engine doesn't support yet."""
+    return json.dumps(instances.list_instances(), indent=1)
+
+
+@mcp.tool(structured_output=False)
+def send_to_instance(instance: str, patches: list[dict[str, Any]], replace: bool = False) -> str:
+    """Put patches in an instance's TEST BIN (right side of the plugin), where the user clicks to audition them live
+    and saves the keepers. Validates every patch first (nothing is written if one is invalid). Patches are numbered
+    after the existing ones; replace=true clears the test bin first. Render and check them before sending."""
+    try:
+        return json.dumps(instances.send_to_instance(instance, patches, replace), indent=1)
+    except (studio.PatchError, ValueError) as e:
+        return _errors(e)
+    except Exception as e:  # pydantic ValidationError
+        return json.dumps({"ok": False, "errors": format_validation_error(e)}, indent=1)
+
+
+@mcp.tool(structured_output=False)
+def get_instance(instance: str, include_patches: bool = True) -> str:
+    """An instance's test bin (1-based, in the order the user sees it, with full patches), the loaded preset, and
+    presets the user rejected. Use it to resolve "the third melody" or to learn from rejections."""
+    try:
+        return json.dumps(instances.get_instance(instance, include_patches), indent=1)
+    except ValueError as e:
         return _errors(e)
 
 

@@ -1,0 +1,343 @@
+//! McpSynth plugin: plays patches the agent writes into this instance's test bin.
+//!
+//! Threads:
+//! - audio: renders `Synth`; receives compiled patches through a lock-free ring, returns old ones the same way.
+//! - worker: heartbeat (instance.json), polls library/test folders, compiles patches when the loaded patch or
+//!   sample rate changes. It is the only thread that compiles, so compiling never blocks the GUI or audio.
+//! - GUI (editor.rs): reads the worker's snapshot, performs user actions (load / save / reject / rename).
+
+mod editor;
+pub mod protocol;
+
+use mcpsynth_core::{compile, CompiledPatch, Patch, Synth};
+use nih_plug::prelude::*;
+use nih_plug_egui::EguiState;
+use protocol::{Entry, Loaded};
+use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+pub const INIT_PATCH: &str = r#"{
+  "name": "Init",
+  "description": "Default patch: a single saw. Ask your agent to send presets to this instance.",
+  "oscillators": [{"type": "va", "wave": "saw", "unison": {"voices": 3, "detune_cents": 12, "spread": 0.6}}],
+  "envelopes": {"amp": {"attack_s": 0.01, "decay_s": 0.4, "sustain": 0.7, "release_s": 0.4}}
+}"#;
+
+/// Stored in the DAW project.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct PersistState {
+    pub instance_id: String,
+    pub instance_name: String,
+    /// The loaded patch itself, so the project recalls its sound even if files change.
+    pub patch_json: String,
+    pub loaded: Loaded,
+}
+
+/// What the worker last saw on disk, for the GUI.
+#[derive(Default, Clone)]
+pub struct Snapshot {
+    pub library: Vec<Entry>,
+    pub test: Vec<Entry>,
+    pub unsupported: Vec<String>,
+    pub error: Option<String>,
+}
+
+pub struct Shared {
+    pub persist: Arc<RwLock<PersistState>>,
+    pub snapshot: Mutex<Snapshot>,
+    /// set by the GUI after an action, so the worker refreshes immediately
+    pub dirty: AtomicBool,
+    sample_rate: AtomicU32,
+    stop: AtomicBool,
+}
+
+#[derive(Params)]
+pub struct SynthParams {
+    #[persist = "editor-state"]
+    pub editor_state: Arc<EguiState>,
+    #[persist = "mcpsynth-state"]
+    pub state: Arc<RwLock<PersistState>>,
+    #[id = "volume"]
+    pub volume: FloatParam,
+}
+
+impl Default for SynthParams {
+    fn default() -> Self {
+        Self {
+            editor_state: EguiState::from_size(760, 460),
+            state: Arc::new(RwLock::new(PersistState::default())),
+            volume: FloatParam::new(
+                "Volume",
+                util::db_to_gain(0.0),
+                FloatRange::Skewed { min: util::db_to_gain(-36.0), max: util::db_to_gain(12.0), factor: FloatRange::gain_skew_factor(-36.0, 12.0) },
+            )
+            .with_smoother(SmoothingStyle::Logarithmic(30.0))
+            .with_unit(" dB")
+            .with_value_to_string(formatters::v2s_f32_gain_to_db(1))
+            .with_string_to_value(formatters::s2v_f32_gain_to_db()),
+        }
+    }
+}
+
+type PatchBox = Box<CompiledPatch>;
+
+pub struct McpSynth {
+    params: Arc<SynthParams>,
+    shared: Arc<Shared>,
+    synth: Synth,
+    patch_rx: rtrb::Consumer<PatchBox>,
+    trash_tx: rtrb::Producer<PatchBox>,
+    worker_ends: Option<(rtrb::Producer<PatchBox>, rtrb::Consumer<PatchBox>)>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Default for McpSynth {
+    fn default() -> Self {
+        let params = Arc::new(SynthParams::default());
+        let shared = Arc::new(Shared {
+            persist: params.state.clone(),
+            snapshot: Mutex::new(Snapshot::default()),
+            dirty: AtomicBool::new(true),
+            sample_rate: AtomicU32::new(0),
+            stop: AtomicBool::new(false),
+        });
+        let (patch_tx, patch_rx) = rtrb::RingBuffer::new(8);
+        let (trash_tx, trash_rx) = rtrb::RingBuffer::new(32);
+        Self {
+            params,
+            shared,
+            synth: Synth::new(48000.0, 32),
+            patch_rx,
+            trash_tx,
+            worker_ends: Some((patch_tx, trash_rx)),
+            worker: None,
+        }
+    }
+}
+
+impl Drop for McpSynth {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Ordering::Relaxed);
+        if let Some(h) = self.worker.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+fn worker_loop(shared: Arc<Shared>, mut patch_tx: rtrb::Producer<PatchBox>, mut trash_rx: rtrb::Consumer<PatchBox>) {
+    let mut lib_cache = protocol::FolderCache::default();
+    let mut test_cache = protocol::FolderCache::default();
+    let mut compiled_key: Option<(u64, u32)> = None; // (hash of patch json, sample rate bits)
+    let mut last_poll = Instant::now() - Duration::from_secs(10);
+    let mut last_beat = Instant::now() - Duration::from_secs(10);
+    let mut unsupported: Vec<String> = Vec::new();
+    let mut error: Option<String> = None;
+
+    // identity: keep the id/name from the project, or create them
+    {
+        let mut p = shared.persist.write().unwrap();
+        if p.instance_id.is_empty() {
+            p.instance_id = protocol::new_instance_id();
+        }
+        if p.instance_name.is_empty() {
+            p.instance_name = protocol::free_name(&p.instance_id);
+        }
+        if p.patch_json.is_empty() {
+            p.patch_json = INIT_PATCH.to_string();
+            p.loaded = Loaded { name: "Init".into(), source: "project".into(), file: String::new() };
+        }
+    }
+
+    while !shared.stop.load(Ordering::Relaxed) {
+        // drop patches the audio thread is done with (never on the audio thread)
+        while trash_rx.pop().is_ok() {}
+
+        let sr_bits = shared.sample_rate.load(Ordering::Relaxed);
+        let (json, id, name, loaded) = {
+            let p = shared.persist.read().unwrap();
+            (p.patch_json.clone(), p.instance_id.clone(), p.instance_name.clone(), p.loaded.clone())
+        };
+
+        // compile when the patch or the sample rate changed
+        if sr_bits != 0 {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            json.hash(&mut h);
+            let key = (h.finish(), sr_bits);
+            if compiled_key != Some(key) {
+                match Patch::from_json(&json) {
+                    Ok(patch) => {
+                        let c = compile(patch, f32::from_bits(sr_bits));
+                        unsupported = c.unsupported.clone();
+                        error = None;
+                        if patch_tx.push(Box::new(c)).is_ok() {
+                            compiled_key = Some(key);
+                        }
+                    }
+                    Err(e) => {
+                        error = Some(format!("can't read patch: {e}"));
+                        compiled_key = Some(key);
+                    }
+                }
+                shared.dirty.store(true, Ordering::Relaxed);
+            }
+        }
+
+        let dirty = shared.dirty.swap(false, Ordering::Relaxed);
+        if dirty || last_poll.elapsed() >= Duration::from_millis(400) {
+            last_poll = Instant::now();
+            let library = lib_cache.list(&protocol::library_dir());
+            let test = test_cache.list(&protocol::test_dir(&id));
+            if dirty || last_beat.elapsed() >= Duration::from_secs(2) {
+                last_beat = Instant::now();
+                let file = protocol::InstanceFile {
+                    id: &id,
+                    name: &name,
+                    pid: std::process::id(),
+                    heartbeat_unix: protocol::now_unix(),
+                    sample_rate: f32::from_bits(sr_bits),
+                    loaded: &loaded,
+                    unsupported: &unsupported,
+                    test: &test,
+                };
+                if let Ok(s) = serde_json::to_string_pretty(&file) {
+                    let _ = std::fs::create_dir_all(protocol::test_dir(&id));
+                    let _ = protocol::write_atomic(&protocol::instance_dir(&id).join("instance.json"), &s);
+                }
+            }
+            *shared.snapshot.lock().unwrap() = Snapshot { library, test, unsupported: unsupported.clone(), error: error.clone() };
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+impl Plugin for McpSynth {
+    const NAME: &'static str = "McpSynth";
+    const VENDOR: &'static str = "McpSynth";
+    const URL: &'static str = "";
+    const EMAIL: &'static str = "";
+    const VERSION: &'static str = env!("CARGO_PKG_VERSION");
+
+    const AUDIO_IO_LAYOUTS: &'static [AudioIOLayout] = &[AudioIOLayout {
+        main_input_channels: None,
+        main_output_channels: NonZeroU32::new(2),
+        ..AudioIOLayout::const_default()
+    }];
+    const MIDI_INPUT: MidiConfig = MidiConfig::Basic;
+    const SAMPLE_ACCURATE_AUTOMATION: bool = true;
+
+    type SysExMessage = ();
+    type BackgroundTask = ();
+
+    fn params(&self) -> Arc<dyn Params> {
+        self.params.clone()
+    }
+
+    fn editor(&mut self, _executor: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
+        editor::create(self.params.clone(), self.shared.clone())
+    }
+
+    fn initialize(&mut self, _layout: &AudioIOLayout, config: &BufferConfig, _ctx: &mut impl InitContext<Self>) -> bool {
+        self.synth = Synth::new(config.sample_rate, 32);
+        // drop whatever is queued for the old sample rate; the worker recompiles on the rate change
+        while self.patch_rx.pop().is_ok() {}
+        self.shared.sample_rate.store(config.sample_rate.to_bits(), Ordering::Relaxed);
+        if self.worker.is_none() {
+            if let Some((tx, rx)) = self.worker_ends.take() {
+                let shared = self.shared.clone();
+                self.worker = std::thread::Builder::new()
+                    .name("mcpsynth-worker".into())
+                    .spawn(move || worker_loop(shared, tx, rx))
+                    .ok();
+            }
+        }
+        true
+    }
+
+    fn reset(&mut self) {
+        self.synth.all_notes_off();
+    }
+
+    fn process(&mut self, buffer: &mut Buffer, _aux: &mut AuxiliaryBuffers, context: &mut impl ProcessContext<Self>) -> ProcessStatus {
+        while let Ok(p) = self.patch_rx.pop() {
+            if let Some(old) = self.synth.set_patch(p) {
+                if let Err(rtrb::PushError::Full(old)) = self.trash_tx.push(old) {
+                    std::mem::forget(old); // never free on the audio thread; trash is drained every 50 ms
+                }
+            }
+        }
+
+        let len = buffer.samples();
+        let channels = buffer.as_slice();
+        let (left, right) = channels.split_at_mut(1);
+        let (l, r) = (&mut *left[0], &mut *right[0]);
+
+        let mut next = context.next_event();
+        let mut pos = 0;
+        while pos < len {
+            while let Some(ev) = next {
+                if ev.timing() as usize > pos {
+                    break;
+                }
+                match ev {
+                    NoteEvent::NoteOn { note, velocity, .. } => self.synth.note_on(note, velocity),
+                    NoteEvent::NoteOff { note, .. } => self.synth.note_off(note),
+                    _ => {}
+                }
+                next = context.next_event();
+            }
+            let end = next.map(|e| (e.timing() as usize).min(len)).unwrap_or(len).max(pos + 1);
+            self.synth.process(&mut l[pos..end], &mut r[pos..end]);
+            pos = end;
+        }
+
+        for i in 0..len {
+            let g = self.params.volume.smoothed.next();
+            l[i] *= g;
+            r[i] *= g;
+        }
+        ProcessStatus::Normal
+    }
+}
+
+impl ClapPlugin for McpSynth {
+    const CLAP_ID: &'static str = "org.mcpsynth.synth";
+    const CLAP_DESCRIPTION: Option<&'static str> = Some("Agent-programmable synthesizer");
+    const CLAP_MANUAL_URL: Option<&'static str> = None;
+    const CLAP_SUPPORT_URL: Option<&'static str> = None;
+    const CLAP_FEATURES: &'static [ClapFeature] = &[ClapFeature::Instrument, ClapFeature::Synthesizer, ClapFeature::Stereo];
+}
+
+impl Vst3Plugin for McpSynth {
+    const VST3_CLASS_ID: [u8; 16] = *b"McpSynthAgentSy1";
+    const VST3_SUBCATEGORIES: &'static [Vst3SubCategory] = &[Vst3SubCategory::Instrument, Vst3SubCategory::Synth];
+}
+
+/// Run the real worker without a host (for the headless end-to-end test in examples/headless.rs).
+#[doc(hidden)]
+pub fn spawn_headless_worker(sample_rate: f32) -> (Arc<Shared>, rtrb::Consumer<Box<CompiledPatch>>, JoinHandle<()>) {
+    let persist = Arc::new(RwLock::new(PersistState::default()));
+    let shared = Arc::new(Shared {
+        persist,
+        snapshot: Mutex::new(Snapshot::default()),
+        dirty: AtomicBool::new(true),
+        sample_rate: AtomicU32::new(sample_rate.to_bits()),
+        stop: AtomicBool::new(false),
+    });
+    let (tx, rx) = rtrb::RingBuffer::new(8);
+    let (_trash_tx, trash_rx) = rtrb::RingBuffer::new(8);
+    let s2 = shared.clone();
+    let h = std::thread::spawn(move || worker_loop(s2, tx, trash_rx));
+    (shared, rx, h)
+}
+
+#[doc(hidden)]
+pub fn stop_worker(shared: &Shared) {
+    shared.stop.store(true, Ordering::Relaxed);
+}
+
+nih_export_clap!(McpSynth);
+nih_export_vst3!(McpSynth);

@@ -3,3 +3,4 @@ renders/
 __pycache__/
 *.egg-info/
 .pytest_cache/
+rust/target/

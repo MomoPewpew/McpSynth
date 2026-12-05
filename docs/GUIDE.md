@@ -21,6 +21,24 @@ the **spectrogram image** returned by `render`, the **analysis numbers**, and **
 8. Offer to `play` the results to the user (pass several paths to play them in sequence; `stop` ends playback)
    and ask which directions to pursue.
 
+### Working with the plugin in the user's DAW
+
+The user runs McpSynth plugin instances in their DAW, each with a name shown in its header ("synth 13").
+Each instance has a **test bin** (right side) and shows the shared **library** (left side).
+
+- "Make 5 pads in synth 13": design and render them as usual, then `send_to_instance("synth 13", [patches])`.
+  They appear in that instance's test bin, numbered in the order you send them. The user clicks to audition live.
+- `list_instances` shows which instances are running. If the named one isn't there, say so (DAW closed? renamed?).
+- "Make 3 versions of the third melody": `get_instance("synth 14")` returns the test bin in the order the user
+  sees it (`index` 1, 2, 3…) with full patches; base the variations on that patch and send them back.
+- `loaded` says what the user currently has loaded; `rejected` lists presets they dismissed: learn from it.
+- The **user** saves keepers from the plugin (moves them to the library). Only use `save_preset` when asked.
+- **The plugin's engine is still being ported.** `unsupported_in_plugin` (from `list_instances`/`send_to_instance`)
+  lists patch features the plugin ignores for now (currently: filters, mod envelopes, LFOs, modulation, voice
+  modes/glide, effects). When your patches rely on those, tell the user they will sound different live than in your
+  renders, or design within what the plugin supports (oscillators of all types, unison, fixed pitch, per-oscillator
+  envelopes, amp envelope, velocity, master level/width).
+
 ### Making N variations that belong together
 
 Vary the **architecture**, not just knob values: one FM bell, one formant wavetable choir, one noise-based

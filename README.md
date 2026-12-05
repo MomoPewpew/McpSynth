@@ -50,6 +50,25 @@ Output goes to `renders/`: WAV (32-bit float, 48 kHz), PNG spectrogram, and JSON
 Tools: `synth_guide`, `validate_patch`, `render`, `render_batch`, `analyze_wav`, `play`,
 `save_preset`, `list_presets`, `load_preset`.
 
+## The plugin (rust/)
+
+A VST3/CLAP plugin built with [nih-plug](https://github.com/robbert-vdh/nih-plug): a minimal UI with your
+saved **library** on the left (searchable) and a **test bin** on the right that your agent fills. Click to
+audition live in the DAW, **Save** to keep, **✕** to reject. Each instance has a name (e.g. `synth 13`) that you
+use when talking to the agent. Plan and protocol: [docs/PLUGIN_PLAN.md](docs/PLUGIN_PLAN.md).
+
+```bash
+cd rust
+cargo xtask bundle mcpsynth-plugin --release        # -> target/bundled/McpSynth.vst3, McpSynth.clap
+cp -r target/bundled/McpSynth.vst3 ~/.vst3/ && cp target/bundled/McpSynth.clap ~/.clap/
+cargo build --release -p mcpsynth-core               # offline renderer used by tests/test_golden.py
+MCPSYNTH_DATA=/tmp/x cargo run -p mcpsynth-plugin --example headless   # protocol check without a DAW
+```
+
+Status: milestone 1. The plugin plays all oscillator types, unison, fixed pitch, per-oscillator and amp
+envelopes, velocity and master settings, matching the Python reference to better than -60 dB (golden tests).
+Filters, modulation, voice modes and effects are not ported yet; the plugin lists what it ignores.
+
 ## Design decisions (from the brainstorm)
 
 - **The synth exposes precise parameters; the LLM translates intent.** No "make it ethereal" endpoint.

@@ -1,0 +1,69 @@
+# McpSynth plugin: plan
+
+## The workflow it serves
+
+> "We're doing something that sounds like Stranger Things. Make me 5 pads in synth 13, and 5 melodies in synth 14."
+
+1. Every plugin instance in the DAW has a short, editable **name** (`synth 13`). The agent addresses instances by name.
+2. The agent writes patches into that instance's **test bin**. They appear on the right side of the plugin UI.
+3. Clicking a test preset loads it instantly; the user plays it live in the DAW.
+4. The agent can see what's in each test bin and which preset is loaded, so "make 3 versions of the third melody
+   with different filter levels" works: it reads that patch and writes variations back into the bin.
+5. **Save** (💾) moves a test preset into the shared **library** (left side, with search) and keeps it loaded.
+   **Reject** (✕) removes it from the test bin.
+
+The plugin UI is deliberately minimal: library | test bin, a loaded-preset header, nothing else. Sound design
+happens through the agent.
+
+## Architecture
+
+```
+ Claude Code ──MCP──▶ mcpsynth server (Python)          DAW
+                          │  writes/reads files            │
+                          ▼                                ▼
+                  ~/.mcpsynth/  ◀──── polls / writes ──── McpSynth plugin instance(s) (Rust, nih-plug)
+                    library/*.json                         ├─ GUI thread: egui, library | test bin
+                    instances/<id>/instance.json           ├─ worker thread: heartbeat, folder polling,
+                    instances/<id>/test/*.json             │    patch compilation (tables)
+                                                           └─ audio thread: voices, lock-free patch swap
+```
+
+**Why files, not sockets:** survives DAW restarts and plugin reloads, works with any number of instances,
+needs no ports or discovery, is easy to inspect and debug, and the agent can read a patch the same way it reads
+any file. Latency of a 250 ms poll is irrelevant for "click to audition".
+
+### Protocol (data directory, `~/.mcpsynth`, override with `MCPSYNTH_DATA`)
+
+| path | written by | content |
+|---|---|---|
+| `library/<slug>.json` | plugin (save), agent | saved patches (the left list) |
+| `instances/<id>/instance.json` | plugin, every 2 s + on change | `{id, name, pid, heartbeat_unix, loaded: {name, source, file}, test: [{file, name, description}]}` |
+| `instances/<id>/test/<NN>-<slug>.json` | agent | test-bin patches; `NN` keeps the agent's order |
+
+- `<id>` is a random id stored in the DAW project, so an instance keeps its name and test bin across sessions.
+- An instance counts as alive if its heartbeat is < 10 s old. New instances pick the lowest free `synth N`.
+- Writers use write-to-temp + rename, so a reader never sees half a file.
+- The DAW project also stores the loaded patch JSON itself: a project recalls its sound even if files change.
+
+### Engine port
+
+- `rust/core` (`mcpsynth-core`): patch structs (serde mirror of `schema.py`), DSP, and an offline `render` binary.
+- `rust/plugin` (`mcpsynth-plugin`): nih-plug wrapper (VST3 + CLAP), egui UI, file protocol.
+- **The Python renderer is the reference.** Golden tests render the same patch + notes with both engines and
+  compare. Real-time constraints (no allocation, no locks on the audio thread) are met by compiling a patch
+  (building wavetables etc.) on the worker thread and handing it to the audio thread through a lock-free queue.
+- Python validates patches; Rust accepts anything that parses and reports unsupported features in the UI
+  instead of failing.
+
+## Milestones
+
+1. **Skeleton (this step).** Plugin builds as VST3 + CLAP and loads in Ardour. Full patch parsing.
+   Engine subset: VA oscillators (band-limited tables, unison, pulse width), amp envelope, velocity, polyphony.
+   Complete UX: instance name, library with search, test bin, click-to-load, save, reject. File protocol and
+   MCP tools (`list_instances`, `send_to_instance`, `get_instance`). Golden test against Python for a VA patch.
+   Unsupported patch features are listed in the UI.
+2. **Full voice:** wavetable, FM, noise oscillators; filters; mod envelopes; LFOs; mod matrix; mono/legato/glide;
+   fixed pitch; per-osc envelopes. Golden tests per feature.
+3. **Effects:** EQ, distortion, chorus, delay (host-tempo sync), reverb.
+4. **Polish:** host tempo for synced LFOs, CPU profiling, smoother parameter changes on preset switch,
+   Windows/macOS builds.

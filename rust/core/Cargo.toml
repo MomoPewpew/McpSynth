@@ -1,0 +1,11 @@
+[package]
+name = "mcpsynth-core"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+description = "McpSynth patch format and real-time DSP engine"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+realfft = "3"

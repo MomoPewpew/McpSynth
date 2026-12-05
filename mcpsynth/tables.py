@@ -41,6 +41,27 @@ def _pulse(k, pw):
     return np.sin(np.pi * k * pw) / k
 
 
+def _xorshift(seed: int):
+    """xorshift64, identical to the Rust engine's generator (numpy's RNG can't be reproduced there)."""
+    state = seed
+    mask = (1 << 64) - 1
+    while True:
+        state ^= (state << 13) & mask
+        state ^= state >> 7
+        state ^= (state << 17) & mask
+        yield (state >> 11) / float(1 << 53)
+
+
+@lru_cache(maxsize=64)
+def _digital_spectra(n: int) -> np.ndarray:
+    g = _xorshift(1234)
+    a = np.zeros((FRAMES, n))
+    for fi in range(FRAMES):
+        for j in range(n):
+            a[fi, j] = 1.0 if j == 0 else next(g) ** 3 / np.sqrt(j + 1)
+    return a
+
+
 def _frame_spectrum(table: str, pos: float, k: np.ndarray, f0: float) -> np.ndarray:
     """Harmonic amplitudes (sine phase) of one frame."""
     if table == "basic":  # sine -> triangle -> saw -> square
@@ -58,16 +79,14 @@ def _frame_spectrum(table: str, pos: float, k: np.ndarray, f0: float) -> np.ndar
         return np.where(k % 2 == 1, 1.0 / k, pos / k)
     if table == "sparse":  # organ/bell-ish sparse partials that shift with position
         out = np.zeros_like(k)
-        rng = np.random.default_rng(7)
         partials = [1, 2, 3, 5, 8, 12, 16, 24]
+        weights = [0.9, 0.75, 0.85, 0.7, 0.8, 0.65, 0.9, 0.7]  # fixed (shared with the Rust engine)
         for j, p in enumerate(partials):
             weight = np.clip(1 - abs(pos * (len(partials) - 1) - j) / 2.5, 0, 1)
-            out = np.where(k == p, (0.6 + 0.4 * rng.random()) * max(weight, 1.0 if p == 1 else 0.0), out)
+            out = np.where(k == p, weights[j] * (max(weight, 1.0) if p == 1 else weight), out)
         return out
     if table == "digital":  # seeded random spectra, harsh and animated
-        rng = np.random.default_rng(1234)
-        a = rng.random((FRAMES, len(k))) ** 3 / np.sqrt(k)
-        a[:, 0] = 1.0
+        a = _digital_spectra(len(k))
         x = pos * (FRAMES - 1)
         i = min(int(x), FRAMES - 2)
         f = x - i
