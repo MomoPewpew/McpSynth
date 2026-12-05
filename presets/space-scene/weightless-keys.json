@@ -1,119 +1,27 @@
 {
   "schema": "mcpsynth/0.1",
   "name": "Weightless Keys",
-  "description": "Mellow FM electric piano with a short tine ping, slow auto-pan, chorus and a big space. For gentle chords and melodies.",
-  "tags": [
-    "keys",
-    "epiano",
-    "fm",
-    "space"
-  ],
-  "seed": 0,
+  "description": "Airy, sparse FM keys: near-sine tone with a faint octave shimmer and tine ping, thin low end, notes that don't pile up, and a distant reverb. Lightness in zero gravity.",
+  "tags": ["keys", "epiano", "fm", "space", "light"],
   "oscillators": [
-    {
-      "level_db": -6.0,
-      "semitones": 0.0,
-      "cents": 0.0,
-      "pan": 0.0,
-      "unison": {
-        "voices": 1,
-        "detune_cents": 10.0,
-        "spread": 0.5
-      },
-      "random_phase": false,
-      "type": "fm",
-      "carrier_ratio": 1.0,
-      "mod_ratio": 1.0,
-      "mod_fixed_hz": 0.0,
-      "index": 0.8
-    },
-    {
-      "level_db": -50.0,
-      "semitones": 0.0,
-      "cents": 0.0,
-      "pan": 0.0,
-      "unison": {
-        "voices": 1,
-        "detune_cents": 10.0,
-        "spread": 0.5
-      },
-      "random_phase": true,
-      "type": "fm",
-      "carrier_ratio": 1.0,
-      "mod_ratio": 14.0,
-      "mod_fixed_hz": 0.0,
-      "index": 0.3
-    }
+    {"type": "fm", "mod_ratio": 1, "index": 0.35, "level_db": -6, "random_phase": false},
+    {"type": "fm", "mod_ratio": 14, "index": 0.2, "level_db": -50},
+    {"type": "va", "wave": "sine", "semitones": 12, "level_db": -15, "random_phase": false}
   ],
-  "filters": [],
   "envelopes": {
-    "amp": {
-      "attack_s": 0.005,
-      "decay_s": 2.5,
-      "sustain": 0.3,
-      "release_s": 1.2
-    },
-    "env1": {
-      "attack_s": 0.001,
-      "decay_s": 0.8,
-      "sustain": 0.1,
-      "release_s": 0.5
-    },
-    "env2": {
-      "attack_s": 0.001,
-      "decay_s": 0.15,
-      "sustain": 0.0,
-      "release_s": 0.1
-    }
+    "amp": {"attack_s": 0.004, "decay_s": 1.6, "sustain": 0.0, "release_s": 0.8},
+    "env1": {"attack_s": 0.001, "decay_s": 0.35, "sustain": 0.0, "release_s": 0.3},
+    "env2": {"attack_s": 0.001, "decay_s": 0.12, "sustain": 0, "release_s": 0.1}
   },
-  "lfos": [
-    {
-      "shape": "sine",
-      "rate_hz": 4.0,
-      "phase": 0.0,
-      "fade_in_s": 0.0,
-      "retrigger": false
-    }
-  ],
+  "lfos": [{"shape": "sine", "rate_hz": 0.3}],
   "modulation": [
-    {
-      "source": "env1",
-      "target": "osc1.index",
-      "amount": 1.8
-    },
-    {
-      "source": "env2",
-      "target": "osc2.level",
-      "amount": 30.0
-    },
-    {
-      "source": "lfo1",
-      "target": "amp.pan",
-      "amount": 0.3
-    }
+    {"source": "env1", "target": "osc1.index", "amount": 0.9},
+    {"source": "env2", "target": "osc2.level", "amount": 26},
+    {"source": "lfo1", "target": "amp.pan", "amount": 0.35}
   ],
   "fx": [
-    {
-      "type": "chorus",
-      "rate_hz": 0.4,
-      "depth_ms": 3.0,
-      "delay_ms": 12.0,
-      "voices": 2,
-      "mix": 0.4
-    },
-    {
-      "type": "reverb",
-      "decay_s": 7.0,
-      "size": 0.9,
-      "predelay_ms": 50.0,
-      "damping_hz": 4500.0,
-      "width": 1.0,
-      "mix": 0.35
-    }
+    {"type": "eq", "low_cut_hz": 220, "low_shelf_db": -3},
+    {"type": "reverb", "decay_s": 5, "size": 0.8, "predelay_ms": 120, "damping_hz": 4000, "width": 1.0, "mix": 0.22}
   ],
-  "master": {
-    "level_db": -1.0,
-    "velocity_sensitivity": 0.5,
-    "width": 1.0
-  }
+  "master": {"level_db": -3.5}
 }

@@ -98,7 +98,7 @@
     }
   ],
   "master": {
-    "level_db": 10.0,
+    "level_db": 4.0,
     "velocity_sensitivity": 0.5,
     "width": 1.0
   }
