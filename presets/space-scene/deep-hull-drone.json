@@ -1,0 +1,139 @@
+{
+  "schema": "mcpsynth/0.1",
+  "name": "Deep Hull Drone",
+  "description": "Low, slowly breathing drone: triangle body, a sweeping octave layer and a faint high fifth fading in and out. The sound of the ship.",
+  "tags": [
+    "drone",
+    "low",
+    "space"
+  ],
+  "seed": 0,
+  "oscillators": [
+    {
+      "level_db": -8.0,
+      "semitones": 0.0,
+      "cents": 0.0,
+      "pan": 0.0,
+      "unison": {
+        "voices": 2,
+        "detune_cents": 4.0,
+        "spread": 0.3
+      },
+      "random_phase": true,
+      "type": "va",
+      "wave": "triangle",
+      "pulse_width": 0.5
+    },
+    {
+      "level_db": -14.0,
+      "semitones": 12.0,
+      "cents": 0.0,
+      "pan": 0.0,
+      "unison": {
+        "voices": 1,
+        "detune_cents": 10.0,
+        "spread": 0.5
+      },
+      "random_phase": true,
+      "type": "wavetable",
+      "table": "harmonic_sweep",
+      "position": 0.2
+    },
+    {
+      "level_db": -24.0,
+      "semitones": 19.0,
+      "cents": 0.0,
+      "pan": 0.0,
+      "unison": {
+        "voices": 1,
+        "detune_cents": 10.0,
+        "spread": 0.5
+      },
+      "random_phase": true,
+      "type": "va",
+      "wave": "sine",
+      "pulse_width": 0.5
+    }
+  ],
+  "filters": [
+    {
+      "type": "lowpass",
+      "slope_db": 24,
+      "cutoff_hz": 700.0,
+      "resonance": 0.25,
+      "drive_db": 0.0,
+      "key_track": 0.0
+    }
+  ],
+  "envelopes": {
+    "amp": {
+      "attack_s": 4.0,
+      "decay_s": 2.0,
+      "sustain": 1.0,
+      "release_s": 6.0
+    }
+  },
+  "lfos": [
+    {
+      "shape": "sine",
+      "rate_hz": 0.04,
+      "phase": 0.0,
+      "fade_in_s": 0.0,
+      "retrigger": false
+    },
+    {
+      "shape": "sine",
+      "rate_hz": 0.061,
+      "phase": 0.0,
+      "fade_in_s": 0.0,
+      "retrigger": false
+    },
+    {
+      "shape": "smooth_random",
+      "rate_hz": 0.1,
+      "phase": 0.0,
+      "fade_in_s": 0.0,
+      "retrigger": false
+    }
+  ],
+  "modulation": [
+    {
+      "source": "lfo1",
+      "target": "osc2.position",
+      "amount": 0.3
+    },
+    {
+      "source": "lfo2",
+      "target": "osc3.level",
+      "amount": -10.0
+    },
+    {
+      "source": "lfo3",
+      "target": "filter1.cutoff",
+      "amount": 0.5
+    }
+  ],
+  "fx": [
+    {
+      "type": "reverb",
+      "decay_s": 7.0,
+      "size": 0.9,
+      "predelay_ms": 50.0,
+      "damping_hz": 4500.0,
+      "width": 1.0,
+      "mix": 0.35
+    },
+    {
+      "type": "eq",
+      "low_cut_hz": 35.0,
+      "high_cut_hz": 20000.0,
+      "low_shelf_db": 0.0,
+      "high_shelf_db": 0.0
+    }
+  ],
+  "master": {
+    "level_db": -3.0,
+    "velocity_sensitivity": 0.5,
+    "width": 1.0
+  }
+}

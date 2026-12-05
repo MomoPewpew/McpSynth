@@ -1,0 +1,150 @@
+"""MCP server (stdio). A thin wrapper around studio.py."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any, Optional
+
+from mcp.server.mcpserver import Image, MCPServer
+
+from . import studio
+from .schema import Patch
+
+GUIDE = Path(__file__).resolve().parent.parent / "docs" / "GUIDE.md"
+
+mcp = MCPServer(
+    "mcpsynth",
+    instructions=(
+        "Agent-programmable synthesizer. Call synth_guide first in a session: it holds the patch format, "
+        "units, sound-design recipes and how to read the analysis. Patches are JSON; render them to get a WAV, "
+        "a spectrogram image and analysis numbers, then iterate. You cannot hear: use the spectrogram, the "
+        "analysis, and the user's ears (play) together."
+    ),
+)
+
+
+def _errors(e: Exception) -> str:
+    return json.dumps({"ok": False, "errors": getattr(e, "errors", [str(e)])}, indent=1)
+
+
+def _compact(r: dict) -> dict:
+    a = r["analysis"]
+    keys = ("loudness_lufs", "peak_dbfs", "spectral_centroid_hz", "attack_ms", "tail_s", "stereo_correlation",
+            "brightness_movement", "descriptors", "warnings")
+    return {"name": r["name"], "wav": r["wav"], **{k: a.get(k) for k in keys}}
+
+
+@mcp.tool()
+def synth_guide(section: str = "guide") -> str:
+    """Read before designing sounds. section='guide' (workflow, reference, recipes, how to read analysis)
+    or 'schema' (the full JSON Schema of a patch, for exact field names, ranges and defaults)."""
+    if section == "schema":
+        return json.dumps(Patch.model_json_schema(by_alias=True), indent=1)
+    return GUIDE.read_text()
+
+
+@mcp.tool()
+def validate_patch(patch: dict[str, Any]) -> str:
+    """Check a patch without rendering. Returns ok + the patch with all defaults filled in, or exact errors."""
+    try:
+        return json.dumps({"ok": True, "patch": studio.patch_to_dict(studio.parse_patch(patch))}, indent=1)
+    except (studio.PatchError, ValueError) as e:
+        return _errors(e)
+
+
+@mcp.tool()
+def render(patch: dict[str, Any], preview: str = "chord", notes: Optional[list[dict[str, Any]]] = None,
+           include_image: bool = True) -> list:
+    """Render a patch to WAV and return analysis numbers plus a spectrogram image (top: level in dBFS per
+    channel; bottom: log-frequency spectrogram; green lines = note on, red dotted = note off).
+    preview: chord | single | low | drone | melody | bassline | plucks. Or pass notes:
+    [{"note": "C3" or 48, "start": s, "dur": s, "vel": 0..1}, ...] to play your own phrase."""
+    try:
+        r = studio.render_patch(patch, preview=None if notes else preview, notes=notes, image=include_image)
+    except (studio.PatchError, ValueError) as e:
+        return [_errors(e)]
+    out: list = [json.dumps({"ok": True, **{k: v for k, v in r.items() if k != "png"}}, indent=1)]
+    if include_image and r.get("png"):
+        out.append(Image(path=r["png"]))
+    return out
+
+
+@mcp.tool()
+def render_batch(patches: list[dict[str, Any]], preview: str = "chord",
+                 notes: Optional[list[dict[str, Any]]] = None) -> list:
+    """Render several patches at once (e.g. a set of variations). Returns compact analysis per patch and ONE
+    contact-sheet image with all spectrograms. Invalid patches report errors without stopping the others."""
+    b = studio.render_batch(patches, preview=None if notes else preview, notes=notes)
+    summary = [_compact(r) if "analysis" in r else r for r in b["results"]]
+    out: list = [json.dumps({"results": summary}, indent=1)]
+    if b["contact_sheet"]:
+        out.append(Image(path=b["contact_sheet"]))
+    return out
+
+
+@mcp.tool()
+def analyze_wav(path: str, include_image: bool = True) -> list:
+    """Analyze any WAV file, e.g. a reference sound the user wants to approximate."""
+    try:
+        a = studio.analyze_file(path)
+    except (OSError, ValueError) as e:
+        return [_errors(e)]
+    out: list = [json.dumps(a, indent=1)]
+    if include_image:
+        import numpy as np
+        from scipy.io import wavfile
+
+        from .plot import spectrogram_png
+
+        sr, data = wavfile.read(path)
+        x = data.astype(np.float64)
+        if data.dtype.kind == "i":
+            x /= np.iinfo(data.dtype).max
+        x = x.T if x.ndim == 2 else np.stack([x, x])
+        studio.RENDERS.mkdir(parents=True, exist_ok=True)
+        png = spectrogram_png(x[:2], sr, str(studio.RENDERS / f"ref-{studio.slugify(Path(path).stem)}.png"),
+                              title=f"reference: {Path(path).name}")
+        out.append(Image(path=png))
+    return out
+
+
+@mcp.tool()
+def play(path: str) -> str:
+    """Play a rendered WAV on the user's speakers so THEY can judge it. Ask for their opinion afterwards."""
+    try:
+        return studio.play(path)
+    except RuntimeError as e:
+        return str(e)
+
+
+@mcp.tool()
+def save_preset(patch: dict[str, Any], name: Optional[str] = None, folder: Optional[str] = None,
+                overwrite: bool = False) -> str:
+    """Save a patch as presets/<folder>/<name>.json. Use a folder per request (e.g. 'space-scene')."""
+    try:
+        return json.dumps({"ok": True, "path": studio.save_preset(patch, name, folder, overwrite)})
+    except (studio.PatchError, ValueError, FileExistsError) as e:
+        return _errors(e)
+
+
+@mcp.tool()
+def list_presets() -> str:
+    """List saved presets (path, name, tags, description). presets/examples holds hand-made reference patches."""
+    return json.dumps(studio.list_presets(), indent=1)
+
+
+@mcp.tool()
+def load_preset(path: str) -> str:
+    """Load a preset by its path relative to the presets folder (as list_presets shows it)."""
+    try:
+        return json.dumps(studio.load_preset(path), indent=1)
+    except (OSError, ValueError) as e:
+        return _errors(e)
+
+
+def main():
+    mcp.run()
+
+
+if __name__ == "__main__":
+    main()

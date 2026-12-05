@@ -1,0 +1,127 @@
+{
+  "schema": "mcpsynth/0.1",
+  "name": "Event Horizon",
+  "description": "Hollow pad whose whole pitch drifts very slightly, with an inharmonic FM undertone. Peaceful but uneasy.",
+  "tags": [
+    "pad",
+    "unsettling",
+    "space",
+    "drift"
+  ],
+  "seed": 0,
+  "oscillators": [
+    {
+      "level_db": -8.0,
+      "semitones": 0.0,
+      "cents": 0.0,
+      "pan": 0.0,
+      "unison": {
+        "voices": 3,
+        "detune_cents": 12.0,
+        "spread": 0.8
+      },
+      "random_phase": true,
+      "type": "wavetable",
+      "table": "odd_even",
+      "position": 0.2
+    },
+    {
+      "level_db": -21.0,
+      "semitones": -12.0,
+      "cents": 0.0,
+      "pan": 0.0,
+      "unison": {
+        "voices": 1,
+        "detune_cents": 10.0,
+        "spread": 0.5
+      },
+      "random_phase": true,
+      "type": "fm",
+      "carrier_ratio": 1.0,
+      "mod_ratio": 1.41,
+      "mod_fixed_hz": 0.0,
+      "index": 0.6
+    }
+  ],
+  "filters": [
+    {
+      "type": "lowpass",
+      "slope_db": 24,
+      "cutoff_hz": 1200.0,
+      "resonance": 0.3,
+      "drive_db": 0.0,
+      "key_track": 0.0
+    }
+  ],
+  "envelopes": {
+    "amp": {
+      "attack_s": 3.0,
+      "decay_s": 2.0,
+      "sustain": 0.9,
+      "release_s": 6.0
+    }
+  },
+  "lfos": [
+    {
+      "shape": "smooth_random",
+      "rate_hz": 0.12,
+      "phase": 0.0,
+      "fade_in_s": 0.0,
+      "retrigger": false
+    },
+    {
+      "shape": "sine",
+      "rate_hz": 0.03,
+      "phase": 0.0,
+      "fade_in_s": 0.0,
+      "retrigger": false
+    },
+    {
+      "shape": "smooth_random",
+      "rate_hz": 0.2,
+      "phase": 0.0,
+      "fade_in_s": 0.0,
+      "retrigger": true
+    }
+  ],
+  "modulation": [
+    {
+      "source": "lfo1",
+      "target": "pitch",
+      "amount": 0.25
+    },
+    {
+      "source": "lfo2",
+      "target": "osc1.position",
+      "amount": 0.4
+    },
+    {
+      "source": "lfo3",
+      "target": "filter1.cutoff",
+      "amount": 0.7
+    }
+  ],
+  "fx": [
+    {
+      "type": "reverb",
+      "decay_s": 9.0,
+      "size": 1.0,
+      "predelay_ms": 50.0,
+      "damping_hz": 4500.0,
+      "width": 1.0,
+      "mix": 0.45
+    },
+    {
+      "type": "eq",
+      "low_cut_hz": 90.0,
+      "high_cut_hz": 20000.0,
+      "low_shelf_db": 0.0,
+      "high_shelf_db": 0.0
+    }
+  ],
+  "master": {
+    "level_db": -6.0,
+    "velocity_sensitivity": 0.5,
+    "width": 1.0
+  }
+}

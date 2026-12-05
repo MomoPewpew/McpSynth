@@ -1,0 +1,18 @@
+{
+  "schema": "mcpsynth/0.1",
+  "name": "Reese Bass",
+  "description": "Detuned saws over a sine sub, envelope-opened lowpass, light saturation. Mono-compatible.",
+  "tags": ["bass", "reese", "analog", "example"],
+  "oscillators": [
+    {"type": "va", "wave": "saw", "level_db": -8, "unison": {"voices": 3, "detune_cents": 22, "spread": 0.25}},
+    {"type": "va", "wave": "sine", "semitones": -12, "level_db": -6, "random_phase": false}
+  ],
+  "filters": [{"type": "lowpass", "slope_db": 24, "cutoff_hz": 380, "resonance": 0.25, "drive_db": 6}],
+  "envelopes": {
+    "amp": {"attack_s": 0.003, "decay_s": 0.3, "sustain": 0.9, "release_s": 0.12},
+    "env1": {"attack_s": 0.002, "decay_s": 0.25, "sustain": 0.2, "release_s": 0.1}
+  },
+  "modulation": [{"source": "env1", "target": "filter1.cutoff", "amount": 1.8}],
+  "fx": [{"type": "distortion", "mode": "soft", "drive_db": 6, "mix": 0.5, "output_db": -3}],
+  "master": {"level_db": -8, "velocity_sensitivity": 0.3}
+}

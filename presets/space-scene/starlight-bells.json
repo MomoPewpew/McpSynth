@@ -1,0 +1,105 @@
+{
+  "schema": "mcpsynth/0.1",
+  "name": "Starlight Bells",
+  "description": "Soft inharmonic FM bells with long echoes. Sparse melodic accents, twinkling stars.",
+  "tags": [
+    "bell",
+    "fm",
+    "space",
+    "glassy"
+  ],
+  "seed": 0,
+  "oscillators": [
+    {
+      "level_db": -6.0,
+      "semitones": 0.0,
+      "cents": 0.0,
+      "pan": 0.0,
+      "unison": {
+        "voices": 1,
+        "detune_cents": 10.0,
+        "spread": 0.5
+      },
+      "random_phase": false,
+      "type": "fm",
+      "carrier_ratio": 1.0,
+      "mod_ratio": 3.5,
+      "mod_fixed_hz": 0.0,
+      "index": 0.5
+    },
+    {
+      "level_db": -18.0,
+      "semitones": 12.0,
+      "cents": 0.0,
+      "pan": -0.3,
+      "unison": {
+        "voices": 1,
+        "detune_cents": 10.0,
+        "spread": 0.5
+      },
+      "random_phase": true,
+      "type": "fm",
+      "carrier_ratio": 1.0,
+      "mod_ratio": 1.41,
+      "mod_fixed_hz": 0.0,
+      "index": 0.4
+    }
+  ],
+  "filters": [],
+  "envelopes": {
+    "amp": {
+      "attack_s": 0.003,
+      "decay_s": 5.0,
+      "sustain": 0.0,
+      "release_s": 4.0
+    },
+    "env1": {
+      "attack_s": 0.001,
+      "decay_s": 1.0,
+      "sustain": 0.0,
+      "release_s": 1.0
+    }
+  },
+  "lfos": [],
+  "modulation": [
+    {
+      "source": "env1",
+      "target": "osc1.index",
+      "amount": 2.0
+    },
+    {
+      "source": "env1",
+      "target": "osc2.index",
+      "amount": 1.0
+    },
+    {
+      "source": "velocity",
+      "target": "osc1.index",
+      "amount": 0.4
+    }
+  ],
+  "fx": [
+    {
+      "type": "delay",
+      "time_s": 0.48,
+      "feedback": 0.45,
+      "ping_pong": true,
+      "tone_hz": 3000.0,
+      "mix": 0.25
+    },
+    {
+      "type": "reverb",
+      "decay_s": 7.0,
+      "size": 0.9,
+      "predelay_ms": 50.0,
+      "damping_hz": 4500.0,
+      "width": 1.0,
+      "mix": 0.4
+    }
+  ],
+  "master": {
+    "level_db": -5.0,
+    "velocity_sensitivity": 0.5,
+    "width": 1.0
+  }
+}

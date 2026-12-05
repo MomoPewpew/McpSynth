@@ -1,0 +1,113 @@
+{
+  "schema": "mcpsynth/0.1",
+  "name": "Nebula Choir",
+  "description": "Formant wavetable voices drifting slowly between vowels, with delayed vibrato. Human but distant.",
+  "tags": [
+    "pad",
+    "choir",
+    "space",
+    "wavetable"
+  ],
+  "seed": 0,
+  "oscillators": [
+    {
+      "level_db": -6.0,
+      "semitones": 0.0,
+      "cents": 0.0,
+      "pan": 0.0,
+      "unison": {
+        "voices": 4,
+        "detune_cents": 10.0,
+        "spread": 0.8
+      },
+      "random_phase": true,
+      "type": "wavetable",
+      "table": "formant",
+      "position": 0.4
+    },
+    {
+      "level_db": -22.0,
+      "semitones": 12.0,
+      "cents": 0.0,
+      "pan": 0.0,
+      "unison": {
+        "voices": 1,
+        "detune_cents": 10.0,
+        "spread": 0.5
+      },
+      "random_phase": true,
+      "type": "va",
+      "wave": "sine",
+      "pulse_width": 0.5
+    }
+  ],
+  "filters": [
+    {
+      "type": "lowpass",
+      "slope_db": 12,
+      "cutoff_hz": 2800.0,
+      "resonance": 0.05,
+      "drive_db": 0.0,
+      "key_track": 0.0
+    }
+  ],
+  "envelopes": {
+    "amp": {
+      "attack_s": 1.8,
+      "decay_s": 1.0,
+      "sustain": 0.9,
+      "release_s": 5.0
+    }
+  },
+  "lfos": [
+    {
+      "shape": "smooth_random",
+      "rate_hz": 0.15,
+      "phase": 0.0,
+      "fade_in_s": 0.0,
+      "retrigger": true
+    },
+    {
+      "shape": "sine",
+      "rate_hz": 4.5,
+      "phase": 0.0,
+      "fade_in_s": 2.0,
+      "retrigger": true
+    }
+  ],
+  "modulation": [
+    {
+      "source": "lfo1",
+      "target": "osc1.position",
+      "amount": 0.3
+    },
+    {
+      "source": "lfo2",
+      "target": "pitch",
+      "amount": 0.08
+    }
+  ],
+  "fx": [
+    {
+      "type": "reverb",
+      "decay_s": 7.0,
+      "size": 0.9,
+      "predelay_ms": 60.0,
+      "damping_hz": 4500.0,
+      "width": 1.0,
+      "mix": 0.45
+    },
+    {
+      "type": "eq",
+      "low_cut_hz": 80.0,
+      "high_cut_hz": 20000.0,
+      "low_shelf_db": 0.0,
+      "high_shelf_db": 0.0
+    }
+  ],
+  "master": {
+    "level_db": -6.5,
+    "velocity_sensitivity": 0.5,
+    "width": 1.0
+  }
+}

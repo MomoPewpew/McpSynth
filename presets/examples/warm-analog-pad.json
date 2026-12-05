@@ -1,0 +1,83 @@
+{
+  "schema": "mcpsynth/0.1",
+  "name": "Warm Analog Pad",
+  "description": "Classic detuned-saw pad with a slowly breathing filter. Neutral starting point for pads.",
+  "tags": [
+    "pad",
+    "warm",
+    "analog",
+    "example"
+  ],
+  "oscillators": [
+    {
+      "type": "va",
+      "wave": "saw",
+      "level_db": -8,
+      "unison": {
+        "voices": 5,
+        "detune_cents": 20,
+        "spread": 0.8
+      }
+    },
+    {
+      "type": "va",
+      "wave": "square",
+      "semitones": -12,
+      "level_db": -14,
+      "unison": {
+        "voices": 2,
+        "detune_cents": 8,
+        "spread": 0.3
+      }
+    }
+  ],
+  "filters": [
+    {
+      "type": "lowpass",
+      "slope_db": 24,
+      "cutoff_hz": 1600,
+      "resonance": 0.2,
+      "key_track": 0.4
+    }
+  ],
+  "envelopes": {
+    "amp": {
+      "attack_s": 1.2,
+      "decay_s": 1.5,
+      "sustain": 0.85,
+      "release_s": 3.0
+    }
+  },
+  "lfos": [
+    {
+      "shape": "sine",
+      "rate_hz": 0.15
+    }
+  ],
+  "modulation": [
+    {
+      "source": "lfo1",
+      "target": "filter1.cutoff",
+      "amount": 0.7
+    }
+  ],
+  "fx": [
+    {
+      "type": "chorus",
+      "mix": 0.35
+    },
+    {
+      "type": "reverb",
+      "decay_s": 4.5,
+      "size": 0.8,
+      "mix": 0.3
+    },
+    {
+      "type": "eq",
+      "low_cut_hz": 70
+    }
+  ],
+  "master": {
+    "level_db": -6
+  }
+}

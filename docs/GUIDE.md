@@ -1,0 +1,174 @@
+# McpSynth sound design guide (for agents)
+
+You are programming a synthesizer you cannot hear. You have three substitutes for ears:
+the **spectrogram image** returned by `render`, the **analysis numbers**, and **the user**
+(`play` a file, then ask). Use all three. Numbers catch failures; only listening judges beauty.
+
+## Workflow
+
+1. Read this guide once. Look at `presets/examples/*` (`list_presets`, `load_preset`): they are known-good starting points.
+2. Translate the request into concrete sonic properties before touching parameters:
+   attack (percussive / soft / swell), brightness (dark … bright), movement (static … evolving),
+   width, tail length, tonal vs. noisy, harmonic vs. inharmonic (bells/metal), register.
+3. Write a patch. Start small: the engine fills in defaults.
+4. `render` it with a preview that matches the sound's role (pads → `chord` or `drone`, basses → `low` or
+   `bassline`, plucks/bells → `plucks`, leads → `melody`, timbre check → `single`).
+5. Check: `warnings` empty? `descriptors` match your intent? Spectrogram shows the shape you meant?
+   Loudness near -16 LUFS (apply `level_hint_db` to `master.level_db`)?
+6. Change one or two things per iteration and re-render. Stop when it matches the intent; don't polish forever.
+7. For a set of N sounds: use `render_batch` and compare them on the contact sheet. Then `save_preset`
+   into one folder per request, with a `description` that says what the sound is for.
+8. Offer to `play` the results to the user and ask which directions to pursue.
+
+### Making N variations that belong together
+
+Vary the **architecture**, not just knob values: one FM bell, one formant wavetable choir, one noise-based
+wind texture, one detuned-saw pad. Ten pads that differ only in cutoff are not ten presets.
+Tie the set together with shared choices: the same reverb character, a similar tonal center of gravity
+(e.g. all dark-to-warm), similar movement speed, related tunings (e.g. +7/+12 semitone layers throughout).
+
+## Patch structure
+
+```json
+{
+  "schema": "mcpsynth/0.1",
+  "name": "Nebula Drift", "description": "slow dark pad for space scenes", "tags": ["pad", "space"],
+  "seed": 0,
+  "oscillators": [ {…}, … ],        // 1-4, summed
+  "filters":     [ {…}, … ],        // 0-2, in series, per note
+  "envelopes":   {"amp": {…}, "env1": {…}, "env2": {…}},
+  "lfos":        [ {…}, … ],        // 0-4, named lfo1..lfo4 by position
+  "modulation":  [ {"source": "lfo1", "target": "filter1.cutoff", "amount": 1.0}, … ],
+  "fx":          [ {…}, … ],        // applied in order to the summed output
+  "master":      {"level_db": -6, "velocity_sensitivity": 0.5, "width": 1.0}
+}
+```
+
+Minimal valid patch: `{"oscillators": [{"type": "va"}]}`.
+Signal flow per note: oscillators → filters → amp envelope → (sum of all notes) → fx → master.
+Use `synth_guide(section="schema")` for the exact JSON Schema.
+
+## Reference (units, ranges, defaults)
+
+### Oscillators: all types share
+| field | unit / range | default |
+|---|---|---|
+| level_db | -60..6 dB | -6 (noise: -18) |
+| semitones | -48..48 | 0 |
+| cents | -100..100 | 0 |
+| pan | -1..1 | 0 |
+| unison.voices | 1..8 | 1 |
+| unison.detune_cents | 0..100 total spread | 10 |
+| unison.spread | 0..1 stereo | 0.5 |
+| random_phase | bool | true |
+
+- **va**: `wave` saw | square | triangle | sine | pulse; `pulse_width` 0.05..0.95 (pulse only).
+- **wavetable**: `table` + `position` 0..1. Tables:
+  - `basic`: sine (0) → triangle (0.33) → saw (0.67) → square (1)
+  - `pwm`: square (0) → thin pulse (1): nasal, reedy
+  - `harmonic_sweep`: dark (0) → bright (1): a "filter sweep" with no filter; smooth, clean
+  - `formant`: vowels A (0) → E → I → O → U (1): vocal, choir-like; great slowly modulated
+  - `odd_even`: hollow, clarinet-like (0) → full, saw-like (1)
+  - `sparse`: organ/bell-ish sparse partials that shift with position: glassy
+  - `digital`: random harsh spectra: aggressive, glitchy; use with care
+- **fm**: `carrier_ratio` (default 1), `mod_ratio` (2), `mod_fixed_hz` (0), `index` 0..20 (1).
+  Integer mod_ratio = harmonic (1 → saw-ish, 2 → square-ish/hollow). Non-integer (1.41, 3.5, 7.13) =
+  inharmonic: bells, metal, glass. index = brightness; >6 gets harsh fast. The classic recipe is
+  index driven by a decaying envelope (`env1 → oscN.index`), so the sound starts bright and mellows.
+- **noise**: `color` white | pink | brown; `stereo` bool. Through a resonant bandpass = wind, breath, ocean.
+
+### Filters
+`type` lowpass | highpass | bandpass | notch; `slope_db` 12 | 24; `cutoff_hz` 20..20000 (2000);
+`resonance` 0..1 (0.1; ≥0.7 is a pronounced whistle); `drive_db` 0..36 (pre-filter saturation; raises loudness);
+`key_track` 0..1 (1 = cutoff follows the note relative to C4).
+
+### Envelopes (`amp` hard-wired to volume; `env1`, `env2` free for modulation)
+`attack_s` (0.005), `decay_s` (0.3), `sustain` 0..1 linear (0.8), `release_s` (0.3).
+Decay and release are exponential; the stated time is when ~99% of the change is done.
+
+### LFOs
+`shape` sine | triangle | saw | square | sample_hold | smooth_random; `rate_hz` 0.01..50 (1);
+`phase` 0..1; `fade_in_s`; `retrigger` (false = one free LFO shared by all notes, true = per note, which
+also makes `smooth_random` differ per note: organic).
+
+### Modulation
+Sources: `lfo1`..`lfo4` (bipolar -1..1), `amp_env`, `env1`, `env2` (0..1), `velocity` (0..1),
+`key` (octaves from C4, bipolar), `note_random` (fixed random -1..1 per note: per-note variation).
+
+Targets and the unit of `amount`:
+| target | amount unit |
+|---|---|
+| `pitch` | semitones, all oscillators (vibrato: lfo ~5 Hz, 0.1-0.3) |
+| `oscN.pitch` | semitones |
+| `oscN.level` | dB |
+| `oscN.pan` | pan units |
+| `oscN.pulse_width` | 0..1 (va pulse) |
+| `oscN.position` | 0..1 (wavetable) |
+| `oscN.index` | FM index (fm) |
+| `filterN.cutoff` | **octaves** (1.0 = doubles cutoff at full source) |
+| `filterN.resonance` | 0..1 units |
+| `amp.level` | dB (tremolo: lfo, -3..-6) |
+| `amp.pan` | pan units (auto-pan) |
+
+Several mods on one target add up. An envelope with amount 4 on cutoff opens the filter by 4 octaves at its peak.
+
+### Effects (in list order)
+- `eq`: low_cut_hz (20 = off), high_cut_hz (20000 = off), low_shelf_db @200 Hz, high_shelf_db @5 kHz.
+- `distortion`: mode soft | hard | fold | bitcrush; drive_db; bits (bitcrush); mix; output_db.
+- `chorus`: rate_hz 0.4, depth_ms 3, delay_ms 12, voices 1-4, mix 0.4. Width and shimmer.
+- `delay`: time_s, feedback 0..0.95, ping_pong, tone_hz (darker repeats when lower), mix.
+- `reverb`: decay_s (RT60), size 0..1, predelay_ms, damping_hz, width, mix.
+
+## Previews
+`chord` (Cadd9, 4 s) · `single` (C4, 2.5 s) · `low` (C2, 2 s) · `drone` (C2+G2, 8 s) ·
+`melody` (8 notes, 0.4 s) · `bassline` (16 eighths @120 bpm) · `plucks` (staccato arpeggio).
+Or pass explicit `notes`.
+
+## Reading the analysis
+- `loudness_lufs`: aim for about -16 for previews. `level_hint_db` says how far to move `master.level_db`.
+- `peak_dbfs` > 0 or `clipped_samples` > 0: lower master.level_db.
+- `brightness_ratio`: spectral centroid divided by the (geometric mean) pitch played, so it doesn't depend on register.
+  Calibration: sine ≈ 1.0, saw through a 500 Hz lowpass ≈ 1.2, through 1.5 kHz ≈ 1.7, raw square ≈ 2.4,
+  raw saw ≈ 3.2, FM index 6 ≈ 3.8. Descriptor: <1.1 pure/very dark, <1.35 dark, <2.2 warm, <4.5 bright.
+  Below 1.0 means energy sits under the played pitch (e.g. a -12 st sub layer).
+- `spectral_centroid_hz`: absolute brightness in Hz; useful to compare iterations of the same patch and preview.
+- `centroid_over_time_hz`: 8 snapshots. A filter/timbre sweep shows up here.
+- `band_energy_pct`: where the energy sits. Pads usually have most of it in bass/low_mid/mid; >35% above 4 kHz is often harsh, >70% in low_mid is often muddy.
+- `attack_ms`: time to 90% of the first note's peak. `transient_db`: how much the start pokes out over the sustain.
+- `brightness_movement` (CV of centroid) and `level_movement_db`: how much the sound evolves.
+- `tail_s`: time after the last note-off until -60 dB.
+- `stereo_correlation`: 1 = mono, 0.3-0.7 = wide, <0 = phase problems.
+- `noisiness`: spectral flatness, 0 tonal → 1 white noise. `periodicity`: ~1 = clean pitch, low = noisy, inharmonic or dense.
+- `descriptors`: plain-language summary. Check them against your intent.
+
+**In the spectrogram:** horizontal lines are partials (evenly spaced = harmonic; irregular = inharmonic/bell).
+A bright top that fades = decaying brightness (good for plucks/bells). Fuzzy vertical smear = noise/transient.
+The top panel shows level per channel; L and R lines that differ a lot = wide stereo.
+
+## Recipes (starting points, not answers)
+- **Warm analog pad**: 2× va saw, unison 4-6 with 12-25 cents; lowpass 24 dB ~800-1500 Hz, res 0.1-0.3;
+  amp A 0.8-2 s, R 2-4 s; slow sine LFO (0.1-0.3 Hz) → cutoff 0.5-1 oct; chorus; reverb 4-6 s, mix 0.3.
+- **Ethereal choir**: wavetable formant, unison 3, 8 cents; smooth_random lfo (retrigger) → position 0.2-0.4;
+  +12 st sine layer at -18 dB; lowpass ~3 kHz; long reverb, predelay 40 ms.
+- **FM bell / glass**: fm mod_ratio 3.5 (or 1.41, 7), index 2-4, env1 (A 0, D 1.5, S 0) → index +4;
+  amp A 1 ms, D 3-5 s, S 0, R 3 s; reverb. Add a second fm osc at +12/+19 st, low level, for shimmer.
+- **Electric piano**: fm mod_ratio 1, index 1, env1 (D 0.6, S 0) → index +2.5; second fm ratio 14 tiny level for the tine "ping".
+- **Sub/reese bass**: va saw unison 2-3 (10-20 cents) + va sine -12 st; lowpass 24 dB 300-600 Hz,
+  env1 → cutoff +2 oct with short decay; slight soft distortion; little/no reverb. Keep it mono-ish (spread ≤0.3).
+- **Pluck**: va saw or square; lowpass 24 dB 400 Hz, env1 (A 1 ms, D 0.15-0.3, S 0) → cutoff +4-5 oct;
+  amp D 0.4-0.8, S 0; ping-pong delay + reverb.
+- **Wind / ocean / breath**: noise pink/white; bandpass 12 dB res 0.4-0.7; smooth_random lfo 0.1-0.3 Hz → cutoff ±1.5 oct;
+  amp A 2 s; wide reverb.
+- **Drone**: 2-3 oscillators at 0, +7, +12/-12 st; very slow LFOs (0.02-0.1 Hz) on position/cutoff/level
+  at different rates (non-multiples) so it never repeats; long reverb.
+- **Sci-fi / unsettling**: inharmonic fm ratios (1.41, 2.76), mod_fixed_hz 20-200, slow pitch drift
+  (smooth_random → pitch ±0.3), bandpass sweeps, ring-like `digital` table at low level.
+
+## Pitfalls
+- Levels add up: 4 chord notes × 3 oscillators × unison gets loud. Watch `peak_dbfs`; use `level_hint_db`.
+- `drive_db` and high resonance raise loudness and harshness.
+- Unison detune above ~40 cents sounds out of tune unless that's the point.
+- Lots of reverb on a dark pad = mud (watch low_mid %). Add an `eq` low_cut 80-150 Hz before or after the reverb.
+- FM index > 8 or the `digital` table → harsh highs. Check presence/air %.
+- Short notes (plucks preview) never reach the sustain of slow-attack patches: they will be quiet. That's expected.
+- Same patch + same seed = identical audio. Change `seed` for a different random variant.

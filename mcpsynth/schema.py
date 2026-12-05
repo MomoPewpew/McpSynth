@@ -1,0 +1,284 @@
+"""Patch schema: the contract between the agent and the engine.
+
+Design rules:
+- Every value is in a perceptual/physical unit (Hz, seconds, dB, semitones, cents).
+  No anonymous 0..1 knobs unless the quantity is inherently a ratio (sustain, mix, pan).
+- Everything has a sensible default, so a patch can be tiny and grow.
+- Validation errors name the exact path and the allowed range.
+"""
+from __future__ import annotations
+
+from typing import Annotated, Literal, Optional, Union
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+SCHEMA_VERSION = "mcpsynth/0.1"
+
+
+class Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+# --------------------------------------------------------------------------- oscillators
+
+class Unison(Strict):
+    voices: int = Field(1, ge=1, le=8, description="Stacked copies of this oscillator.")
+    detune_cents: float = Field(10.0, ge=0, le=100, description="Total spread between outermost copies.")
+    spread: float = Field(0.5, ge=0, le=1, description="Stereo spread of the copies (0 = mono, 1 = hard L/R).")
+
+
+class OscBase(Strict):
+    level_db: float = Field(-6.0, ge=-60, le=6)
+    semitones: float = Field(0.0, ge=-48, le=48, description="Coarse tuning relative to the played note.")
+    cents: float = Field(0.0, ge=-100, le=100, description="Fine tuning.")
+    pan: float = Field(0.0, ge=-1, le=1)
+    unison: Unison = Field(default_factory=Unison)
+    random_phase: bool = Field(True, description="Random start phase per note (more natural); false = phase 0 (punchier).")
+
+
+class VAOsc(OscBase):
+    """Classic analog-style waveform (band-limited)."""
+    type: Literal["va"]
+    wave: Literal["saw", "square", "triangle", "sine", "pulse"] = "saw"
+    pulse_width: float = Field(0.5, ge=0.05, le=0.95, description="Only for wave='pulse'. Modulatable.")
+
+
+WAVETABLES = ("basic", "pwm", "harmonic_sweep", "formant", "odd_even", "sparse", "digital")
+
+
+class WavetableOsc(OscBase):
+    """Morphs through a table of 16 frames. position 0..1 selects the frame (modulatable)."""
+    type: Literal["wavetable"]
+    table: Literal[WAVETABLES] = "basic"
+    position: float = Field(0.0, ge=0, le=1)
+
+
+class FMOsc(OscBase):
+    """2-operator FM: a sine modulator phase-modulates a sine carrier."""
+    type: Literal["fm"]
+    carrier_ratio: float = Field(1.0, ge=0.125, le=16, description="Carrier frequency = note * carrier_ratio.")
+    mod_ratio: float = Field(2.0, ge=0.125, le=32, description="Modulator frequency = note * mod_ratio. Non-integer ratios = inharmonic/metallic.")
+    mod_fixed_hz: float = Field(0.0, ge=0, le=5000, description="Added to modulator frequency (fixed-frequency component, for clangorous tones).")
+    index: float = Field(1.0, ge=0, le=20, description="Modulation index (brightness). 0 = pure sine. Modulatable; usually driven by an envelope.")
+
+
+class NoiseOsc(Strict):
+    type: Literal["noise"]
+    color: Literal["white", "pink", "brown"] = "white"
+    level_db: float = Field(-18.0, ge=-60, le=6)
+    pan: float = Field(0.0, ge=-1, le=1)
+    stereo: bool = Field(True, description="Independent noise per channel (wide) vs. mono.")
+
+
+Oscillator = Annotated[Union[VAOsc, WavetableOsc, FMOsc, NoiseOsc], Field(discriminator="type")]
+
+
+# --------------------------------------------------------------------------- filter / env / lfo
+
+class Filter(Strict):
+    type: Literal["lowpass", "highpass", "bandpass", "notch"] = "lowpass"
+    slope_db: Literal[12, 24] = 24
+    cutoff_hz: float = Field(2000.0, ge=20, le=20000, description="Modulatable (mod amount in octaves).")
+    resonance: float = Field(0.1, ge=0, le=1, description="0 = none, 0.7 = pronounced peak, 1 = near self-oscillation.")
+    drive_db: float = Field(0.0, ge=0, le=36, description="Pre-filter tanh saturation.")
+    key_track: float = Field(0.0, ge=0, le=1, description="1 = cutoff follows the played note fully (relative to C4).")
+
+
+class Envelope(Strict):
+    attack_s: float = Field(0.005, ge=0.0005, le=20)
+    decay_s: float = Field(0.3, ge=0.001, le=30)
+    sustain: float = Field(0.8, ge=0, le=1, description="Linear level held while the note is down.")
+    release_s: float = Field(0.3, ge=0.001, le=30)
+
+
+class Envelopes(Strict):
+    amp: Envelope = Field(default_factory=Envelope, description="Hard-wired to the output level of each note.")
+    env1: Optional[Envelope] = Field(None, description="Free modulation envelope (source 'env1').")
+    env2: Optional[Envelope] = Field(None, description="Free modulation envelope (source 'env2').")
+
+
+class LFO(Strict):
+    shape: Literal["sine", "triangle", "saw", "square", "sample_hold", "smooth_random"] = "sine"
+    rate_hz: float = Field(1.0, ge=0.01, le=50)
+    phase: float = Field(0.0, ge=0, le=1, description="Start phase (ignored for random shapes).")
+    fade_in_s: float = Field(0.0, ge=0, le=20, description="Depth ramps from 0 to full over this time after note start.")
+    retrigger: bool = Field(False, description="true = restarts per note; false = one free-running LFO shared by all notes.")
+
+
+# --------------------------------------------------------------------------- modulation
+
+MOD_SOURCES_STATIC = ("amp_env", "env1", "env2", "velocity", "key", "note_random")
+
+# target -> (unit description, kind)
+TARGET_UNITS = {
+    "pitch": "semitones (all oscillators)",
+    "oscN.pitch": "semitones",
+    "oscN.level": "dB",
+    "oscN.pan": "pan units (-1..1)",
+    "oscN.pulse_width": "pulse width (0..1), va pulse only",
+    "oscN.position": "table position (0..1), wavetable only",
+    "oscN.index": "FM index, fm only",
+    "filterN.cutoff": "octaves",
+    "filterN.resonance": "resonance units (0..1)",
+    "amp.level": "dB",
+    "amp.pan": "pan units (-1..1)",
+}
+
+
+class Mod(Strict):
+    source: str = Field(..., description="lfo1..lfo4, amp_env, env1, env2, velocity, key, note_random")
+    target: str = Field(..., description="e.g. filter1.cutoff, osc2.position, pitch, amp.level")
+    amount: float = Field(..., ge=-96, le=96, description="In the target's mod unit (see TARGET_UNITS).")
+
+
+# --------------------------------------------------------------------------- effects
+
+class EQ(Strict):
+    type: Literal["eq"]
+    low_cut_hz: float = Field(20.0, ge=20, le=2000)
+    high_cut_hz: float = Field(20000.0, ge=200, le=20000)
+    low_shelf_db: float = Field(0.0, ge=-18, le=18, description="Shelf at 200 Hz.")
+    high_shelf_db: float = Field(0.0, ge=-18, le=18, description="Shelf at 5 kHz.")
+
+
+class Distortion(Strict):
+    type: Literal["distortion"]
+    mode: Literal["soft", "hard", "fold", "bitcrush"] = "soft"
+    drive_db: float = Field(12.0, ge=0, le=48)
+    bits: int = Field(8, ge=2, le=16, description="Only for bitcrush.")
+    mix: float = Field(1.0, ge=0, le=1)
+    output_db: float = Field(0.0, ge=-24, le=12)
+
+
+class Chorus(Strict):
+    type: Literal["chorus"]
+    rate_hz: float = Field(0.4, ge=0.01, le=10)
+    depth_ms: float = Field(3.0, ge=0.1, le=20)
+    delay_ms: float = Field(12.0, ge=1, le=40)
+    voices: int = Field(2, ge=1, le=4)
+    mix: float = Field(0.4, ge=0, le=1)
+
+
+class Delay(Strict):
+    type: Literal["delay"]
+    time_s: float = Field(0.375, ge=0.005, le=2.0)
+    feedback: float = Field(0.4, ge=0, le=0.95)
+    ping_pong: bool = True
+    tone_hz: float = Field(5000.0, ge=200, le=20000, description="Lowpass in the feedback loop (darker repeats).")
+    mix: float = Field(0.3, ge=0, le=1)
+
+
+class Reverb(Strict):
+    type: Literal["reverb"]
+    decay_s: float = Field(3.0, ge=0.2, le=30, description="RT60.")
+    size: float = Field(0.7, ge=0, le=1)
+    predelay_ms: float = Field(20.0, ge=0, le=250)
+    damping_hz: float = Field(6000.0, ge=500, le=20000, description="High frequencies above this decay faster.")
+    width: float = Field(1.0, ge=0, le=1)
+    mix: float = Field(0.3, ge=0, le=1)
+
+
+Effect = Annotated[Union[EQ, Distortion, Chorus, Delay, Reverb], Field(discriminator="type")]
+
+
+# --------------------------------------------------------------------------- patch
+
+class Master(Strict):
+    level_db: float = Field(-6.0, ge=-48, le=12)
+    velocity_sensitivity: float = Field(0.5, ge=0, le=1)
+    width: float = Field(1.0, ge=0, le=2, description="Stereo width: 0 = mono, 1 = unchanged, 2 = exaggerated.")
+
+
+class Patch(Strict):
+    schema_: str = Field(SCHEMA_VERSION, alias="schema")
+    name: str = "untitled"
+    description: str = ""
+    tags: list[str] = Field(default_factory=list)
+    seed: int = Field(0, description="Seeds all randomness: same patch + same notes = identical audio.")
+    oscillators: list[Oscillator] = Field(..., min_length=1, max_length=4)
+    filters: list[Filter] = Field(default_factory=list, max_length=2, description="Applied in series.")
+    envelopes: Envelopes = Field(default_factory=Envelopes)
+    lfos: list[LFO] = Field(default_factory=list, max_length=4)
+    modulation: list[Mod] = Field(default_factory=list, max_length=32)
+    fx: list[Effect] = Field(default_factory=list, max_length=8, description="Applied in list order.")
+    master: Master = Field(default_factory=Master)
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    @field_validator("schema_")
+    @classmethod
+    def _check_schema(cls, v: str) -> str:
+        if v != SCHEMA_VERSION:
+            raise ValueError(f"unsupported schema '{v}', expected '{SCHEMA_VERSION}'")
+        return v
+
+    @model_validator(mode="after")
+    def _check_mods(self) -> "Patch":
+        sources = set(MOD_SOURCES_STATIC) | {f"lfo{i + 1}" for i in range(len(self.lfos))}
+        errors = []
+        for i, m in enumerate(self.modulation):
+            where = f"modulation.{i}"
+            if m.source not in sources:
+                hint = " (define it in 'lfos' first)" if m.source.startswith("lfo") else ""
+                errors.append(f"{where}.source: unknown source '{m.source}'{hint}; available: {sorted(sources)}")
+            if m.source in ("env1", "env2") and getattr(self.envelopes, m.source) is None:
+                errors.append(f"{where}.source: '{m.source}' is used but envelopes.{m.source} is not defined")
+            err = self._check_target(m.target)
+            if err:
+                errors.append(f"{where}.target: {err}")
+        if errors:
+            raise ValueError("; ".join(errors))
+        return self
+
+    def _check_target(self, t: str) -> Optional[str]:
+        if t in ("pitch", "amp.level", "amp.pan"):
+            return None
+        head, _, param = t.partition(".")
+        if head.startswith("osc") and head[3:].isdigit():
+            n = int(head[3:])
+            if not 1 <= n <= len(self.oscillators):
+                return f"'{t}': there are only {len(self.oscillators)} oscillators (osc1..osc{len(self.oscillators)})"
+            osc = self.oscillators[n - 1]
+            allowed = {"level", "pan"}
+            if osc.type != "noise":
+                allowed.add("pitch")
+            if osc.type == "va":
+                allowed.add("pulse_width")
+            if osc.type == "wavetable":
+                allowed.add("position")
+            if osc.type == "fm":
+                allowed.add("index")
+            if param not in allowed:
+                return f"'{t}': {osc.type} oscillator supports {sorted(allowed)}"
+            return None
+        if head.startswith("filter") and head[6:].isdigit():
+            n = int(head[6:])
+            if not 1 <= n <= len(self.filters):
+                return f"'{t}': there are only {len(self.filters)} filters"
+            if param not in ("cutoff", "resonance"):
+                return f"'{t}': filters support ['cutoff', 'resonance']"
+            return None
+        return f"unknown target '{t}'; see TARGET_UNITS: {list(TARGET_UNITS)}"
+
+
+# --------------------------------------------------------------------------- render request
+
+class Note(Strict):
+    note: Union[int, str] = Field(..., description="MIDI number (60 = C4) or name like 'C4', 'F#2', 'Bb3'.")
+    start: float = Field(0.0, ge=0, le=60)
+    dur: float = Field(1.0, gt=0, le=60, description="Seconds the key is held (release comes after).")
+    vel: float = Field(0.8, ge=0, le=1)
+
+
+def format_validation_error(exc: Exception) -> list[str]:
+    """Turn a pydantic ValidationError into short 'path: message' lines."""
+    from pydantic import ValidationError
+
+    if not isinstance(exc, ValidationError):
+        return [str(exc)]
+    out = []
+    for e in exc.errors():
+        loc = ".".join(str(p) for p in e["loc"] if not (isinstance(p, str) and p in ("va", "wavetable", "fm", "noise", "eq", "distortion", "chorus", "delay", "reverb")))
+        msg = e["msg"].removeprefix("Value error, ")
+        out.append(f"{loc}: {msg}" if loc else msg)
+    return out

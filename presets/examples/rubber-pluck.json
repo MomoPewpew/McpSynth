@@ -1,0 +1,85 @@
+{
+  "schema": "mcpsynth/0.1",
+  "name": "Rubber Pluck",
+  "description": "Filter-enveloped saw pluck with ping-pong echoes. Template for plucks and arps.",
+  "tags": [
+    "pluck",
+    "arp",
+    "analog",
+    "example"
+  ],
+  "oscillators": [
+    {
+      "type": "va",
+      "wave": "saw",
+      "level_db": -6,
+      "random_phase": false,
+      "unison": {
+        "voices": 2,
+        "detune_cents": 6,
+        "spread": 0.4
+      }
+    },
+    {
+      "type": "va",
+      "wave": "square",
+      "semitones": 12,
+      "level_db": -18,
+      "random_phase": false
+    }
+  ],
+  "filters": [
+    {
+      "type": "lowpass",
+      "slope_db": 24,
+      "cutoff_hz": 350,
+      "resonance": 0.35,
+      "key_track": 0.6
+    }
+  ],
+  "envelopes": {
+    "amp": {
+      "attack_s": 0.001,
+      "decay_s": 0.6,
+      "sustain": 0.0,
+      "release_s": 0.4
+    },
+    "env1": {
+      "attack_s": 0.001,
+      "decay_s": 0.22,
+      "sustain": 0.0,
+      "release_s": 0.2
+    }
+  },
+  "modulation": [
+    {
+      "source": "env1",
+      "target": "filter1.cutoff",
+      "amount": 4.5
+    },
+    {
+      "source": "velocity",
+      "target": "filter1.cutoff",
+      "amount": 1.0
+    }
+  ],
+  "fx": [
+    {
+      "type": "delay",
+      "time_s": 0.3,
+      "feedback": 0.4,
+      "ping_pong": true,
+      "tone_hz": 3000,
+      "mix": 0.25
+    },
+    {
+      "type": "reverb",
+      "decay_s": 2.0,
+      "size": 0.5,
+      "mix": 0.2
+    }
+  ],
+  "master": {
+    "level_db": 0
+  }
+}

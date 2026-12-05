@@ -1,0 +1,78 @@
+{
+  "schema": "mcpsynth/0.1",
+  "name": "Glass Bell",
+  "description": "Inharmonic 2-op FM bell: bright strike that mellows as the index envelope decays. Shimmer layer an octave+fifth up.",
+  "tags": [
+    "bell",
+    "fm",
+    "glassy",
+    "example"
+  ],
+  "oscillators": [
+    {
+      "type": "fm",
+      "mod_ratio": 3.5,
+      "index": 0.8,
+      "level_db": -6,
+      "random_phase": false
+    },
+    {
+      "type": "fm",
+      "semitones": 19,
+      "mod_ratio": 1.41,
+      "index": 1.0,
+      "level_db": -20,
+      "pan": 0.3
+    }
+  ],
+  "envelopes": {
+    "amp": {
+      "attack_s": 0.001,
+      "decay_s": 4.0,
+      "sustain": 0.0,
+      "release_s": 3.0
+    },
+    "env1": {
+      "attack_s": 0.001,
+      "decay_s": 1.2,
+      "sustain": 0.0,
+      "release_s": 1.0
+    }
+  },
+  "modulation": [
+    {
+      "source": "env1",
+      "target": "osc1.index",
+      "amount": 2.5
+    },
+    {
+      "source": "env1",
+      "target": "osc2.index",
+      "amount": 1.2
+    },
+    {
+      "source": "velocity",
+      "target": "osc1.index",
+      "amount": 0.6
+    }
+  ],
+  "fx": [
+    {
+      "type": "delay",
+      "time_s": 0.42,
+      "feedback": 0.35,
+      "tone_hz": 3500,
+      "mix": 0.2
+    },
+    {
+      "type": "reverb",
+      "decay_s": 5.0,
+      "size": 0.9,
+      "predelay_ms": 30,
+      "mix": 0.35
+    }
+  ],
+  "master": {
+    "level_db": -10
+  }
+}

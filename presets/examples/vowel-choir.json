@@ -1,0 +1,25 @@
+{
+  "schema": "mcpsynth/0.1",
+  "name": "Vowel Choir",
+  "description": "Formant wavetable drifting between vowels per note, with a soft sine octave. Airy, human, otherworldly.",
+  "tags": ["pad", "choir", "vocal", "wavetable", "example"],
+  "oscillators": [
+    {"type": "wavetable", "table": "formant", "position": 0.25, "level_db": -6, "unison": {"voices": 3, "detune_cents": 9, "spread": 0.7}},
+    {"type": "va", "wave": "sine", "semitones": 12, "level_db": -20}
+  ],
+  "filters": [{"type": "lowpass", "slope_db": 12, "cutoff_hz": 3500, "resonance": 0.05}],
+  "envelopes": {"amp": {"attack_s": 0.9, "decay_s": 1.0, "sustain": 0.9, "release_s": 2.5}},
+  "lfos": [
+    {"shape": "smooth_random", "rate_hz": 0.35, "retrigger": true},
+    {"shape": "sine", "rate_hz": 4.8, "fade_in_s": 1.5, "retrigger": true}
+  ],
+  "modulation": [
+    {"source": "lfo1", "target": "osc1.position", "amount": 0.25},
+    {"source": "lfo2", "target": "pitch", "amount": 0.12}
+  ],
+  "fx": [
+    {"type": "chorus", "rate_hz": 0.25, "mix": 0.3},
+    {"type": "reverb", "decay_s": 6.0, "size": 0.9, "predelay_ms": 45, "damping_hz": 5000, "mix": 0.38}
+  ],
+  "master": {"level_db": -8}
+}

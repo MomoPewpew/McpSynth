@@ -1,0 +1,82 @@
+{
+  "schema": "mcpsynth/0.1",
+  "name": "Solar Wind",
+  "description": "Resonant band-passed noise with slow random sweeps plus a faint pitched hum. Atmosphere, wind, space ambience.",
+  "tags": [
+    "texture",
+    "noise",
+    "ambient",
+    "space",
+    "example"
+  ],
+  "oscillators": [
+    {
+      "type": "noise",
+      "color": "pink",
+      "level_db": 6
+    },
+    {
+      "type": "va",
+      "wave": "triangle",
+      "level_db": -24
+    }
+  ],
+  "filters": [
+    {
+      "type": "bandpass",
+      "slope_db": 12,
+      "cutoff_hz": 900,
+      "resonance": 0.6,
+      "key_track": 0.5
+    }
+  ],
+  "envelopes": {
+    "amp": {
+      "attack_s": 2.0,
+      "decay_s": 2.0,
+      "sustain": 0.9,
+      "release_s": 4.0
+    }
+  },
+  "lfos": [
+    {
+      "shape": "smooth_random",
+      "rate_hz": 0.18
+    },
+    {
+      "shape": "sine",
+      "rate_hz": 0.07,
+      "phase": 0.25
+    }
+  ],
+  "modulation": [
+    {
+      "source": "lfo1",
+      "target": "filter1.cutoff",
+      "amount": 1.5
+    },
+    {
+      "source": "lfo2",
+      "target": "amp.pan",
+      "amount": 0.5
+    },
+    {
+      "source": "lfo1",
+      "target": "filter1.resonance",
+      "amount": 0.2
+    }
+  ],
+  "fx": [
+    {
+      "type": "reverb",
+      "decay_s": 7.0,
+      "size": 1.0,
+      "predelay_ms": 60,
+      "width": 1.0,
+      "mix": 0.45
+    }
+  ],
+  "master": {
+    "level_db": 4
+  }
+}

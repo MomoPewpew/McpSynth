@@ -1,0 +1,105 @@
+{
+  "schema": "mcpsynth/0.1",
+  "name": "Cosmic Dust",
+  "description": "Airy band-passed noise wandering in pitch and stereo, with faint glassy sparkles. Background atmosphere.",
+  "tags": [
+    "texture",
+    "noise",
+    "ambient",
+    "space"
+  ],
+  "seed": 0,
+  "oscillators": [
+    {
+      "type": "noise",
+      "color": "white",
+      "level_db": 0.0,
+      "pan": 0.0,
+      "stereo": true
+    },
+    {
+      "level_db": -26.0,
+      "semitones": 24.0,
+      "cents": 0.0,
+      "pan": 0.0,
+      "unison": {
+        "voices": 1,
+        "detune_cents": 10.0,
+        "spread": 0.5
+      },
+      "random_phase": true,
+      "type": "wavetable",
+      "table": "sparse",
+      "position": 0.8
+    }
+  ],
+  "filters": [
+    {
+      "type": "bandpass",
+      "slope_db": 12,
+      "cutoff_hz": 3000.0,
+      "resonance": 0.5,
+      "drive_db": 0.0,
+      "key_track": 0.0
+    }
+  ],
+  "envelopes": {
+    "amp": {
+      "attack_s": 3.0,
+      "decay_s": 2.0,
+      "sustain": 0.9,
+      "release_s": 5.0
+    }
+  },
+  "lfos": [
+    {
+      "shape": "smooth_random",
+      "rate_hz": 0.25,
+      "phase": 0.0,
+      "fade_in_s": 0.0,
+      "retrigger": false
+    },
+    {
+      "shape": "smooth_random",
+      "rate_hz": 0.4,
+      "phase": 0.0,
+      "fade_in_s": 0.0,
+      "retrigger": true
+    }
+  ],
+  "modulation": [
+    {
+      "source": "lfo1",
+      "target": "filter1.cutoff",
+      "amount": 1.5
+    },
+    {
+      "source": "lfo2",
+      "target": "amp.pan",
+      "amount": 0.7
+    }
+  ],
+  "fx": [
+    {
+      "type": "reverb",
+      "decay_s": 7.0,
+      "size": 0.9,
+      "predelay_ms": 50.0,
+      "damping_hz": 4500.0,
+      "width": 1.0,
+      "mix": 0.5
+    },
+    {
+      "type": "eq",
+      "low_cut_hz": 200.0,
+      "high_cut_hz": 9000.0,
+      "low_shelf_db": 0.0,
+      "high_shelf_db": 0.0
+    }
+  ],
+  "master": {
+    "level_db": 10.0,
+    "velocity_sensitivity": 0.5,
+    "width": 1.0
+  }
+}

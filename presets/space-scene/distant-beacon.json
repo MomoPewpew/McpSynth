@@ -1,0 +1,88 @@
+{
+  "schema": "mcpsynth/0.1",
+  "name": "Distant Beacon",
+  "description": "Soft-onset inharmonic tones repeating into dark ping-pong echoes. A signal from far away; faintly eerie.",
+  "tags": [
+    "pluck",
+    "fm",
+    "echo",
+    "unsettling",
+    "space"
+  ],
+  "seed": 0,
+  "oscillators": [
+    {
+      "level_db": -6.0,
+      "semitones": 0.0,
+      "cents": 0.0,
+      "pan": 0.0,
+      "unison": {
+        "voices": 1,
+        "detune_cents": 10.0,
+        "spread": 0.5
+      },
+      "random_phase": true,
+      "type": "fm",
+      "carrier_ratio": 1.0,
+      "mod_ratio": 2.76,
+      "mod_fixed_hz": 0.0,
+      "index": 0.8
+    }
+  ],
+  "filters": [
+    {
+      "type": "lowpass",
+      "slope_db": 24,
+      "cutoff_hz": 2500.0,
+      "resonance": 0.1,
+      "drive_db": 0.0,
+      "key_track": 0.0
+    }
+  ],
+  "envelopes": {
+    "amp": {
+      "attack_s": 0.08,
+      "decay_s": 1.5,
+      "sustain": 0.3,
+      "release_s": 3.0
+    },
+    "env1": {
+      "attack_s": 0.05,
+      "decay_s": 0.8,
+      "sustain": 0.2,
+      "release_s": 1.0
+    }
+  },
+  "lfos": [],
+  "modulation": [
+    {
+      "source": "env1",
+      "target": "osc1.index",
+      "amount": 1.0
+    }
+  ],
+  "fx": [
+    {
+      "type": "delay",
+      "time_s": 0.75,
+      "feedback": 0.6,
+      "ping_pong": true,
+      "tone_hz": 1800.0,
+      "mix": 0.35
+    },
+    {
+      "type": "reverb",
+      "decay_s": 7.0,
+      "size": 0.9,
+      "predelay_ms": 50.0,
+      "damping_hz": 4500.0,
+      "width": 1.0,
+      "mix": 0.4
+    }
+  ],
+  "master": {
+    "level_db": -2.0,
+    "velocity_sensitivity": 0.5,
+    "width": 1.0
+  }
+}

@@ -1,0 +1,121 @@
+{
+  "schema": "mcpsynth/0.1",
+  "name": "Glass Organ",
+  "description": "Sparse, glassy partials shifting slowly, a gentle tremolo. Like an organ in an empty observatory.",
+  "tags": [
+    "pad",
+    "organ",
+    "glassy",
+    "space"
+  ],
+  "seed": 0,
+  "oscillators": [
+    {
+      "level_db": -7.0,
+      "semitones": 0.0,
+      "cents": 0.0,
+      "pan": 0.0,
+      "unison": {
+        "voices": 2,
+        "detune_cents": 5.0,
+        "spread": 0.6
+      },
+      "random_phase": true,
+      "type": "wavetable",
+      "table": "sparse",
+      "position": 0.3
+    },
+    {
+      "level_db": -17.0,
+      "semitones": 12.0,
+      "cents": 0.0,
+      "pan": 0.2,
+      "unison": {
+        "voices": 1,
+        "detune_cents": 10.0,
+        "spread": 0.5
+      },
+      "random_phase": true,
+      "type": "wavetable",
+      "table": "sparse",
+      "position": 0.6
+    }
+  ],
+  "filters": [
+    {
+      "type": "lowpass",
+      "slope_db": 24,
+      "cutoff_hz": 2200.0,
+      "resonance": 0.1,
+      "drive_db": 0.0,
+      "key_track": 0.5
+    }
+  ],
+  "envelopes": {
+    "amp": {
+      "attack_s": 0.6,
+      "decay_s": 1.0,
+      "sustain": 0.9,
+      "release_s": 4.0
+    }
+  },
+  "lfos": [
+    {
+      "shape": "sine",
+      "rate_hz": 0.1,
+      "phase": 0.0,
+      "fade_in_s": 0.0,
+      "retrigger": false
+    },
+    {
+      "shape": "sine",
+      "rate_hz": 0.8,
+      "phase": 0.0,
+      "fade_in_s": 0.0,
+      "retrigger": false
+    }
+  ],
+  "modulation": [
+    {
+      "source": "lfo1",
+      "target": "osc1.position",
+      "amount": 0.25
+    },
+    {
+      "source": "lfo2",
+      "target": "amp.level",
+      "amount": -2.0
+    }
+  ],
+  "fx": [
+    {
+      "type": "chorus",
+      "rate_hz": 0.3,
+      "depth_ms": 3.0,
+      "delay_ms": 12.0,
+      "voices": 2,
+      "mix": 0.3
+    },
+    {
+      "type": "reverb",
+      "decay_s": 7.0,
+      "size": 0.9,
+      "predelay_ms": 50.0,
+      "damping_hz": 4500.0,
+      "width": 1.0,
+      "mix": 0.4
+    },
+    {
+      "type": "eq",
+      "low_cut_hz": 70.0,
+      "high_cut_hz": 20000.0,
+      "low_shelf_db": 0.0,
+      "high_shelf_db": 0.0
+    }
+  ],
+  "master": {
+    "level_db": -5.0,
+    "velocity_sensitivity": 0.5,
+    "width": 1.0
+  }
+}

@@ -1,0 +1,77 @@
+# McpSynth
+
+An agent-programmable synthesizer. This is the **v0.1 reference prototype**: a Python engine,
+an offline renderer, audio analysis and an MCP server. Its purpose is to answer one question cheaply,
+before any real-time C++/Rust work starts:
+
+> Can a CLI agent turn "10 peaceful presets for a space scene" into sounds that are actually good?
+
+## What's here
+
+```
+mcpsynth/
+  schema.py    patch format (pydantic): units, ranges, defaults, mod matrix validation
+  tables.py    band-limited wavetables, built per note (VA shapes are tables too)
+  engine.py    offline renderer: oscillators (va, wavetable, fm, noise), unison, filters,
+               envelopes, LFOs, mod matrix → stereo float audio. Deterministic per seed.
+  fx.py        eq, distortion (4x oversampled), chorus, delay, FDN reverb
+  analysis.py  loudness (BS.1770), brightness, band energy, attack, movement, width, tail,
+               plain-language descriptors and warnings
+  plot.py      spectrogram + level image (the agent "looks" at sound), batch contact sheets
+  studio.py    render / batch / presets / playback, shared by the CLI and MCP
+  server.py    MCP server (stdio)
+  cli.py       command line
+docs/GUIDE.md  the agent's sound-design manual: workflow, reference, recipes, reading analysis
+presets/examples/  six hand-made reference patches (pad, bell, choir, pluck, bass, wind texture)
+tests/         DSP correctness tests (pitch, aliasing, filter response, RT60, delay, determinism…)
+```
+
+## Use it
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install -e .   # already done here
+
+.venv/bin/mcpsynth render presets/examples/glass-bell.json -p plucks --play
+.venv/bin/mcpsynth batch presets/examples/*.json -p chord
+.venv/bin/mcpsynth analyze some-reference.wav
+.venv/bin/python -m pytest -q tests
+```
+
+Output goes to `renders/`: WAV (32-bit float, 48 kHz), PNG spectrogram, and JSON (patch + analysis).
+
+### With Claude Code
+
+`.mcp.json` registers the server for this project. Start Claude Code in this folder, approve the
+`mcpsynth` server, and ask for sounds:
+
+> Make me 10 presets for a peaceful but slightly unsettling space-exploration scene. Save them in a folder.
+
+Tools: `synth_guide`, `validate_patch`, `render`, `render_batch`, `analyze_wav`, `play`,
+`save_preset`, `list_presets`, `load_preset`.
+
+## Design decisions (from the brainstorm)
+
+- **The synth exposes precise parameters; the LLM translates intent.** No "make it ethereal" endpoint.
+  The sound-design knowledge lives in `docs/GUIDE.md` and the example presets.
+- **Physical units everywhere** (Hz, s, dB, semitones, octaves for filter modulation), defaults for everything,
+  validation errors that name the path and the allowed range.
+- **Feedback loop first.** Agents can't hear, so every render returns a spectrogram image, numbers,
+  and descriptors; `play` puts the human ear in the loop.
+- **One engine, many oscillator types.** VA, wavetable and FM share an oscillator slot; noise too.
+- **Offline render = reference.** The future real-time plugin must reproduce this engine's output.
+
+## Known limitations of v0.1
+
+- Python, offline only (renders take ~0.2-1.5 s). No DAW plugin yet.
+- Filter modulation is computed in 64-sample blocks (may zipper with extreme, fast sweeps).
+- No glide, no cross-oscillator FM, no FM feedback, no granular/sample engine, no oscillator sync.
+- Analysis is coarse. It doesn't judge "beautiful", only shape and failures.
+
+## Next steps
+
+1. **Run the experiment**: ask an agent for preset sets, listen, and note where it fails
+   (wrong parameters? bad analysis readings? missing engine features?). Let that drive what comes next.
+2. Optional text–audio scoring with a CLAP model as an extra "ear" (heavy dependency: torch).
+3. Port the engine to Rust (`nih-plug`, VST3 + CLAP), checked against this renderer's output;
+   the plugin loads patch JSON files, e.g. by watching the presets folder.
+4. More engines once the experiment shows a need: granular (with a sample library), physical modeling.

@@ -1,0 +1,120 @@
+{
+  "schema": "mcpsynth/0.1",
+  "name": "Orbit Pad",
+  "description": "Wide detuned-saw pad with a fifth layer and a very slow filter breath. Main bed for calm space scenes.",
+  "tags": [
+    "pad",
+    "space",
+    "analog"
+  ],
+  "seed": 0,
+  "oscillators": [
+    {
+      "level_db": -9.0,
+      "semitones": 0.0,
+      "cents": 0.0,
+      "pan": 0.0,
+      "unison": {
+        "voices": 6,
+        "detune_cents": 16.0,
+        "spread": 0.9
+      },
+      "random_phase": true,
+      "type": "va",
+      "wave": "saw",
+      "pulse_width": 0.5
+    },
+    {
+      "level_db": -18.0,
+      "semitones": 7.0,
+      "cents": 0.0,
+      "pan": 0.0,
+      "unison": {
+        "voices": 2,
+        "detune_cents": 6.0,
+        "spread": 0.6
+      },
+      "random_phase": true,
+      "type": "va",
+      "wave": "triangle",
+      "pulse_width": 0.5
+    }
+  ],
+  "filters": [
+    {
+      "type": "lowpass",
+      "slope_db": 24,
+      "cutoff_hz": 900.0,
+      "resonance": 0.15,
+      "drive_db": 0.0,
+      "key_track": 0.3
+    }
+  ],
+  "envelopes": {
+    "amp": {
+      "attack_s": 2.5,
+      "decay_s": 2.0,
+      "sustain": 0.85,
+      "release_s": 5.0
+    }
+  },
+  "lfos": [
+    {
+      "shape": "sine",
+      "rate_hz": 0.08,
+      "phase": 0.0,
+      "fade_in_s": 0.0,
+      "retrigger": false
+    },
+    {
+      "shape": "smooth_random",
+      "rate_hz": 0.2,
+      "phase": 0.0,
+      "fade_in_s": 0.0,
+      "retrigger": true
+    }
+  ],
+  "modulation": [
+    {
+      "source": "lfo1",
+      "target": "filter1.cutoff",
+      "amount": 0.8
+    },
+    {
+      "source": "lfo2",
+      "target": "osc1.pitch",
+      "amount": 0.04
+    }
+  ],
+  "fx": [
+    {
+      "type": "chorus",
+      "rate_hz": 0.2,
+      "depth_ms": 3.0,
+      "delay_ms": 12.0,
+      "voices": 2,
+      "mix": 0.3
+    },
+    {
+      "type": "reverb",
+      "decay_s": 7.0,
+      "size": 0.9,
+      "predelay_ms": 50.0,
+      "damping_hz": 4500.0,
+      "width": 1.0,
+      "mix": 0.4
+    },
+    {
+      "type": "eq",
+      "low_cut_hz": 70.0,
+      "high_cut_hz": 20000.0,
+      "low_shelf_db": 0.0,
+      "high_shelf_db": 0.0
+    }
+  ],
+  "master": {
+    "level_db": -0.5,
+    "velocity_sensitivity": 0.5,
+    "width": 1.0
+  }
+}

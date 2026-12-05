@@ -1,0 +1,119 @@
+{
+  "schema": "mcpsynth/0.1",
+  "name": "Weightless Keys",
+  "description": "Mellow FM electric piano with a short tine ping, slow auto-pan, chorus and a big space. For gentle chords and melodies.",
+  "tags": [
+    "keys",
+    "epiano",
+    "fm",
+    "space"
+  ],
+  "seed": 0,
+  "oscillators": [
+    {
+      "level_db": -6.0,
+      "semitones": 0.0,
+      "cents": 0.0,
+      "pan": 0.0,
+      "unison": {
+        "voices": 1,
+        "detune_cents": 10.0,
+        "spread": 0.5
+      },
+      "random_phase": false,
+      "type": "fm",
+      "carrier_ratio": 1.0,
+      "mod_ratio": 1.0,
+      "mod_fixed_hz": 0.0,
+      "index": 0.8
+    },
+    {
+      "level_db": -50.0,
+      "semitones": 0.0,
+      "cents": 0.0,
+      "pan": 0.0,
+      "unison": {
+        "voices": 1,
+        "detune_cents": 10.0,
+        "spread": 0.5
+      },
+      "random_phase": true,
+      "type": "fm",
+      "carrier_ratio": 1.0,
+      "mod_ratio": 14.0,
+      "mod_fixed_hz": 0.0,
+      "index": 0.3
+    }
+  ],
+  "filters": [],
+  "envelopes": {
+    "amp": {
+      "attack_s": 0.005,
+      "decay_s": 2.5,
+      "sustain": 0.3,
+      "release_s": 1.2
+    },
+    "env1": {
+      "attack_s": 0.001,
+      "decay_s": 0.8,
+      "sustain": 0.1,
+      "release_s": 0.5
+    },
+    "env2": {
+      "attack_s": 0.001,
+      "decay_s": 0.15,
+      "sustain": 0.0,
+      "release_s": 0.1
+    }
+  },
+  "lfos": [
+    {
+      "shape": "sine",
+      "rate_hz": 4.0,
+      "phase": 0.0,
+      "fade_in_s": 0.0,
+      "retrigger": false
+    }
+  ],
+  "modulation": [
+    {
+      "source": "env1",
+      "target": "osc1.index",
+      "amount": 1.8
+    },
+    {
+      "source": "env2",
+      "target": "osc2.level",
+      "amount": 30.0
+    },
+    {
+      "source": "lfo1",
+      "target": "amp.pan",
+      "amount": 0.3
+    }
+  ],
+  "fx": [
+    {
+      "type": "chorus",
+      "rate_hz": 0.4,
+      "depth_ms": 3.0,
+      "delay_ms": 12.0,
+      "voices": 2,
+      "mix": 0.4
+    },
+    {
+      "type": "reverb",
+      "decay_s": 7.0,
+      "size": 0.9,
+      "predelay_ms": 50.0,
+      "damping_hz": 4500.0,
+      "width": 1.0,
+      "mix": 0.35
+    }
+  ],
+  "master": {
+    "level_db": -1.0,
+    "velocity_sensitivity": 0.5,
+    "width": 1.0
+  }
+}

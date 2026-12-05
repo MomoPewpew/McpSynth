@@ -1,0 +1,121 @@
+{
+  "schema": "mcpsynth/0.1",
+  "name": "Aurora Sweep",
+  "description": "Two harmonic-sweep wavetables slowly brightening and darkening out of phase, with dark ping-pong echoes. Shimmering, luminous.",
+  "tags": [
+    "pad",
+    "evolving",
+    "space",
+    "wavetable"
+  ],
+  "seed": 0,
+  "oscillators": [
+    {
+      "level_db": -8.0,
+      "semitones": 0.0,
+      "cents": 0.0,
+      "pan": 0.0,
+      "unison": {
+        "voices": 5,
+        "detune_cents": 14.0,
+        "spread": 1.0
+      },
+      "random_phase": true,
+      "type": "wavetable",
+      "table": "harmonic_sweep",
+      "position": 0.15
+    },
+    {
+      "level_db": -16.0,
+      "semitones": 12.0,
+      "cents": 0.0,
+      "pan": 0.0,
+      "unison": {
+        "voices": 2,
+        "detune_cents": 8.0,
+        "spread": 0.8
+      },
+      "random_phase": true,
+      "type": "wavetable",
+      "table": "harmonic_sweep",
+      "position": 0.1
+    }
+  ],
+  "filters": [
+    {
+      "type": "lowpass",
+      "slope_db": 24,
+      "cutoff_hz": 4000.0,
+      "resonance": 0.1,
+      "drive_db": 0.0,
+      "key_track": 0.0
+    }
+  ],
+  "envelopes": {
+    "amp": {
+      "attack_s": 3.0,
+      "decay_s": 2.0,
+      "sustain": 1.0,
+      "release_s": 6.0
+    }
+  },
+  "lfos": [
+    {
+      "shape": "triangle",
+      "rate_hz": 0.05,
+      "phase": 0.0,
+      "fade_in_s": 0.0,
+      "retrigger": false
+    },
+    {
+      "shape": "sine",
+      "rate_hz": 0.07,
+      "phase": 0.5,
+      "fade_in_s": 0.0,
+      "retrigger": false
+    }
+  ],
+  "modulation": [
+    {
+      "source": "lfo1",
+      "target": "osc1.position",
+      "amount": 0.35
+    },
+    {
+      "source": "lfo2",
+      "target": "osc2.position",
+      "amount": 0.3
+    }
+  ],
+  "fx": [
+    {
+      "type": "delay",
+      "time_s": 0.6,
+      "feedback": 0.45,
+      "ping_pong": true,
+      "tone_hz": 2500.0,
+      "mix": 0.2
+    },
+    {
+      "type": "reverb",
+      "decay_s": 7.0,
+      "size": 0.9,
+      "predelay_ms": 50.0,
+      "damping_hz": 4500.0,
+      "width": 1.0,
+      "mix": 0.4
+    },
+    {
+      "type": "eq",
+      "low_cut_hz": 70.0,
+      "high_cut_hz": 20000.0,
+      "low_shelf_db": 0.0,
+      "high_shelf_db": 0.0
+    }
+  ],
+  "master": {
+    "level_db": -3.5,
+    "velocity_sensitivity": 0.5,
+    "width": 1.0
+  }
+}
