@@ -133,7 +133,8 @@ Decay and release are exponential; the stated time is when ~99% of the change is
 ### LFOs
 `shape` sine | triangle | saw | square | sample_hold | smooth_random; `rate_hz` 0.01..50 (1);
 `phase` 0..1; `fade_in_s`; `sync` (e.g. `"1/8"`, `"1/16"`, `"1/8d"` dotted, `"1/4t"` triplet, `"2/1"` = two bars;
-overrides rate_hz, follows the song tempo); `retrigger` (false = one free LFO shared by all notes, true = per note, which
+overrides rate_hz, follows the song tempo; in the plugin, a free-running synced LFO also locks to the bars while the
+song plays, so it lands identically on every pass); `retrigger` (false = one free LFO shared by all notes, true = per note, which
 also makes `smooth_random` differ per note: organic).
 
 ### Modulation

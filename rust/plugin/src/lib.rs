@@ -274,9 +274,12 @@ impl Plugin for McpSynth {
             }
         }
 
-        if let Some(bpm) = context.transport().tempo {
-            self.synth.set_tempo(bpm); // synced LFOs follow the song tempo
+        let transport = context.transport();
+        if let Some(bpm) = transport.tempo {
+            self.synth.set_tempo(bpm); // synced LFOs and delays follow the song tempo
         }
+        // while the song plays, synced LFOs lock to its bars
+        self.synth.set_transport(if transport.playing { transport.pos_beats() } else { None });
 
         let len = buffer.samples();
         let channels = buffer.as_slice();
@@ -300,6 +303,12 @@ impl Plugin for McpSynth {
             let end = next.map(|e| (e.timing() as usize).min(len)).unwrap_or(len).max(pos + 1);
             self.synth.process(&mut l[pos..end], &mut r[pos..end]);
             pos = end;
+        }
+        // patches replaced during this buffer (after a preset-switch fade) go to the worker to be dropped
+        while let Some(old) = self.synth.take_retired() {
+            if let Err(rtrb::PushError::Full(old)) = self.trash_tx.push(old) {
+                std::mem::forget(old);
+            }
         }
 
         for i in 0..len {

@@ -65,7 +65,7 @@ cargo build --release -p mcpsynth-core               # offline renderer used by 
 MCPSYNTH_DATA=/tmp/x cargo run -p mcpsynth-plugin --example headless   # protocol check without a DAW
 ```
 
-Status: milestone 3. The plugin plays every patch feature (all oscillator types, filters, envelopes, LFOs, the
+Status: milestone 4 (all but Windows/macOS builds). The plugin plays every patch feature (all oscillator types, filters, envelopes, LFOs, the
 mod matrix, mono/legato with glide, and all effects), matching the Python reference to about -100 dB (26 golden
 tests). CPU: `cargo run --release -p mcpsynth-core --example bench` (voices) and `--example fxbench` (effects).
 

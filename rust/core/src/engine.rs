@@ -105,31 +105,60 @@ pub(crate) fn sync_beats(s: &str) -> Option<f64> {
 
 // ------------------------------------------------------------------ envelopes
 
-/// ADSR value `t` samples after key-down, for a segment that started from `start` level.
-/// Matches Python `envelope_segments` for one segment.
-#[inline]
-fn ads(e: &Envelope, t: u64, start: f64, sr: f64) -> f64 {
-    let ts = t as f64 / sr;
-    let ta = e.attack_s as f64 * (1.0 - start);
-    let tau_d = e.decay_s as f64 / 4.6;
-    let s = e.sustain as f64;
-    if ta > 0.0 && ts < ta {
-        start + (1.0 - start) * ts / ta
-    } else {
-        s + (1.0 - s) * (-(ts - ta.max(0.0)) / tau_d).exp()
-    }
+/// Per-voice running state of one envelope: the exponential decay and release curves advance by one
+/// multiplication per sample instead of an exp() (same values as the closed form to ~1e-14).
+#[derive(Clone, Copy, Default)]
+struct EnvRun {
+    /// exp(-(t - attack)/tau_d) while decaying
+    e: f64,
+    /// exp(-(t - off)/tau_r) while releasing, and the level at key-up
+    r: f64,
+    rel_level: f64,
+    decaying: bool,
+    releasing: bool,
 }
 
-/// `t` and `off` are relative to the segment's key-down.
+/// Per-sample multipliers of an envelope's decay and release curves.
+fn env_steps(e: &Envelope, sr: f64) -> (f64, f64) {
+    ((-1.0 / (sr * e.decay_s as f64 / 4.6)).exp(), (-1.0 / (sr * e.release_s as f64 / 4.6)).exp())
+}
+
+/// Next envelope value; must be called for every sample of a segment, in order. `t`, `off` relative to the
+/// segment's key-down; `last` = the value at the previous sample. Matches Python `envelope_segments`.
 #[inline]
-fn env_value(e: &Envelope, t: u64, off: Option<u64>, start: f64, sr: f64) -> f64 {
-    match off {
-        Some(o) if t >= o => {
-            let level = if o > 0 { ads(e, o - 1, start, sr) } else { start };
-            level * (-((t - o) as f64 / sr) / (e.release_s as f64 / 4.6)).exp()
+fn env_next(e: &Envelope, steps: (f64, f64), run: &mut EnvRun, t: u64, off: Option<u64>, start: f64, last: f64, sr: f64) -> f64 {
+    const TINY: f64 = 1e-30; // flush to zero: no denormals
+    if let Some(o) = off {
+        if t >= o {
+            if !run.releasing {
+                run.releasing = true;
+                run.rel_level = if o > 0 { last } else { start };
+                run.r = 1.0;
+            } else {
+                run.r *= steps.1;
+                if run.r < TINY {
+                    run.r = 0.0;
+                }
+            }
+            return run.rel_level * run.r;
         }
-        _ => ads(e, t, start, sr),
     }
+    let ts = t as f64 / sr;
+    let ta = e.attack_s as f64 * (1.0 - start);
+    if ta > 0.0 && ts < ta {
+        return start + (1.0 - start) * ts / ta;
+    }
+    if !run.decaying {
+        run.decaying = true;
+        run.e = (-(ts - ta.max(0.0)) / (e.decay_s as f64 / 4.6)).exp();
+    } else {
+        run.e *= steps.0;
+        if run.e < TINY {
+            run.e = 0.0;
+        }
+    }
+    let s = e.sustain as f64;
+    s + (1.0 - s) * run.e
 }
 
 // ------------------------------------------------------------------ compiled patch
@@ -225,6 +254,8 @@ pub struct CompiledPatch {
     legato: bool,
     glide_tau: f64,
     glide_always: bool,
+    /// decay/release multipliers per envelope slot (amp, env1, env2, osc envelopes)
+    env_steps: [(f64, f64); N_ENV],
     env1: Option<Envelope>,
     env2: Option<Envelope>,
     /// effect chain with its buffers (a new patch starts with fresh, silent effects)
@@ -459,6 +490,20 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
 
     let v = &patch.voice;
     let unsupported = patch.unsupported();
+    let srf = sr as f64;
+    let mut steps = [(0.0, 0.0); N_ENV];
+    steps[E_AMP] = env_steps(&patch.envelopes.amp, srf);
+    if let Some(e) = &patch.envelopes.env1 {
+        steps[1] = env_steps(e, srf);
+    }
+    if let Some(e) = &patch.envelopes.env2 {
+        steps[2] = env_steps(e, srf);
+    }
+    for (oi, o) in oscs.iter().enumerate() {
+        if let Some(e) = &o.amp_env {
+            steps[E_OSC + oi] = env_steps(e, srf);
+        }
+    }
     CompiledPatch {
         oscs,
         filters,
@@ -469,6 +514,7 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
         legato: v.mode == "legato",
         glide_tau: if v.mode != "poly" { v.glide_s as f64 / 4.6 } else { 0.0 },
         glide_always: v.glide_mode == "always",
+        env_steps: steps,
         env1: patch.envelopes.env1.clone(),
         env2: patch.envelopes.env2.clone(),
         fx: patch.fx.iter().map(|e| Fx::new(e, sr as f64)).collect(),
@@ -496,6 +542,37 @@ fn biquad(kind: FilterKind, fc: f64, q: f64, sr: f64) -> [f64; 5] {
     let a0 = 1.0 + alpha;
     [b0 / a0, b1 / a0, b2 / a0, (-2.0 * cw) / a0, (1.0 - alpha) / a0]
 }
+
+/// LFO value at phase `ph` (cycles). `who` = note ordinal (retriggered) or GLOBAL: keys the random shapes.
+#[inline]
+fn lfo_value(l: &CompiledLfo, ph: f64, seed: i64, li: usize, who: u64) -> f64 {
+    match l.shape {
+        LfoShape::Sine => (TAU * ph).sin(),
+        LfoShape::Triangle => 1.0 - 4.0 * (ph.rem_euclid(1.0) - 0.5).abs(),
+        LfoShape::Saw => 2.0 * ph.rem_euclid(1.0) - 1.0,
+        LfoShape::Square => {
+            if ph.rem_euclid(1.0) < 0.5 {
+                1.0
+            } else {
+                -1.0
+            }
+        }
+        LfoShape::SampleHold | LfoShape::SmoothRandom => {
+            let x = ph - l.phase;
+            let cyc = x.floor() as i64;
+            let v0 = hash_uniform(seed, TAG_LFO + li as u64, who, cyc);
+            if l.shape == LfoShape::SampleHold {
+                v0
+            } else {
+                let m = (1.0 - (PI * x.rem_euclid(1.0)).cos()) / 2.0;
+                v0 * (1.0 - m) + hash_uniform(seed, TAG_LFO + li as u64, who, cyc + 1) * m
+            }
+        }
+    }
+}
+
+/// Free-running LFOs are the same for every voice: computed once per chunk of this many samples.
+const CHUNK: usize = 64;
 
 // ------------------------------------------------------------------ voices
 
@@ -551,6 +628,9 @@ struct Voice {
     gliding: bool,
     env_start: [f64; N_ENV],
     env_last: [f64; N_ENV],
+    env_run: [EnvRun; N_ENV],
+    /// per oscillator: last (pitch in MIDI, frequency): skips powf while the pitch holds still
+    f0_cache: [(f64, f64); MAX_OSCS],
     phase: [[f64; MAX_UNISON]; MAX_OSCS],
     mphase: [[f64; MAX_UNISON]; MAX_OSCS],
     pink: [[Pink; 2]; MAX_OSCS],
@@ -578,6 +658,8 @@ impl Default for Voice {
             gliding: false,
             env_start: [0.0; N_ENV],
             env_last: [0.0; N_ENV],
+            env_run: [EnvRun::default(); N_ENV],
+            f0_cache: [(f64::NAN, 0.0); MAX_OSCS],
             phase: [[0.0; MAX_UNISON]; MAX_OSCS],
             mphase: [[0.0; MAX_UNISON]; MAX_OSCS],
             pink: [[Pink::default(); 2]; MAX_OSCS],
@@ -628,6 +710,13 @@ pub struct Synth {
     stack_len: usize,
     /// mono: the voice has played since the patch was loaded (its last pitch is where glides start)
     mono_used: bool,
+    /// song position (beats) at a known clock value, while the host transport plays: locks synced LFOs to bars
+    transport: Option<(f64, u64)>,
+    /// preset switch: the new patch waits while the old one fades out (no click)
+    pending: Option<Box<CompiledPatch>>,
+    fade_left: usize,
+    fade_len: usize,
+    retired: [Option<Box<CompiledPatch>>; 2],
     dc_b0: f32,
     dc_a1: f32,
     dc_x: [f32; 2],
@@ -650,6 +739,11 @@ impl Synth {
             stack: [(0, 0.0, 0); MONO_STACK],
             stack_len: 0,
             mono_used: false,
+            transport: None,
+            pending: None,
+            fade_left: 0,
+            fade_len: ((0.01 * sr) as usize).max(1),
+            retired: [None, None],
             dc_b0: 1.0 / (1.0 + k),
             dc_a1: (k - 1.0) / (k + 1.0),
             dc_x: [0.0; 2],
@@ -668,9 +762,25 @@ impl Synth {
         }
     }
 
-    /// Swap in a new patch (no allocation). Returns the old one so the caller can drop it off-thread.
-    /// Sounding notes are cut: a new preset should be heard on its own.
+    /// Load a new patch (no allocation). If the current one is sounding it fades out over 10 ms first, then the
+    /// new one takes over with fresh voices and effects (a new preset should be heard on its own).
+    /// Returns a patch the caller must drop off the audio thread; patches replaced later come out of
+    /// `take_retired`.
     pub fn set_patch(&mut self, p: Box<CompiledPatch>) -> Option<Box<CompiledPatch>> {
+        let sounding = self.patch.as_ref().is_some_and(|c| !c.fx.is_empty()) || self.voices.iter().any(|v| v.active);
+        if !sounding {
+            if let Some(old) = self.pending.take() {
+                self.retire(old);
+            }
+            return self.swap_now(p);
+        }
+        if self.pending.is_none() {
+            self.fade_left = self.fade_len;
+        }
+        self.pending.replace(p) // a patch that was still waiting was never heard: drop it
+    }
+
+    fn swap_now(&mut self, p: Box<CompiledPatch>) -> Option<Box<CompiledPatch>> {
         for v in self.voices.iter_mut() {
             v.active = false;
         }
@@ -678,6 +788,33 @@ impl Synth {
         self.mono_used = false;
         self.note_counter = 0;
         self.patch.replace(p)
+    }
+
+    fn retire(&mut self, p: Box<CompiledPatch>) {
+        match self.retired.iter_mut().find(|r| r.is_none()) {
+            Some(slot) => *slot = Some(p),
+            None => std::mem::forget(p), // never free on the audio thread (the caller drains every buffer)
+        }
+    }
+
+    /// Finish a pending preset switch right away (a note arrived for the new preset).
+    fn finish_pending(&mut self) {
+        if let Some(p) = self.pending.take() {
+            if let Some(old) = self.swap_now(p) {
+                self.retire(old);
+            }
+        }
+    }
+
+    /// Patches replaced during `process`, to drop off the audio thread.
+    pub fn take_retired(&mut self) -> Option<Box<CompiledPatch>> {
+        self.retired.iter_mut().find_map(|r| r.take())
+    }
+
+    /// Host song position in beats at the start of the next `process` call, or None when stopped.
+    /// While playing, tempo-synced free-running LFOs follow the bars instead of the plugin's own clock.
+    pub fn set_transport(&mut self, beats: Option<f64>) {
+        self.transport = beats.filter(|b| b.is_finite()).map(|b| (b, self.clock));
     }
 
     pub fn patch(&self) -> Option<&CompiledPatch> {
@@ -713,6 +850,7 @@ impl Synth {
     }
 
     pub fn note_on(&mut self, note: u8, vel: f32) {
+        self.finish_pending();
         let Some(p) = self.patch.as_deref() else { return };
         let ord = self.note_counter;
         self.note_counter += 1;
@@ -814,6 +952,7 @@ impl Synth {
         let v = &mut self.voices[0];
         if retrig {
             v.env_start = v.env_last;
+            v.env_run = [EnvRun::default(); N_ENV];
             v.seg_on = v.t;
             v.vel = vel;
             v.ord = ord;
@@ -835,6 +974,23 @@ impl Synth {
 
     /// Render `out_l.len()` samples, overwriting the buffers.
     pub fn process(&mut self, out_l: &mut [f32], out_r: &mut [f32]) {
+        if self.pending.is_none() {
+            return self.render_block(out_l, out_r);
+        }
+        // fading out the old patch before a preset switch
+        let n = out_l.len();
+        let m = self.fade_left.min(n);
+        self.render_block(&mut out_l[..m], &mut out_r[..m]); // applies the fade (before the DC blocker)
+        self.fade_left -= m;
+        if self.fade_left == 0 {
+            self.finish_pending();
+            if m < n {
+                self.render_block(&mut out_l[m..], &mut out_r[m..]);
+            }
+        }
+    }
+
+    fn render_block(&mut self, out_l: &mut [f32], out_r: &mut [f32]) {
         out_l.fill(0.0);
         out_r.fill(0.0);
         let n = out_l.len();
@@ -854,9 +1010,29 @@ impl Synth {
         });
         let mut rng = self.rng;
         let clock = self.clock;
+        let beats_per_sample = self.bpm / 60.0 / sr;
+        let transport = self.transport;
+        let mut glfo = [[0.0f64; CHUNK]; MAX_LFOS];
 
+        for c0 in (0..n).step_by(CHUNK) {
+        let c1 = (c0 + CHUNK).min(n);
+        for (li, l) in p.lfos.iter().enumerate() {
+            if l.retrigger {
+                continue;
+            }
+            for i in c0..c1 {
+                let abs = clock + i as u64;
+                let ph = match (l.sync_beats, transport) {
+                    // locked to the song position while the host plays
+                    (Some(b), Some((b0, c0_))) => l.phase + (b0 + (abs - c0_) as f64 * beats_per_sample) / b,
+                    _ => l.phase + lfo_rates[li] * abs as f64 / sr,
+                };
+                glfo[li][i - c0] = lfo_value(l, ph, seed, li, GLOBAL);
+            }
+        }
         for v in self.voices.iter_mut().filter(|v| v.active) {
-            for i in 0..n {
+            let vel_gain = v.vel.max(1e-6).powf(vel_exp);
+            for i in c0..c1 {
                 if let Some(k) = v.kill_at {
                     if v.t >= k {
                         v.active = false;
@@ -881,16 +1057,16 @@ impl Synth {
                 let trel = v.t - v.seg_on;
                 let offrel = v.off.map(|o| o - v.seg_on);
                 let mut src = [0.0f64; N_SRC];
-                let a = env_value(amp_env, trel, offrel, v.env_start[E_AMP], sr);
+                let a = env_next(amp_env, p.env_steps[E_AMP], &mut v.env_run[E_AMP], trel, offrel, v.env_start[E_AMP], v.env_last[E_AMP], sr);
                 v.env_last[E_AMP] = a;
                 src[S_AMP] = a;
                 if let Some(e) = &p.env1 {
-                    let x = env_value(e, trel, offrel, v.env_start[1], sr);
+                    let x = env_next(e, p.env_steps[1], &mut v.env_run[1], trel, offrel, v.env_start[1], v.env_last[1], sr);
                     v.env_last[1] = x;
                     src[S_ENV1] = x;
                 }
                 if let Some(e) = &p.env2 {
-                    let x = env_value(e, trel, offrel, v.env_start[2], sr);
+                    let x = env_next(e, p.env_steps[2], &mut v.env_run[2], trel, offrel, v.env_start[2], v.env_last[2], sr);
                     v.env_last[2] = x;
                     src[S_ENV2] = x;
                 }
@@ -898,31 +1074,10 @@ impl Synth {
                 src[S_KEY] = (pitch - 60.0) / 12.0;
                 src[S_RAND] = v.note_rand;
                 for (li, l) in p.lfos.iter().enumerate() {
-                    let (k, who) = if l.retrigger { (trel, v.ord) } else { (abs, GLOBAL) };
-                    let rate = lfo_rates[li];
-                    let ph = l.phase + rate * k as f64 / sr;
-                    let w = match l.shape {
-                        LfoShape::Sine => (TAU * ph).sin(),
-                        LfoShape::Triangle => 1.0 - 4.0 * (ph.rem_euclid(1.0) - 0.5).abs(),
-                        LfoShape::Saw => 2.0 * ph.rem_euclid(1.0) - 1.0,
-                        LfoShape::Square => {
-                            if ph.rem_euclid(1.0) < 0.5 {
-                                1.0
-                            } else {
-                                -1.0
-                            }
-                        }
-                        LfoShape::SampleHold | LfoShape::SmoothRandom => {
-                            let x = ph - l.phase;
-                            let cyc = x.floor() as i64;
-                            let v0 = hash_uniform(seed, TAG_LFO + li as u64, who, cyc);
-                            if l.shape == LfoShape::SampleHold {
-                                v0
-                            } else {
-                                let m = (1.0 - (PI * x.rem_euclid(1.0)).cos()) / 2.0;
-                                v0 * (1.0 - m) + hash_uniform(seed, TAG_LFO + li as u64, who, cyc + 1) * m
-                            }
-                        }
+                    let w = if l.retrigger {
+                        lfo_value(l, l.phase + lfo_rates[li] * trel as f64 / sr, seed, li, v.ord)
+                    } else {
+                        glfo[li][i - c0]
                     };
                     let fade = if l.fade_in_s > 0.0 { (trel as f64 / sr / l.fade_in_s).clamp(0.0, 1.0) } else { 1.0 };
                     src[li] = w * fade;
@@ -941,7 +1096,8 @@ impl Synth {
                     let mut level = if p.modded[to + O_LEVEL] { db(osc.level_db + tg[to + O_LEVEL]) } else { osc.level };
                     let pan_modded = p.modded[to + O_PAN];
                     if let Some(e) = &osc.amp_env {
-                        let x = env_value(e, trel, offrel, v.env_start[E_OSC + oi], sr);
+                        let k = E_OSC + oi;
+                        let x = env_next(e, p.env_steps[k], &mut v.env_run[k], trel, offrel, v.env_start[k], v.env_last[k], sr);
                         v.env_last[E_OSC + oi] = x;
                         level *= x;
                     }
@@ -982,7 +1138,14 @@ impl Synth {
                                 None if *modulatable_position => (position + tg[to + O_POS]).clamp(0.0, 1.0),
                                 None => *position,
                             };
-                            let f0 = midi_to_hz(base + pm);
+                            let key = base + pm;
+                            let f0 = if key == v.f0_cache[oi].0 {
+                                v.f0_cache[oi].1
+                            } else {
+                                let f = midi_to_hz(key);
+                                v.f0_cache[oi] = (key, f);
+                                f
+                            };
                             for u in 0..osc.unison {
                                 let f = if u == 0 && osc.unison == 1 { f0 } else { f0 * osc.ratios[u] };
                                 let ph = &mut v.phase[oi][u];
@@ -1002,7 +1165,14 @@ impl Synth {
                             let base = osc.fixed_midi.unwrap_or(pitch) + osc.offset;
                             let pm = tg[T_PITCH] + tg[to + O_PITCH];
                             let idx = (index + tg[to + O_INDEX]).clamp(0.0, 40.0);
-                            let f0 = midi_to_hz(base + pm);
+                            let key = base + pm;
+                            let f0 = if key == v.f0_cache[oi].0 {
+                                v.f0_cache[oi].1
+                            } else {
+                                let f = midi_to_hz(key);
+                                v.f0_cache[oi] = (key, f);
+                                f
+                            };
                             for u in 0..osc.unison {
                                 let f = if u == 0 && osc.unison == 1 { f0 } else { f0 * osc.ratios[u] };
                                 let ph = &mut v.phase[oi][u];
@@ -1058,7 +1228,7 @@ impl Synth {
                 }
 
                 // amp: envelope, velocity, amp mods
-                let mut amp = a * v.vel.max(1e-6).powf(vel_exp);
+                let mut amp = a * vel_gain;
                 if p.modded[T_AMP_LEVEL] {
                     amp *= db(tg[T_AMP_LEVEL]);
                 }
@@ -1067,6 +1237,7 @@ impl Synth {
                 out_r[i] += (r * amp * gr) as f32;
                 v.t += 1;
             }
+        }
         }
         self.rng = rng;
 
@@ -1084,6 +1255,16 @@ impl Synth {
             }
         }
         self.clock += n as u64;
+
+        // preset switch in progress: fade the old patch out here, before the DC blocker (fading after it would
+        // leave the blocker's slow 5 Hz settling as a thump)
+        if self.pending.is_some() {
+            for i in 0..n {
+                let g = self.fade_left.saturating_sub(i) as f32 / self.fade_len as f32;
+                out_l[i] *= g;
+                out_r[i] *= g;
+            }
+        }
 
         // master: DC blocker, width, level
         let p = self.patch.as_deref().unwrap();
@@ -1204,6 +1385,7 @@ pub fn render(patch: Patch, notes: &[Note], sr: f32, seconds: f64) -> (Vec<f32>,
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::patch::Envelope;
 
     #[test]
     fn hash_matches_python() {
@@ -1213,6 +1395,93 @@ mod tests {
         for (b, want) in g.iter().enumerate() {
             assert!((hash_uniform(-5, 17, u64::MAX, b as i64) - want).abs() < 1e-8);
         }
+    }
+
+    fn synth_with(json: &str) -> Synth {
+        let mut s = Synth::new(48000.0, 8);
+        s.set_patch(Box::new(compile(Patch::from_json(json).unwrap(), 48000.0)));
+        s
+    }
+
+    #[test]
+    fn envelope_recurrence_matches_closed_form() {
+        let e = Envelope { attack_s: 0.01, decay_s: 0.2, sustain: 0.4, release_s: 0.3 };
+        let sr = 48000.0;
+        let (start, off) = (0.25, 9000u64);
+        let closed = |t: u64| -> f64 {
+            let ads = |t: u64| {
+                let ts = t as f64 / sr;
+                let ta = e.attack_s as f64 * (1.0 - start);
+                let s = e.sustain as f64;
+                if ts < ta {
+                    start + (1.0 - start) * ts / ta
+                } else {
+                    s + (1.0 - s) * (-(ts - ta) / (e.decay_s as f64 / 4.6)).exp()
+                }
+            };
+            if t >= off { ads(off - 1) * (-((t - off) as f64 / sr) / (e.release_s as f64 / 4.6)).exp() } else { ads(t) }
+        };
+        let steps = env_steps(&e, sr);
+        let mut run = EnvRun::default();
+        let mut last = start;
+        for t in 0..40000u64 {
+            let v = env_next(&e, steps, &mut run, t, Some(off), start, last, sr);
+            assert!((v - closed(t)).abs() < 1e-12, "t={t}: {v} vs {}", closed(t));
+            last = v;
+        }
+    }
+
+    #[test]
+    fn preset_switch_fades_instead_of_clicking() {
+        let saw = r#"{"oscillators": [{"type": "va", "wave": "saw", "random_phase": false}],
+                      "envelopes": {"amp": {"attack_s": 0.0, "sustain": 1.0}}, "master": {"level_db": 0}}"#;
+        let mut s = synth_with(saw);
+        s.note_on(45, 1.0);
+        let (mut l, mut r) = (vec![0.0f32; 4800], vec![0.0f32; 4800]);
+        s.process(&mut l, &mut r);
+        let loud = l.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        assert!(s.set_patch(Box::new(compile(Patch::from_json(saw).unwrap(), 48000.0))).is_none(), "should wait");
+        let (mut l2, mut r2) = (vec![0.0f32; 2000], vec![0.0f32; 2000]);
+        // split like a host would, across the fade
+        s.process(&mut l2[..300], &mut r2[..300]);
+        s.process(&mut l2[300..], &mut r2[300..]);
+        let fade = s.fade_len;
+        // the old sound fades: the last 10% of the fade is far quieter than before; afterwards silence (new patch, no notes)
+        let tail = l2[fade * 9 / 10..fade].iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        assert!(tail < loud * 0.15, "fade end {tail} vs {loud}");
+        // afterwards only the DC blocker settles (a sub-audible 5 Hz drift from the faded wave's offset)
+        let after = l2[fade + 50..].iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        assert!(after < 3e-3 * loud, "old patch still audible after the fade: {after} vs {loud}");
+        assert!(s.take_retired().is_some(), "old patch handed back for dropping");
+        assert!(s.take_retired().is_none());
+    }
+
+    #[test]
+    fn synced_lfo_follows_song_position() {
+        // square LFO, one cycle per beat, pans hard right for the first half of each beat, then hard left
+        let json = r#"{"oscillators": [{"type": "va", "wave": "saw", "random_phase": false}],
+                       "envelopes": {"amp": {"attack_s": 0.0, "sustain": 1.0}},
+                       "lfos": [{"shape": "square", "sync": "1/4"}],
+                       "modulation": [{"source": "lfo1", "target": "amp.pan", "amount": 1}]}"#;
+        let side = |beats: f64| -> (f32, f32) {
+            let mut s = synth_with(json);
+            s.set_tempo(120.0);
+            for _ in 0..7 {
+                // run the clock so the plugin's own LFO phase is somewhere arbitrary
+                let (mut l, mut r) = (vec![0.0f32; 1000], vec![0.0f32; 1000]);
+                s.process(&mut l, &mut r);
+            }
+            s.note_on(57, 1.0);
+            s.set_transport(Some(beats));
+            let (mut l, mut r) = (vec![0.0f32; 2000], vec![0.0f32; 2000]); // 2000 samples = 0.083 beat
+            s.process(&mut l, &mut r);
+            let e = |x: &[f32]| x[200..].iter().map(|v| v * v).sum::<f32>();
+            (e(&l), e(&r))
+        };
+        let (l, r) = side(16.0); // start of a beat: right
+        assert!(r > 1000.0 * l, "expected right: l={l} r={r}");
+        let (l, r) = side(16.5); // middle of a beat: left
+        assert!(l > 1000.0 * r, "expected left: l={l} r={r}");
     }
 
     #[test]
