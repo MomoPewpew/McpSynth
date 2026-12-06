@@ -97,7 +97,7 @@ class FMOsc(OscBase):
 
 
 MATERIALS = ("marimba", "vibraphone", "bar", "bell", "glass", "membrane", "plate")
-BODIES = ("none", "guitar", "violin", "cello", "zither", "box")
+BODIES = ("none", "guitar", "violin", "cello", "zither", "box", "soundboard")
 
 
 class PhysicalOsc(OscBase):
@@ -109,6 +109,7 @@ class PhysicalOsc(OscBase):
     exciter: Literal["pluck", "strike", "bow", "friction", "reed", "jet", "lips"] = Field(
         "pluck", description="pluck = a short noise burst; strike = a hammer/mallet pulse; bow = sustained noise while the key is held (breathy bowing, bowed glass); friction = a real bow on a string (stick-slip; hardness = bow pressure; string only). Tubes: reed (clarinet), jet (flute), lips (brass); hardness = breath pressure.")
     breath_noise: float = Field(0.2, ge=0, le=1, description="tube only: air noise in the breath.")
+    stiffness: float = Field(0.0, ge=0, le=1, description="string only (pluck, strike, bow): a stiff string's overtones run sharp, as on a piano (0.5 = a piano's stretch; 1 = metallic). Higher notes are stiffer.")
     material: Literal[MATERIALS] = Field("marimba", description="modal only: which modes ring.")
     decay_s: float = Field(2.0, ge=0.02, le=30, description="Ring time (60 dB) of the fundamental (not tubes: they sound while blown). Modulatable (oscN.decay, time octaves).")
     brightness: float = Field(0.6, ge=0, le=1, description="How long the high partials ring relative to the fundamental: 0 = dull (nylon, felt), 1 = bright (steel, glass). Tubes: the bore's (reed, jet) or bell's (lips) tone. Modulatable.")
@@ -182,6 +183,7 @@ TARGET_UNITS = {
     "oscN.position": "table position (0..1), wavetable; pluck/strike position, physical",
     "oscN.brightness": "physical: brightness units (0..1)",
     "oscN.decay": "physical: ring time octaves (+1 = twice as long)",
+    "oscN.hardness": "physical: hardness units (0..1): pluck/strike/bow read it at key-down (velocity = a harder hammer); friction: bow pressure; tubes: breath pressure",
     "oscN.index": "FM index, fm only",
     "oscN.feedback": "FM feedback (0..1), fm only",
     "oscN.fm": "cross-FM depth (radians), needs fm_from",
@@ -577,7 +579,7 @@ class Patch(Strict):
             if osc.type == "wavetable":
                 allowed.add("position")
             if osc.type == "physical":
-                allowed |= {"position", "brightness", "decay"}
+                allowed |= {"position", "brightness", "decay", "hardness"}
             if osc.type == "fm":
                 allowed |= {"index", "feedback"}
             if getattr(osc, "fm_from", None):

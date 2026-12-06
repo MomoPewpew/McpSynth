@@ -67,7 +67,8 @@ const O_RING: usize = 8;
 const O_DET: usize = 9;
 const O_BRIGHT: usize = 10;
 const O_DECAY: usize = 11;
-const OSC_T: usize = 12;
+const O_HARD: usize = 12;
+const OSC_T: usize = 13;
 const T_FILTER: usize = T_OSC + MAX_OSCS * OSC_T; // + filter * FILT_T + (0 cutoff | 1 resonance | 2 drive)
 const FILT_T: usize = 5; // cutoff, resonance, drive, vowel, fm
 /// envelope times: + envelope (0 amp, 1 env1, 2 env2) * 3 + (0 attack | 1 decay | 2 release)
@@ -405,6 +406,7 @@ struct PhysSpec {
     body: Vec<[f64; 4]>,
     body_mix: f64,
     breath_noise: f64,
+    stiffness: f64,
 }
 
 /// Instrument bodies (Python: BODIES): (frequency Hz, Q, gain) per resonance.
@@ -415,6 +417,7 @@ fn body_modes(body: Body) -> &'static [(f64, f64, f64)] {
         Body::Cello => &[(100.0, 12.0, 0.8), (175.0, 14.0, 1.0), (220.0, 14.0, 0.9), (450.0, 6.0, 0.4), (1200.0, 1.5, 0.4)],
         Body::Zither => &[(150.0, 10.0, 0.9), (290.0, 12.0, 0.8), (470.0, 10.0, 0.6), (760.0, 8.0, 0.45), (2000.0, 1.5, 0.35)],
         Body::Box => &[(180.0, 8.0, 1.0), (360.0, 8.0, 0.7), (720.0, 6.0, 0.5), (1400.0, 3.0, 0.35)],
+        Body::Soundboard => &[(95.0, 4.0, 0.7), (190.0, 5.0, 0.8), (340.0, 5.0, 0.7), (600.0, 4.0, 0.55), (1100.0, 2.5, 0.45), (2600.0, 1.2, 0.3)],
         Body::None => &[],
     }
 }
@@ -441,7 +444,43 @@ fn phys_modes(material: Material) -> Vec<(f64, f64, f64)> {
 }
 
 /// String loop coefficients (N, allpass c, loss-filter b, p); see Python `string_coeffs`.
-fn string_coeffs(f: f64, ring_s: f64, bright: f64, sr: f64) -> (usize, f64, f64, f64) {
+/// Stiff strings (Python: STIFF_M, STIFF_B, stiff_coeff): allpass stages in the loop stretch the overtones.
+const STIFF_M: usize = 4;
+const STIFF_B: f64 = 0.0016;
+
+fn ap1_delay(a: f64, w: f64) -> f64 {
+    let num = (-w.sin()).atan2(a + w.cos());
+    let den = (-a * w.sin()).atan2(1.0 + a * w.cos());
+    -(num - den) / w
+}
+
+/// The stiffness allpass coefficient for a string at f Hz (0 = none), solved at one reference partial.
+fn stiff_coeff(f: f64, stiffness: f64, sr: f64) -> f64 {
+    if stiffness <= 0.0 {
+        return 0.0;
+    }
+    let bb = (STIFF_B * stiffness * stiffness * (f / 261.63 + 0.25 * (65.4 / f).powi(2))).min(0.05);
+    let nr = ((1500.0 / f) as i64).clamp(2, 10) as f64;
+    if nr * f * ((1.0 + bb * nr * nr) / (1.0 + bb)).sqrt() >= 0.45 * sr {
+        return 0.0;
+    }
+    let w1 = TAU * f / sr;
+    let wn = TAU * nr * f * ((1.0 + bb * nr * nr) / (1.0 + bb)).sqrt() / sr;
+    let want = sr / f * (((1.0 + bb) / (1.0 + bb * nr * nr)).sqrt() - 1.0);
+    let (mut lo, mut hi) = (-0.95, 0.0);
+    for _ in 0..32 {
+        let a = 0.5 * (lo + hi);
+        if STIFF_M as f64 * (ap1_delay(a, wn) - ap1_delay(a, w1)) < want {
+            lo = a;
+        } else {
+            hi = a;
+        }
+    }
+    0.5 * (lo + hi)
+}
+
+/// `extra`: other delay in the loop at f (stiffness allpasses), taken off the delay line
+fn string_coeffs(f: f64, ring_s: f64, bright: f64, extra: f64, sr: f64) -> (usize, f64, f64, f64) {
     let w = TAU * f / sr;
     let cw = w.cos();
     let t = 10f64.powf(-3.0 / (f * ring_s)).min(STRING_DC_MAX);
@@ -454,7 +493,7 @@ fn string_coeffs(f: f64, ring_s: f64, bright: f64, sr: f64) -> (usize, f64, f64,
     let m = (cw - r2 * c4) / (1.0 - r2);
     let p = if m > 1.0 { m - (m * m - 1.0).sqrt() } else { p_cap }.min(p_cap);
     let gain = t * (1.0 - 2.0 * p * cw + p * p).sqrt();
-    let total = sr / f - (p * w.sin()).atan2(1.0 - p * cw) / w;
+    let total = sr / f - (p * w.sin()).atan2(1.0 - p * cw) / w - extra;
     let n = (total - 0.5).floor().max(1.0);
     let d = total - n;
     let c = (1.0 - d) / (1.0 + d);
@@ -483,12 +522,13 @@ struct Burst {
 }
 
 impl Burst {
-    fn new(ps: &PhysSpec, f0: f64, pos: f64, ord: u64, sr: f64) -> Self {
+    /// `hard`: the hardness at key-down (modulatable: velocity -> a harder hammer)
+    fn new(ps: &PhysSpec, f0: f64, pos: f64, hard: f64, ord: u64, sr: f64) -> Self {
         let round = |x: f64| (x + 0.5).floor() as u64;
-        let mut b = Burst { on: true, ord, a: 0.9 * (1.0 - ps.hardness), ..Default::default() };
+        let mut b = Burst { on: true, ord, a: 0.9 * (1.0 - hard), ..Default::default() };
         match ps.exciter {
             Exciter::Strike => {
-                let t = round(sr * (0.0005 + 0.004 * (1.0 - ps.hardness))).max(2);
+                let t = round(sr * (0.0005 + 0.004 * (1.0 - hard))).max(2);
                 b.strike = t;
                 b.len = t;
                 b.scale = if ps.string {
@@ -567,6 +607,11 @@ struct PhysState {
     nn: u64,
     bursts: [Burst; 2],
     tb: TubeState,
+    /// stiff string: allpass coefficient and the stages' input/output
+    sa: f64,
+    sq: i64,
+    sx: [f64; STIFF_M],
+    sy: [f64; STIFF_M],
 }
 
 impl Default for PhysState {
@@ -588,6 +633,10 @@ impl Default for PhysState {
             nn: 1,
             bursts: [Burst::default(); 2],
             tb: TubeState::default(),
+            sa: 0.0,
+            sq: i64::MIN,
+            sx: [0.0; STIFF_M],
+            sy: [0.0; STIFF_M],
         }
     }
 }
@@ -869,6 +918,7 @@ fn parse_target(t: &str) -> Option<usize> {
             "detune" => O_DET,
             "brightness" => O_BRIGHT,
             "decay" => O_DECAY,
+            "hardness" => O_HARD,
             _ => return None,
         };
         return Some(T_OSC + (i - 1) * OSC_T + k);
@@ -942,7 +992,7 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
                 },
                 None,
             ),
-            Oscillator::Physical { common, model, exciter, material, decay_s, brightness, position, hardness, body, body_size, body_mix, breath_noise } => {
+            Oscillator::Physical { common, model, exciter, material, decay_s, brightness, position, hardness, body, body_size, body_mix, breath_noise, stiffness } => {
                 let srf = sr as f64;
                 let body: Vec<[f64; 4]> = if *body_mix > 0.0 {
                     body_modes(*body)
@@ -998,6 +1048,7 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
                     body_mix: if body.is_empty() { 0.0 } else { *body_mix },
                     body,
                     breath_noise: *breath_noise,
+                    stiffness: *stiffness,
                 };
                 (common, OscKind::Phys(spec), None)
             }
@@ -2517,6 +2568,7 @@ impl Synth {
                             let br = (ps.brightness + tg[to + O_BRIGHT]).clamp(0.0, 1.0);
                             let dm = 2f64.powf(tg[to + O_DECAY].clamp(-8.0, 8.0));
                             let pos = (ps.position + tg[to + O_POS]).clamp(0.0, 1.0);
+                            let hd = (ps.hardness + tg[to + O_HARD]).clamp(0.0, 1.0);
                             let st = &mut v.phys[oi];
                             let friction = ps.exciter == Exciter::Friction;
                             let blown = matches!(ps.exciter, Exciter::Reed | Exciter::Jet | Exciter::Lips);
@@ -2526,7 +2578,7 @@ impl Synth {
                                     b.on = false;
                                 }
                                 let slot = if !st.bursts[0].on { 0 } else if !st.bursts[1].on { 1 } else if st.bursts[0].k >= st.bursts[1].k { 0 } else { 1 };
-                                st.bursts[slot] = Burst::new(ps, f0, pos, v.ord, sr);
+                                st.bursts[slot] = Burst::new(ps, f0, pos, hd, v.ord, sr);
                             }
                             if v.off.is_some_and(|o| v.t >= o) {
                                 for b in st.bursts.iter_mut().filter(|b| b.bow) {
@@ -2548,7 +2600,7 @@ impl Synth {
                                 }
                                 let tb = &mut st.tb;
                                 let ex = ps.exciter;
-                                let h = ps.hardness;
+                                let h = hd;
                                 let dcr = (-TAU * TUBE_DC_HZ / sr).exp();
                                 let i = v.t;
                                 if i % PHYS_GRID == 0 && st.key != [f0, br, 0.0, pos] {
@@ -2593,7 +2645,7 @@ impl Synth {
                                 // breath: pressure slews to the target while the key is held, with lowpassed air noise
                                 let held = v.off.is_none_or(|o| i < o);
                                 let (target, noise) = match ex {
-                                    Exciter::Reed => (0.5 + 0.36 * ps.position + 0.2 * (h - 0.5), ps.breath_noise * 0.2),
+                                    Exciter::Reed => (0.5 + 0.36 * pos + 0.2 * (h - 0.5), ps.breath_noise * 0.2),
                                     Exciter::Jet => (0.9 + 0.4 * h, ps.breath_noise * 0.15),
                                     _ => (0.6 + 0.8 * h, ps.breath_noise * 0.1),
                                 };
@@ -2668,7 +2720,7 @@ impl Synth {
                                 };
                                 if v.t % PHYS_GRID == 0 && st.key != [f0, br, dm, pos] {
                                     st.key = [f0, br, dm, pos];
-                                    let (n, c, b, p) = string_coeffs(f0, ps.decay_s * dm, br, sr);
+                                    let (n, c, b, p) = string_coeffs(f0, ps.decay_s * dm, br, 0.0, sr);
                                     (st.c, st.b, st.p) = (c, b, p);
                                     let beta = pos.clamp(0.02, 0.5);
                                     st.nb = ((n as f64 * beta + 0.5).floor() as u64).max(1).min(HMASK);
@@ -2686,7 +2738,7 @@ impl Synth {
                                 let new = if speed < 0.0 {
                                     0.0
                                 } else {
-                                    let slope = 5.0 - 4.0 * ps.hardness;
+                                    let slope = 5.0 - 4.0 * hd; // bow pressure
                                     let dv = speed - (bridge + nut);
                                     dv * ((dv * slope).abs() + 0.75).powi(-4).min(1.0)
                                 };
@@ -2701,7 +2753,14 @@ impl Synth {
                                 }
                                 if v.t % PHYS_GRID == 0 && (st.key[0] != f0 || st.key[1] != br || st.key[2] != dm) {
                                     st.key = [f0, br, dm, 0.0];
-                                    (st.n, st.c, st.b, st.p) = string_coeffs(f0, ps.decay_s * dm, br, sr);
+                                    let q = (192.0 * (f0 / 440.0).log2() + 0.5).floor() as i64;
+                                    if q != st.sq {
+                                        // solved on a 1/16-semitone grid: vibrato doesn't re-solve it
+                                        st.sq = q;
+                                        st.sa = stiff_coeff(440.0 * 2f64.powf(q as f64 / 192.0), ps.stiffness, sr);
+                                    }
+                                    let extra = if st.sa != 0.0 { STIFF_M as f64 * ap1_delay(st.sa, TAU * f0 / sr) } else { 0.0 };
+                                    (st.n, st.c, st.b, st.p) = string_coeffs(f0, ps.decay_s * dm, br, extra, sr);
                                 }
                                 let i = v.t;
                                 let n = st.n as u64;
@@ -2709,7 +2768,16 @@ impl Synth {
                                 let x1 = if i > n { buf[((i - n - 1) & MASK) as usize] } else { 0.0 };
                                 st.ap = st.c * x0 + x1 - st.c * st.ap;
                                 st.lp = st.b * st.ap + st.p * st.lp;
-                                s = exc + st.lp;
+                                let mut y = st.lp;
+                                if st.sa != 0.0 {
+                                    let sa = st.sa;
+                                    for m in 0..STIFF_M {
+                                        let o = sa * y + st.sx[m] - sa * st.sy[m];
+                                        (st.sx[m], st.sy[m]) = (y, o);
+                                        y = o;
+                                    }
+                                }
+                                s = exc + y;
                                 buf[(i & MASK) as usize] = s;
                             } else {
                                 if v.t % PHYS_GRID == 0 && st.key != [f0, br, dm, pos] {

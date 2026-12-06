@@ -166,6 +166,8 @@ pub enum Oscillator {
         body_mix: f64,
         #[serde(default = "f02_64")]
         breath_noise: f64,
+        #[serde(default)]
+        stiffness: f64,
     },
     Noise {
         #[serde(default = "white")]
@@ -236,6 +238,7 @@ pub enum Body {
     Cello,
     Zither,
     Box,
+    Soundboard,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

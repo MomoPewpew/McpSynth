@@ -195,3 +195,46 @@ def test_tube_breath_noise_is_soft_and_deterministic():
 def test_tube_validation(osc, msg):
     with pytest.raises(ValueError, match=msg):
         Patch.model_validate({"oscillators": [{"type": "physical", **osc}]})
+
+
+@pytest.mark.parametrize("note", [33, 48, 60, 72])
+def test_stiff_string_stretches_like_a_piano(note):
+    import math
+    f0 = 440 * 2 ** ((note - 69) / 12)
+    x = render({"exciter": "strike", "decay_s": 4, "brightness": 0.9, "position": 0.12, "hardness": 0.8,
+                "stiffness": 0.5}, note=note, dur=1.5)
+    seg = x[int(0.05 * SR):int(1.05 * SR)]
+    spec = np.abs(np.fft.rfft(seg * np.hanning(len(seg)), 8 * len(seg)))
+    df = SR / (8 * len(seg))
+    B = min(engine.STIFF_B * 0.25 * (f0 / 261.63 + 0.25 * (65.4 / f0) ** 2), 0.05)
+    for k in (1, 3, 6):
+        want = k * f0 * math.sqrt((1 + B * k * k) / (1 + B))
+        lo, hi = int(want * 0.985 / df), int(want * 1.015 / df)
+        got = (lo + int(np.argmax(spec[lo:hi]))) * df
+        assert abs(1200 * math.log2(got / want)) < 3  # the fundamental in tune, the overtones stretched
+
+
+def test_stiffness_zero_is_the_plain_string():
+    assert np.array_equal(render({"exciter": "strike"}, dur=0.5), render({"exciter": "strike", "stiffness": 0}, dur=0.5))
+
+
+def test_velocity_to_hardness_hits_brighter():
+    p = Patch.model_validate({"oscillators": [{"type": "physical", "exciter": "strike", "hardness": 0.1}],
+                              "modulation": [{"source": "velocity", "target": "osc1.hardness", "amount": 0.8}],
+                              "envelopes": {"amp": {"attack_s": 0.001, "sustain": 1, "release_s": 1}}})
+    def fourth_over_first(vel):
+        x = engine.render(p, [Note(note=57, start=0, dur=0.5, vel=vel)])[0][:SR // 5]
+        return band_db(x, 0.0, 880, len(x)) - band_db(x, 0.0, 220, len(x))
+    assert fourth_over_first(1.0) > fourth_over_first(0.2) + 10  # the harder hammer brings out the overtones
+
+
+def test_hardness_target_is_breath_pressure_on_tubes():
+    p = Patch.model_validate({"oscillators": [{"type": "physical", "model": "tube", "exciter": "lips", "hardness": 0,
+                                               "breath_noise": 0}],
+                              "modulation": [{"source": "mod_wheel", "target": "osc1.hardness", "amount": 1}],
+                              "envelopes": {"amp": {"attack_s": 0.001, "sustain": 1, "release_s": 0.2}}})
+    from mcpsynth.schema import Controllers
+    lv = [np.sqrt(np.mean(engine.render(p, [Note(note=60, start=0, dur=1, vel=0.9)],
+                                        controllers=Controllers(mod_wheel=w))[0]
+                          [SR // 2:SR] ** 2)) for w in (0, 1)]
+    assert lv[1] > 1.5 * lv[0]

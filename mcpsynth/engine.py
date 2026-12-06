@@ -699,7 +699,8 @@ def render_voice(patch: Patch, plan: VoicePlan, vi: int, global_lfos: list, bpm:
             posm = np.broadcast_to(np.clip(osc.position + mods.get(f"{key}.position", n), 0, 1), (n,))
             brm = np.broadcast_to(np.clip(osc.brightness + mods.get(f"{key}.brightness", n), 0, 1), (n,))
             dmul = np.broadcast_to(2.0 ** np.clip(mods.get(f"{key}.decay", n), -8, 8), (n,))
-            wave = physical_wave(osc, freq, segs, plan.note_ord, patch.seed, oi, posm, brm, dmul)
+            hdm = np.broadcast_to(np.clip(osc.hardness + mods.get(f"{key}.hardness", n), 0, 1), (n,))
+            wave = physical_wave(osc, freq, segs, plan.note_ord, patch.seed, oi, posm, brm, dmul, hdm)
             if osc.ring_with:
                 ra = np.clip(osc.ring_amount + mods.get(f"{key}.ring", n), 0, 1)
                 wave = wave * (1 - ra + ra * raw[osc.ring_with - 1])
@@ -863,7 +864,43 @@ STRING_RING4 = (0.07, 0.9)
 reach their dullest (the loop must stay stable) before 0: add a lowpass after the oscillator for duller."""
 
 
-def string_coeffs(f: float, ring_s: float, bright: float) -> tuple:
+STIFF_M = 4
+"""Stiff strings: allpass stages in the loop (Python and Rust)."""
+STIFF_B = 0.0016
+"""Inharmonicity B at C4 for stiffness 1 (scaled by stiffness^2; like a piano's, lowest around C3 and rising into
+the treble and the wound bass): f_n = n f0 sqrt(1 + B n^2)."""
+
+
+def _ap1_delay(a: float, w: float) -> float:
+    """Phase delay (samples) of the allpass (a + z^-1) / (1 + a z^-1) at w."""
+    num = math.atan2(-math.sin(w), a + math.cos(w))
+    den = math.atan2(-a * math.sin(w), 1 + a * math.cos(w))
+    return -(num - den) / w
+
+
+def stiff_coeff(f: float, stiffness: float) -> float:
+    """Allpass coefficient (STIFF_M stages) that stretches the overtones like a stiff string. Solved at one
+    reference partial (around 1-2 kHz) by bisection; the loop is retuned for the stages' delay at f."""
+    if stiffness <= 0:
+        return 0.0
+    B = min(STIFF_B * stiffness * stiffness * (f / 261.63 + 0.25 * (65.4 / f) ** 2), 0.05)  # lowest near C3
+    nr = max(2, min(10, int(1500 / f)))
+    if nr * f * math.sqrt((1 + B * nr * nr) / (1 + B)) >= 0.45 * SR:
+        return 0.0
+    w1 = TAU * f / SR
+    wn = TAU * nr * f * math.sqrt((1 + B * nr * nr) / (1 + B)) / SR
+    want = SR / f * (math.sqrt((1 + B) / (1 + B * nr * nr)) - 1)  # the loop is this much shorter at partial nr
+    lo, hi = -0.95, 0.0
+    for _ in range(32):
+        a = 0.5 * (lo + hi)
+        if STIFF_M * (_ap1_delay(a, wn) - _ap1_delay(a, w1)) < want:
+            lo = a
+        else:
+            hi = a
+    return 0.5 * (lo + hi)
+
+
+def string_coeffs(f: float, ring_s: float, bright: float, extra: float = 0.0) -> tuple:
     """Loop coefficients for a string at f Hz: (N, c, b, p). The loop is an N-sample delay, a first-order allpass
     fractional delay (coefficient c, lossless) and a one-pole loss filter b / (1 - p z^-1), solved so that the
     fundamental rings exactly ring_s and the 4th harmonic the brightness's share of it."""
@@ -879,7 +916,7 @@ def string_coeffs(f: float, ring_s: float, bright: float) -> tuple:
     M = (cw - R2 * c4) / (1 - R2)
     p = min(M - math.sqrt(M * M - 1) if M > 1 else p_cap, p_cap)
     b = t * math.sqrt(1 - 2 * p * cw + p * p)  # gain exactly t at the fundamental
-    total = SR / f - math.atan2(p * math.sin(w), 1 - p * cw) / w
+    total = SR / f - math.atan2(p * math.sin(w), 1 - p * cw) / w - extra  # extra: other loop delay at f
     N = max(1, math.floor(total - 0.5))
     d = total - N
     c = (1 - d) / (1 + d)
@@ -915,6 +952,7 @@ BODIES = {
     "cello": [(100, 12, 0.8), (175, 14, 1.0), (220, 14, 0.9), (450, 6, 0.4), (1200, 1.5, 0.4)],
     "zither": [(150, 10, 0.9), (290, 12, 0.8), (470, 10, 0.6), (760, 8, 0.45), (2000, 1.5, 0.35)],
     "box": [(180, 8, 1.0), (360, 8, 0.7), (720, 6, 0.5), (1400, 3, 0.35)],
+    "soundboard": [(95, 4, 0.7), (190, 5, 0.8), (340, 5, 0.7), (600, 4, 0.55), (1100, 2.5, 0.45), (2600, 1.2, 0.3)],
 }
 BODY_GAIN = 2.0
 """The body's output level (its resonances pass only parts of the spectrum)."""
@@ -943,7 +981,7 @@ def _bow_speed(n: int, segs: list) -> list:
 
 
 def friction_string(osc: PhysicalOsc, fq: list, br: list, dm: list, ps: list, segs: list,
-                    ords=None, seed: int = 0, oi: int = 0) -> np.ndarray:
+                    ords=None, seed: int = 0, oi: int = 0, hd=None) -> np.ndarray:
     """A bowed string (stick-slip): the string is split at the bow; each sample the bow grips or slides by the
     friction curve of the speed difference. Rust: engine.rs, the `friction` branch."""
     n = len(fq)
@@ -960,7 +998,8 @@ def friction_string(osc: PhysicalOsc, fq: list, br: list, dm: list, ps: list, se
     mask = half - 1
     nbuf, bbuf = [0.0] * half, [0.0] * half
     ap = lp = 0.0
-    slope = 5 - 4 * osc.hardness
+    if hd is None:
+        hd = [osc.hardness] * n
     out = [0.0] * n
     key = None
     for i in range(n):
@@ -982,7 +1021,7 @@ def friction_string(osc: PhysicalOsc, fq: list, br: list, dm: list, ps: list, se
             new = 0.0
         else:
             dv = v - (bridge + nut)
-            new = dv * min(1.0, (abs(dv * slope) + 0.75) ** -4)
+            new = dv * min(1.0, (abs(dv * (5 - 4 * hd[i])) + 0.75) ** -4)  # bow pressure: hardness
         nbuf[i & mask] = bridge + new
         bbuf[i & mask] = nut + new
         out[i] = lp * FRICTION_GAIN
@@ -995,8 +1034,8 @@ TUBE_T = 0.02
 """Breath pressure rises and falls with this time constant (s)."""
 
 
-def _breath(n: int, segs: list, target: float, noise: float, ords, seed: int, oi: int) -> list:
-    """Breath pressure per sample: `target` while a key is held (slewing with TUBE_T), with hash-noise air."""
+def _breath(n: int, segs: list, target: list, noise: float, ords, seed: int, oi: int) -> list:
+    """Breath pressure per sample: `target[i]` while a key is held (slewing with TUBE_T), with hash-noise air."""
     held = np.zeros(n, dtype=bool)
     for s0, s1 in segs:
         held[s0:min(s1, n)] = True
@@ -1008,8 +1047,8 @@ def _breath(n: int, segs: list, target: float, noise: float, ords, seed: int, oi
         air[m] = hash_uniform(seed, TAG_PHYS + oi, int(u), np.nonzero(m)[0])
     ka = 1 - math.exp(-TAU * TUBE_AIR_HZ / SR)
     v, a1, a2, out = 0.0, 0.0, 0.0, [0.0] * n
-    for i, (h, a) in enumerate(zip(held.tolist(), air.tolist())):
-        v += ((target if h else 0.0) - v) * k
+    for i, (h, a, tg) in enumerate(zip(held.tolist(), air.tolist(), target)):
+        v += ((tg if h else 0.0) - v) * k
         a1 += (a - a1) * ka  # breath noise is soft: two one-pole lowpasses (x2 keeps its level)
         a2 += (a1 - a2) * ka
         out[i] = v * (1 + noise * 2 * a2)
@@ -1054,7 +1093,8 @@ def _phase_delay_dcblock(R: float, w: float) -> float:
     return -(num - den) / w
 
 
-def tube_wave(osc: PhysicalOsc, fq: list, br: list, ps: list, segs: list, ords, seed: int, oi: int) -> np.ndarray:
+def tube_wave(osc: PhysicalOsc, fq: list, br: list, ps: list, segs: list, ords, seed: int, oi: int,
+              hd: list) -> np.ndarray:
     """Blown tubes. reed: a clarinet bore (closed end: inverting reflection, half-period loop) with a reed valve
     (after STK's clarinet); jet: a flute bore 1.5 periods long plus a jet delay through a cubic jet (after STK's
     flute); lips: a brass bore ~2.6 periods long, reflecting without inversion, driven by a lip valve whose
@@ -1062,9 +1102,14 @@ def tube_wave(osc: PhysicalOsc, fq: list, br: list, ps: list, segs: list, ords, 
     Rust: engine.rs, the tube branch."""
     n = len(fq)
     ex = osc.exciter
-    h = osc.hardness
-    # the reed sounds in a band: a stiffer reed (position) needs more breath, so its pressure is relative
-    target = {"reed": 0.5 + 0.36 * osc.position + 0.2 * (h - 0.5), "jet": 0.9 + 0.4 * h, "lips": 0.6 + 0.8 * h}[ex]
+    # breath pressure per sample (hardness, modulatable). The reed sounds in a band: a stiffer reed (position)
+    # needs more breath, so its pressure is relative
+    if ex == "reed":
+        target = [0.5 + 0.36 * p + 0.2 * (h - 0.5) for p, h in zip(ps, hd)]
+    elif ex == "jet":
+        target = [0.9 + 0.4 * h for h in hd]
+    else:
+        target = [0.6 + 0.8 * h for h in hd]
     bp = _breath(n, segs, target, osc.breath_noise * {"reed": 0.2, "jet": 0.15, "lips": 0.1}[ex], ords, seed, oi)
     buf = [0.0] * PHYS_BUF
     jbuf = [0.0] * 2048
@@ -1159,18 +1204,20 @@ def body_filter(osc: PhysicalOsc, x: np.ndarray) -> np.ndarray:
     return (1 - osc.body_mix) * x + osc.body_mix * BODY_GAIN * y
 
 
-def _exciter(osc: PhysicalOsc, n: int, segs: list, ords, seed: int, oi: int, freq, pos) -> np.ndarray:
-    """The excitation: at each key-down a noise burst (pluck) or mallet pulse (strike); or noise while held (bow)."""
+def _exciter(osc: PhysicalOsc, n: int, segs: list, ords, seed: int, oi: int, freq, pos, hd) -> np.ndarray:
+    """The excitation: at each key-down a noise burst (pluck) or mallet pulse (strike); or noise while held (bow).
+    The hardness is read at key-down (velocity -> hardness = a hammer that hits brighter)."""
     exc = np.zeros(n)
-    a = 0.9 * (1 - osc.hardness)  # exciter lowpass: soft = dull
     for s0, s1 in segs:
         if s0 >= n:
             continue
+        hard = hd[s0]
+        a = 0.9 * (1 - hard)  # exciter lowpass: soft = dull
         e1 = n if s1 is None else min(s1, n)
         f0 = float(freq[s0])
         ordn = int(ords[s0])
         if osc.exciter == "strike":
-            T = max(2, _round(SR * (0.0005 + 0.004 * (1 - osc.hardness))))
+            T = max(2, _round(SR * (0.0005 + 0.004 * (1 - hard))))
             burst = np.sin(np.pi * (np.arange(T) + 0.5) / T)
             if osc.model == "modal":
                 burst /= burst.sum()
@@ -1196,31 +1243,49 @@ def _exciter(osc: PhysicalOsc, n: int, segs: list, ords, seed: int, oi: int, fre
     return exc * g
 
 
-def physical_wave(osc: PhysicalOsc, freq, segs: list, ords, seed: int, oi: int, pos, bright, dmul) -> np.ndarray:
-    """One physical-model oscillator for one voice (Rust: engine.rs `Phys`). Per sample, as the plugin runs it."""
+def physical_wave(osc: PhysicalOsc, freq, segs: list, ords, seed: int, oi: int, pos, bright, dmul,
+                  hard=None) -> np.ndarray:
+    """One physical-model oscillator for one voice (Rust: engine.rs `Phys`). Per sample, as the plugin runs it.
+    hard: hardness per sample (modulatable): the exciters read it at key-down; friction and tubes follow it."""
     n = len(freq)
-    fq, br, dm, ps = (np.asarray(v, dtype=np.float64).tolist() for v in (freq, bright, dmul, pos))
+    if hard is None:
+        hard = np.full(n, osc.hardness)
+    fq, br, dm, ps, hd = (np.asarray(v, dtype=np.float64).tolist() for v in (freq, bright, dmul, pos, hard))
     if osc.exciter == "friction":
-        return body_filter(osc, friction_string(osc, fq, br, dm, ps, segs, ords, seed, oi))
+        return body_filter(osc, friction_string(osc, fq, br, dm, ps, segs, ords, seed, oi, hd))
     if osc.model == "tube":
-        return body_filter(osc, tube_wave(osc, fq, br, ps, segs, ords, seed, oi))
-    exc = _exciter(osc, n, segs, ords, seed, oi, freq, pos).tolist()
+        return body_filter(osc, tube_wave(osc, fq, br, ps, segs, ords, seed, oi, hd))
+    exc = _exciter(osc, n, segs, ords, seed, oi, freq, pos, hd).tolist()
     out = [0.0] * n
     if osc.model == "string":
         buf = [0.0] * PHYS_BUF
         mask = PHYS_BUF - 1
         ap = lp = 0.0
+        sx = [0.0] * STIFF_M  # stiffness allpasses: input and output of each stage
+        sy = [0.0] * STIFF_M
         key = None
+        sq = None  # the stiffness coefficient is solved on a 1/16-semitone grid (vibrato doesn't re-solve it)
         for i in range(n):
             k = (fq[i], br[i], dm[i]) if i % PHYS_GRID == 0 else key
             if k != key:
                 key = k
-                N, c, b, p = string_coeffs(fq[i], osc.decay_s * dm[i], br[i])
+                q = _round(192 * math.log2(fq[i] / 440))
+                if q != sq:
+                    sq = q
+                    sa = stiff_coeff(440 * 2 ** (q / 192), osc.stiffness)
+                extra = STIFF_M * _ap1_delay(sa, TAU * fq[i] / SR) if sa else 0.0
+                N, c, b, p = string_coeffs(fq[i], osc.decay_s * dm[i], br[i], extra)
             x0 = buf[(i - N) & mask] if i >= N else 0.0
             x1 = buf[(i - N - 1) & mask] if i > N else 0.0
             ap = c * x0 + x1 - c * ap
             lp = b * ap + p * lp
-            s = exc[i] + lp
+            y = lp
+            if sa:
+                for m in range(STIFF_M):
+                    o = sa * y + sx[m] - sa * sy[m]
+                    sx[m], sy[m] = y, o
+                    y = o
+            s = exc[i] + y
             buf[i & mask] = s
             out[i] = s
         return body_filter(osc, np.asarray(out))

@@ -126,10 +126,16 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     its warm 2nd harmonic), jet (flute: a jet delay through a cubic), lips (brass: a ~2.6-period open bore whose
     modes the lip resonator locks onto, radiated through a bell highpass). Breath is hash noise, lowpassed. Each
     exciter's pull on the pitch is measured and cancelled, so every note stays within ~10 cents at any setting.
+    Then stiff strings (`stiffness`): four allpass stages in the loop, solved per note (bisection at a reference
+    partial, cached on a 1/16-semitone grid so vibrato stays cheap) to follow f_n = n f0 sqrt(1 + B n^2), with B
+    shaped like a piano's; a `soundboard` body; and `oscN.hardness` as a target (velocity → hammer, wheel → breath
+    or bow pressure). A piano built from these still sounded plucked: it needs a physical hammer (below).
 
 ## Next (todo)
 
-- **Physical modeling, round two (rest):** string stiffness (piano-like inharmonicity).
+- **Physical hammer (for a piano):** exciter `hammer`, a felt mass on a nonlinear spring (stiffer when
+  compressed harder) colliding with the string each sample, so contact time and brightness follow velocity. The
+  stiff string, soundboard and velocity → hardness are in place; tuned by ear, ideally against a recording.
 - **Granular engine:** grains of audio resprayed into clouds and textures; needs audio input or samples.
 - **Sampler:** playing recorded audio. Presets would no longer be pure JSON: decide how samples travel with
   shared presets first.

@@ -148,12 +148,20 @@ Use `synth_guide(section="schema")` for the exact JSON Schema.
     0.14 is fuller). 0.5 = the middle: round, hollow (odd partials); on a membrane, the centre = boomy.
   - `hardness` 0..1 (0.6): the exciter's brightness. 0.2-0.4 = finger, felt, soft bow; 0.8+ = pick, metal hammer.
     It is the "pluck noise" knob: lower it for less hiss at the attack (0.3 takes the click off a guitar pluck).
+    Modulatable (`oscN.hardness`): pluck/strike/bow read it at key-down, so velocity → hardness = an exciter that
+    hits brighter when played harder; on friction it is bow pressure and on tubes breath pressure, so mod wheel or
+    aftertouch → hardness plays dynamics.
+  - `stiffness` 0..1 (0): string only (pluck, strike, bow). A stiff string's overtones run sharp, as on a piano:
+    0.5 = a piano's stretch (ear-tested), 1 = metallic. Like a real piano, stiffness is lowest around C3 and rises
+    into the treble and the deep bass. The fundamental stays in tune.
   - `body` none | guitar | violin | cello | zither | box (none): the instrument body, fixed resonances that don't
     follow the note (guitar: air 100 Hz, top 205 Hz, plates 400-950 Hz, presence ~2.2 kHz; violin: 275/460/540 Hz
-    and a bridge hill ~2.5 kHz; cello: 100/175/220 Hz; zither: 150/290/470/760 Hz; box: a plain wooden box).
+    and a bridge hill ~2.5 kHz; cello: 100/175/220 Hz; zither: 150/290/470/760 Hz; box: a plain wooden box;
+    soundboard: broad, low-Q resonances from 95 Hz to 2.6 kHz).
     `body_size` 0.5..2 (1): 2 = twice as big, resonances an octave lower. `body_mix` 0..1 (0.8): how much
     comes through the body. Use the body instead of faking one with filters; keep filters for tone.
-  - Targets: `oscN.brightness`, `oscN.decay` (time octaves), `oscN.position`, plus pitch/level/pan/ring. Unison
+  - Targets: `oscN.brightness`, `oscN.decay` (time octaves), `oscN.position`, `oscN.hardness`, plus
+    pitch/level/pan/ring. Unison
     must be 1 (layer a second physical osc ±4 cents for a doubled string). No fm_from or sync, but `ring_with`
     works. Modulation is followed every 16 samples.
 
@@ -260,6 +268,7 @@ Targets and the unit of `amount`:
 | `oscN.pulse_width` | 0..1 (va pulse) |
 | `oscN.position` | 0..1 (wavetable; physical: pluck/strike point, bow point, reed stiffness, jet length, buzz) |
 | `oscN.brightness` | 0..1 (physical) |
+| `oscN.hardness` | 0..1 (physical: exciter hardness at key-down; bow or breath pressure) |
 | `oscN.decay` | time octaves, +1 = rings twice as long (physical) |
 | `oscN.index` | FM index (fm) |
 | `oscN.feedback` | FM feedback 0..1 (fm) |
@@ -451,6 +460,10 @@ The top panel shows level per channel; L and R lines that differ a lot = wide st
     loud modes); long reverb. **Glass harmonica**: modal glass, bow, decay 3, hardness 0.3; amp A 0.4.
   - **Hand drum**: modal membrane, strike, position 0.5 (centre), hardness 0.4, decay 0.8; amp D 1.5. Low drums
     peak hot for their loudness: check `peak_dbfs`.
+  - **Piano: not there yet.** A stiff struck string (stiffness 0.5, strike at position 0.12, velocity →
+    hardness, two strings ±0.9 cents, soundboard) still reads as a harpsichord (hard, bright) or a nylon guitar
+    and electric bass (soft, dull), even with a layered noise knock and brighter bass strings. The strike exciter
+    is a fixed pulse; a piano needs a real hammer (a felt mass bouncing off the string). Don't promise a piano.
   - Compare variants at matched loudness (A/B/C on brightness, hardness, decay): those three ARE the instrument.
 - **Hi-hat**: white noise + fm (mod_ratio 7.13, index 8, `fixed_hz` ~ 3000-6000 for metal); highpass 24 dB 7-9 kHz;
   amp D 0.04-0.08 (closed) / 0.3-0.6 (open), S 0. Hats measure quiet in LUFS: judge by peak and level_hint.
