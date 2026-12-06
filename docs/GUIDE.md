@@ -503,10 +503,14 @@ The top panel shows level per channel; L and R lines that differ a lot = wide st
     loud modes); long reverb. **Glass harmonica**: modal glass, bow, decay 3, hardness 0.3; amp A 0.4.
   - **Hand drum**: modal membrane, strike, position 0.5 (centre), hardness 0.4, decay 0.8; amp D 1.5. Low drums
     peak hot for their loudness: check `peak_dbfs`.
-  - **Piano: not there yet.** A stiff struck string (stiffness 0.5, strike at position 0.12, velocity →
-    hardness, two strings ±0.9 cents, soundboard) still reads as a harpsichord (hard, bright) or a nylon guitar
-    and electric bass (soft, dull), even with a layered noise knock and brighter bass strings. The strike exciter
-    is a fixed pulse; a piano needs a real hammer (a felt mass bouncing off the string). Don't promise a piano.
+  - **Piano: exciter `hammer`** (string only): a felt hammer flies at the string and bounces off; the felt
+    stiffens as it's squeezed, so hardness (= hammer speed; route velocity → hardness, amount 1, base 0) gives
+    shorter contact and a brighter tone. `strings` 1-3 per key (`string_detune_cents` 1-2 tuned, 5+ honky-tonk),
+    coupled at the bridge: 3 strings = the piano's fast first decay, then a long, shimmering aftersound (decay_s
+    ~14 for it). Ear-tested: hammer clearly beats strike for "hammered"; 3 strings beat 1; a stiffer felt beat
+    a soft one (soft = electric piano); an added soundboard knock was worse. Current best: stiffness 0.5,
+    position 0.12, strings 3, detune 1.5, decay 14, soundboard body_mix 0.5, amp release 0.25. The user still
+    hears it as "not perfect": its constants are being fitted to recorded piano notes.
   - Compare variants at matched loudness (A/B/C on brightness, hardness, decay): those three ARE the instrument.
 - **Hi-hat**: white noise + fm (mod_ratio 7.13, index 8, `fixed_hz` ~ 3000-6000 for metal); highpass 24 dB 7-9 kHz;
   amp D 0.04-0.08 (closed) / 0.3-0.6 (open), S 0. Hats measure quiet in LUFS: judge by peak and level_hint.

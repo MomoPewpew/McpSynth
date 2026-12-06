@@ -138,7 +138,7 @@ def test_friction_rings_out_after_the_bow_lifts():
 
 
 def test_friction_needs_a_string():
-    with pytest.raises(ValueError, match="friction bows a string"):
+    with pytest.raises(ValueError, match="friction plays a string"):
         Patch.model_validate({"oscillators": [{"type": "physical", "model": "modal", "exciter": "friction"}]})
 
 
@@ -238,3 +238,34 @@ def test_hardness_target_is_breath_pressure_on_tubes():
                                         controllers=Controllers(mod_wheel=w))[0]
                           [SR // 2:SR] ** 2)) for w in (0, 1)]
     assert lv[1] > 1.5 * lv[0]
+
+
+# ---- hammer
+def _hammer(note=60, **kw):
+    o = {"type": "physical", "model": "string", "exciter": "hammer", "decay_s": 8, "position": 0.12, **kw}
+    return np.asarray(engine.render(Patch.model_validate({"oscillators": [o]}), [Note(note=note, start=0, dur=3)]))[0]
+
+
+def _upper_share(x, f0):
+    seg = x[int(0.005 * SR):int(0.105 * SR)]
+    s = np.abs(np.fft.rfft(seg * np.hanning(len(seg)))) ** 2
+    f = np.fft.rfftfreq(len(seg), 1 / SR)
+    return s[f > 4.5 * f0].sum() / s.sum()
+
+
+def test_a_harder_hammer_is_brighter():
+    f0 = engine.midi_to_hz(60)
+    assert _upper_share(_hammer(hardness=1.0), f0) > 3 * _upper_share(_hammer(hardness=0.0), f0)
+
+
+def test_three_strings_decay_in_two_stages():
+    x = _hammer(strings=3, string_detune_cents=1.5, decay_s=14, hardness=0.6)
+    lvl = lambda t: 20 * np.log10(np.sqrt(np.mean(x[int(t * SR):int((t + 0.1) * SR)] ** 2)))
+    early = (lvl(0.05) - lvl(1.0)) / 0.95  # dB per second
+    late = (lvl(2.0) - lvl(2.9)) / 0.9
+    assert early > 1.5 * late
+
+
+def test_hammer_needs_a_string():
+    with pytest.raises(Exception, match="hammer plays a string"):
+        Patch.model_validate({"oscillators": [{"type": "physical", "model": "modal", "exciter": "hammer"}]})

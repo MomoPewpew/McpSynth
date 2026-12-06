@@ -29,7 +29,7 @@ in a sentence or two how it got there.
 - **The MCP server** (Python) holds the reference engine, the renderer and the analysis. Its tools let the agent
   render sounds, look at them, play them to you, save presets and send them to a plugin instance.
 - **Both engines produce the same sound.** The plugin matches the Python reference to about -100 dB, checked by
-  84 golden cases, each at 48, 44.1 and 96 kHz, on every build.
+  86 golden cases, each at 48, 44.1 and 96 kHz, on every build.
 
 ## The synth
 

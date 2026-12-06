@@ -154,9 +154,11 @@ class PhysicalOsc(OscBase):
     model 'modal' = tuned resonating modes of a material (marimba, bells, glass, drums). Unison must stay 1."""
     type: Literal["physical"]
     model: Literal["string", "modal", "tube"] = "string"
-    exciter: Literal["pluck", "strike", "bow", "friction", "reed", "jet", "lips"] = Field(
+    exciter: Literal["pluck", "strike", "bow", "friction", "hammer", "reed", "jet", "lips"] = Field(
         "pluck", description="pluck = a short noise burst; strike = a hammer/mallet pulse; bow = sustained noise while the key is held (breathy bowing, bowed glass); friction = a real bow on a string (stick-slip; hardness = bow pressure; string only). Tubes: reed (clarinet), jet (flute), lips (brass); hardness = breath pressure.")
     breath_noise: float = Field(0.2, ge=0, le=1, description="tube only: air noise in the breath.")
+    strings: int = Field(1, ge=1, le=3, description="hammer only: strings per key (a piano has 3 in the treble, 2 in the tenor, 1 in the bass). They beat and decay in two stages: a fast drop, then a long aftersound. Costs one string each.")
+    string_detune_cents: float = Field(1.0, ge=0, le=10, description="hammer only: spread of the key's strings (1-2 = a tuned piano, 5+ = honky-tonk).")
     stiffness: float = Field(0.0, ge=0, le=1, description="string only (pluck, strike, bow): a stiff string's overtones run sharp, as on a piano (0.5 = a piano's stretch; 1 = metallic). Higher notes are stiffer.")
     material: Literal[MATERIALS] = Field("marimba", description="modal only: which modes ring.")
     decay_s: float = Field(2.0, ge=0.02, le=30, description="Ring time (60 dB) of the fundamental (not tubes: they sound while blown). Modulatable (oscN.decay, time octaves).")
@@ -560,9 +562,9 @@ class Patch(Strict):
                               + (f"nor one of the patch's wavetables ({', '.join(names)})" if names else "nor defined in the patch's wavetables"))
             if osc.type == "physical" and (osc.model == "tube") != (osc.exciter in ("reed", "jet", "lips")):
                 errors.append(f"oscillators.{oi}.exciter: a tube is blown (reed, jet or lips), and only a tube is")
-            if osc.type == "physical" and osc.exciter == "friction" and osc.model != "string":
-                errors.append(f"oscillators.{oi}.exciter: friction bows a string (model 'string'); bow a modal "
-                              f"material with exciter 'bow'")
+            if osc.type == "physical" and osc.exciter in ("friction", "hammer") and osc.model != "string":
+                errors.append(f"oscillators.{oi}.exciter: {osc.exciter} plays a string (model 'string'); on a modal "
+                              f"material use exciter 'bow' or 'strike'")
             if osc.type == "granular":
                 if osc.unison.voices > 1:
                     errors.append(f"oscillators.{oi}.unison: granular uses its spreads instead of unison (unison 1)")

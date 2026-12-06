@@ -433,6 +433,8 @@ fn grain_snap(so: f64, snap: GrainSnap) -> f64 {
 /// String delay line per voice and physical oscillator (power of two): down to ~12 Hz at 96 kHz. f64, as Python:
 /// a long-ringing friction bow is sensitive enough to rounding that f32 storage audibly changes the waveform.
 const PHYS_BUF: usize = 8192;
+/// Delay-line room per voice and oscillator: a hammer's three split strings take a PHYS_BUF each.
+const OSC_BUF: usize = 3 * PHYS_BUF;
 const MAX_MODES: usize = 8;
 const MAX_BODY: usize = 6;
 /// The body's output level (Python: BODY_GAIN).
@@ -455,6 +457,7 @@ enum Exciter {
     Strike,
     Bow,
     Friction,
+    Hammer,
     Reed,
     Jet,
     Lips,
@@ -539,6 +542,44 @@ struct PhysSpec {
     body_mix: f64,
     breath_noise: f64,
     stiffness: f64,
+    /// hammer: strings per key and their detune ratios
+    strings: usize,
+    ratios: [f64; 3],
+}
+
+// The hammer (Python: HAMMER_*, BRIDGE_COUPLING, STRING_WEIGHT, hammer_string).
+const HAMMER_P: f64 = 2.5;
+const HAMMER_MASS: f64 = 0.05;
+const HAMMER_T: f64 = 0.0005;
+const HAMMER_V: (f64, f64) = (0.25, 2.0);
+const HAMMER_GAIN: f64 = 8.0;
+const BRIDGE_COUPLING: f64 = 0.0015;
+const STRING_WEIGHT: [f64; 3] = [1.0, 0.75, 0.55];
+
+/// One of a key's hammered strings: split at the hammer (nut side and bridge side rings in its buffer slot).
+#[derive(Clone, Copy, Default)]
+struct HString {
+    ap: f64,
+    lp: f64,
+    ys: f64,
+    sx: [f64; STIFF_M],
+    sy: [f64; STIFF_M],
+    c: f64,
+    b: f64,
+    p: f64,
+    nb: u64,
+    nn: u64,
+}
+
+/// The felt hammer in flight: position, speed, mass, felt constant, output gain.
+#[derive(Clone, Copy, Default)]
+struct HammerState {
+    xh: f64,
+    vh: f64,
+    m: f64,
+    kk: f64,
+    gain: f64,
+    active: bool,
 }
 
 /// Instrument bodies (Python: BODIES): (frequency Hz, Q, gain) per resonance.
@@ -674,7 +715,7 @@ impl Burst {
                 b.len = l;
                 b.scale = if ps.string { 1.0 } else { 1.0 / (l as f64).sqrt() };
             }
-            Exciter::Bow | Exciter::Friction | Exciter::Reed | Exciter::Jet | Exciter::Lips => {
+            Exciter::Bow | Exciter::Friction | Exciter::Hammer | Exciter::Reed | Exciter::Jet | Exciter::Lips => {
                 b.bow = true;
                 b.len = u64::MAX;
                 b.scale = if ps.string {
@@ -744,6 +785,8 @@ struct PhysState {
     sq: i64,
     sx: [f64; STIFF_M],
     sy: [f64; STIFF_M],
+    hs: [HString; 3],
+    hm: HammerState,
 }
 
 impl Default for PhysState {
@@ -767,6 +810,8 @@ impl Default for PhysState {
             tb: TubeState::default(),
             sa: 0.0,
             sq: i64::MIN,
+            hs: [HString::default(); 3],
+            hm: HammerState::default(),
             sx: [0.0; STIFF_M],
             sy: [0.0; STIFF_M],
         }
@@ -1127,7 +1172,7 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
                 },
                 None,
             ),
-            Oscillator::Physical { common, model, exciter, material, decay_s, brightness, position, hardness, body, body_size, body_mix, breath_noise, stiffness } => {
+            Oscillator::Physical { common, model, exciter, material, decay_s, brightness, position, hardness, body, body_size, body_mix, breath_noise, stiffness, strings, string_detune_cents } => {
                 let srf = sr as f64;
                 let body: Vec<[f64; 4]> = if *body_mix > 0.0 {
                     body_modes(*body)
@@ -1150,13 +1195,14 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
                     PhysExciter::Bow => Exciter::Bow,
                     PhysExciter::Pluck => Exciter::Pluck,
                     PhysExciter::Friction => Exciter::Friction,
+                    PhysExciter::Hammer => Exciter::Hammer,
                     PhysExciter::Reed => Exciter::Reed,
                     PhysExciter::Jet => Exciter::Jet,
                     PhysExciter::Lips => Exciter::Lips,
                 };
                 let blown = matches!(exciter, Exciter::Reed | Exciter::Jet | Exciter::Lips);
                 let string = string && !blown;
-                let string = string || exciter == Exciter::Friction; // friction bows a string (the validator says so)
+                let string = string || matches!(exciter, Exciter::Friction | Exciter::Hammer); // strings only (the validator says so)
                 let modes = phys_modes(*material);
                 let mut gain = match (string, exciter) {
                     (true, Exciter::Pluck) => 3.0,
@@ -1166,6 +1212,7 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
                     (false, Exciter::Strike) => 2.5,
                     (false, Exciter::Bow) => 1.5,
                     (_, Exciter::Friction) => FRICTION_GAIN,
+                    (_, Exciter::Hammer) => HAMMER_GAIN,
                     (_, Exciter::Reed | Exciter::Jet | Exciter::Lips) => 1.0,
                 };
                 if !string && !blown {
@@ -1184,6 +1231,14 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
                     body,
                     breath_noise: *breath_noise,
                     stiffness: *stiffness,
+                    strings: (*strings).clamp(1, 3) as usize,
+                    ratios: {
+                        let s = (*strings).clamp(1, 3) as usize;
+                        std::array::from_fn(|j| {
+                            let d = if s == 1 || j >= s { 0.0 } else { *string_detune_cents * (2.0 * j as f64 / (s - 1) as f64 - 1.0) / 2.0 };
+                            2f64.powf(d / 1200.0)
+                        })
+                    },
                 };
                 (common, OscKind::Phys(spec), None)
             }
@@ -1777,7 +1832,7 @@ impl Synth {
             sr,
             voices: vec![Voice::default(); max_voices.max(1)],
             combs: vec![[[[0.0; COMB_BUF]; 2]; MAX_FILTERS]; max_voices.max(1)],
-            strings: vec![0.0; max_voices.max(1) * MAX_OSCS * PHYS_BUF],
+            strings: vec![0.0; max_voices.max(1) * MAX_OSCS * OSC_BUF],
             patch: None,
             clock: 0,
             age_counter: 0,
@@ -2480,7 +2535,7 @@ impl Synth {
                 glfo[li][i - c0] = lfo_value(l, ph, lfo_edges[li], seed, li, GLOBAL);
             }
         }
-        let voice_bufs = self.voices.iter_mut().zip(self.combs.iter_mut()).zip(self.strings.chunks_mut(MAX_OSCS * PHYS_BUF));
+        let voice_bufs = self.voices.iter_mut().zip(self.combs.iter_mut()).zip(self.strings.chunks_mut(MAX_OSCS * OSC_BUF));
         for ((v, combs), strings) in voice_bufs.filter(|((v, _), _)| v.active) {
             let vel_gain = v.vel.max(1e-6).powf(vel_exp);
             let mut tg = [0.0f64; N_TGT];
@@ -2800,9 +2855,10 @@ impl Synth {
                             let hd = (ps.hardness + tg[to + O_HARD]).clamp(0.0, 1.0);
                             let st = &mut v.phys[oi];
                             let friction = ps.exciter == Exciter::Friction;
+                            let hammer = ps.exciter == Exciter::Hammer;
                             let blown = matches!(ps.exciter, Exciter::Reed | Exciter::Jet | Exciter::Lips);
                             // excitation: a burst at each key-down; a bow lasts until key-up or the next key-down
-                            if v.t == v.seg_on && !friction && !blown {
+                            if v.t == v.seg_on && !friction && !blown && !hammer {
                                 for b in st.bursts.iter_mut().filter(|b| b.bow) {
                                     b.on = false;
                                 }
@@ -2823,7 +2879,7 @@ impl Synth {
                                 // a blown tube (Python: tube_wave); the jet's delay is the upper half of the line
                                 const HALF: u64 = PHYS_BUF as u64 / 2;
                                 const MASK: u64 = PHYS_BUF as u64 - 1;
-                                let buf = &mut strings[oi * PHYS_BUF..(oi + 1) * PHYS_BUF];
+                                let buf = &mut strings[oi * OSC_BUF..oi * OSC_BUF + PHYS_BUF];
                                 if v.t == 0 {
                                     buf.fill(0.0);
                                 }
@@ -2932,11 +2988,98 @@ impl Synth {
                                     }
                                 }
                                 buf[(i & bmask) as usize] = new;
+                            } else if hammer {
+                                // hammered strings, each split at the hammer (Python: hammer_string)
+                                const HALF: u64 = PHYS_BUF as u64 / 2;
+                                const HMASK: u64 = HALF - 1;
+                                let ns = ps.strings;
+                                let bufs = &mut strings[oi * OSC_BUF..(oi + 1) * OSC_BUF];
+                                if v.t == 0 {
+                                    bufs.fill(0.0);
+                                }
+                                let i = v.t;
+                                if i % PHYS_GRID == 0 && st.key != [f0, br, dm, pos] {
+                                    st.key = [f0, br, dm, pos];
+                                    let q = (192.0 * (f0 / 440.0).log2() + 0.5).floor() as i64;
+                                    if q != st.sq {
+                                        st.sq = q;
+                                        st.sa = stiff_coeff(440.0 * 2f64.powf(q as f64 / 192.0), ps.stiffness, sr);
+                                    }
+                                    let beta = pos.clamp(0.02, 0.5);
+                                    for j in 0..ns {
+                                        let f = f0 * ps.ratios[j];
+                                        let extra = if st.sa != 0.0 { STIFF_M as f64 * ap1_delay(st.sa, TAU * f / sr) } else { 0.0 };
+                                        let (n, c, b, p) = string_coeffs(f, ps.decay_s * dm, br, extra, sr);
+                                        let h = &mut st.hs[j];
+                                        (h.c, h.b, h.p) = (c, b, p);
+                                        h.nb = ((n as f64 * beta + 0.5).floor() as u64).max(1).min(HMASK);
+                                        h.nn = (n as u64).saturating_sub(h.nb).max(1).min(HMASK);
+                                    }
+                                }
+                                if v.t == v.seg_on {
+                                    let rel = f0 / 261.63;
+                                    let m = HAMMER_MASS * rel.sqrt() * sr / f0;
+                                    let t = HAMMER_T * rel.powf(-0.4);
+                                    let v0 = HAMMER_V.0 * (HAMMER_V.1 / HAMMER_V.0).powf(hd);
+                                    let k_lin = m * (PI / (t * sr)).powi(2);
+                                    let kk = k_lin * (m / k_lin).sqrt().powf(1.0 - HAMMER_P) / ns as f64;
+                                    let ys: f64 = st.hs[..ns].iter().map(|h| h.ys).sum();
+                                    st.hm = HammerState { xh: ys / ns as f64, vh: v0, m, kk, gain: ps.gain / v0, active: true };
+                                }
+                                // each string's wave at the bridge end (stiffness in that path)
+                                let mut ybr = [0.0; 3];
+                                for j in 0..ns {
+                                    let h = &mut st.hs[j];
+                                    let bb = &bufs[j * PHYS_BUF + HALF as usize..(j + 1) * PHYS_BUF];
+                                    let x0 = if i >= h.nb { bb[((i - h.nb) & HMASK) as usize] } else { 0.0 };
+                                    let x1 = if i > h.nb { bb[((i - h.nb - 1) & HMASK) as usize] } else { 0.0 };
+                                    h.ap = h.c * x0 + x1 - h.c * h.ap;
+                                    h.lp = h.b * h.ap + h.p * h.lp;
+                                    let mut y = h.lp;
+                                    if st.sa != 0.0 {
+                                        for mm in 0..STIFF_M {
+                                            let o = st.sa * y + h.sx[mm] - st.sa * h.sy[mm];
+                                            h.sx[mm] = y;
+                                            h.sy[mm] = o;
+                                            y = o;
+                                        }
+                                    }
+                                    ybr[j] = y;
+                                }
+                                let mean = ybr[..ns].iter().sum::<f64>() / ns as f64;
+                                let cpl = if ns > 1 { BRIDGE_COUPLING } else { 0.0 };
+                                let mut ftot = 0.0;
+                                let hm = st.hm;
+                                for j in 0..ns {
+                                    let h = &mut st.hs[j];
+                                    let (neck, bridge_buf) = bufs[j * PHYS_BUF..(j + 1) * PHYS_BUF].split_at_mut(HALF as usize);
+                                    let bridge = -(ybr[j] - cpl * mean);
+                                    let nut = if i >= h.nn { -neck[((i - h.nn) & HMASK) as usize] } else { 0.0 };
+                                    let mut f = 0.0;
+                                    if hm.active {
+                                        let comp = hm.xh - h.ys;
+                                        if comp > 0.0 {
+                                            let force = hm.kk * comp.powf(HAMMER_P);
+                                            ftot += force;
+                                            f = force / 2.0;
+                                        }
+                                    }
+                                    h.ys += bridge + nut + 2.0 * f;
+                                    neck[(i & HMASK) as usize] = bridge + f;
+                                    bridge_buf[(i & HMASK) as usize] = nut + f;
+                                }
+                                if st.hm.active {
+                                    st.hm.vh -= ftot / st.hm.m;
+                                    st.hm.xh += st.hm.vh;
+                                }
+                                let wn = 1.0 / STRING_WEIGHT[..ns].iter().map(|w| w * w).sum::<f64>().sqrt();
+                                let sum: f64 = (0..ns).map(|j| STRING_WEIGHT[j] * st.hs[j].lp).sum();
+                                s = sum * wn * st.hm.gain;
                             } else if friction {
                                 // a bowed string, split at the bow (Python: friction_string)
                                 const HALF: u64 = PHYS_BUF as u64 / 2;
                                 const HMASK: u64 = HALF - 1;
-                                let buf = &mut strings[oi * PHYS_BUF..(oi + 1) * PHYS_BUF];
+                                let buf = &mut strings[oi * OSC_BUF..oi * OSC_BUF + PHYS_BUF];
                                 if v.t == 0 {
                                     buf.fill(0.0);
                                 }
@@ -2976,7 +3119,7 @@ impl Synth {
                                 s = st.lp * ps.gain;
                             } else if ps.string {
                                 const MASK: u64 = PHYS_BUF as u64 - 1;
-                                let buf = &mut strings[oi * PHYS_BUF..(oi + 1) * PHYS_BUF];
+                                let buf = &mut strings[oi * OSC_BUF..oi * OSC_BUF + PHYS_BUF];
                                 if v.t == 0 {
                                     buf.fill(0.0); // a new voice starts with a still string
                                 }

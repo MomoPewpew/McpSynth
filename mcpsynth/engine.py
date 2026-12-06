@@ -1118,6 +1118,121 @@ def friction_string(osc: PhysicalOsc, fq: list, br: list, dm: list, ps: list, se
     return np.asarray(out)
 
 
+HAMMER_P = 2.5
+"""Felt: force = K x compression^HAMMER_P (stiffer the harder it is squeezed: louder = shorter contact = brighter)."""
+HAMMER_MASS = 0.05
+"""Hammer mass in string periods at middle C (wave impedance 1 per sample), x sqrt(f / 261.63): the treble's light
+strings meet relatively heavier hammers."""
+HAMMER_T = 0.0005
+"""At middle C, a felt this stiff would hold a linear contact this long (s) at hammer speed 1; x (f/261.63)^-0.4."""
+HAMMER_V = (0.25, 2.0)
+"""Hammer speed at hardness 0 and 1 (exponential between): the felt's nonlinearity makes faster = shorter = brighter."""
+HAMMER_GAIN = 8.0
+"""Output level per unit of hammer speed: near the pluck exciter's loudness at level_db 0."""
+BRIDGE_COUPLING = 0.0015
+"""Strings of one key share the bridge: their in-phase motion loses this much more per pass (it drives the
+soundboard), so it dies first and the strings' drift apart rings on: the piano's two-stage decay."""
+STRING_WEIGHT = (1.0, 0.75, 0.55)
+"""How strongly each of a key's strings reaches the bridge: never equal on a real piano, so their beating dips
+instead of cancelling (three equal strings 1.5 cents apart go silent every few seconds)."""
+
+
+def hammer_string(osc: PhysicalOsc, fq: list, br: list, dm: list, ps: list, segs: list, hd: list) -> np.ndarray:
+    """Hammered stiff strings: each of the key's `strings` (detuned by string_detune_cents) is split at the hammer.
+    Each key-down launches one felt hammer at all of them; each pushes it back by K/strings x compression^HAMMER_P
+    until it bounces off. Level is normalized by the hammer speed (velocity sets the level elsewhere); hardness =
+    a faster hammer, which the felt's nonlinearity makes brighter."""
+    n = len(fq)
+    S = osc.strings
+    det = [0.0] if S == 1 else [osc.string_detune_cents * (2 * j / (S - 1) - 1) / 2 for j in range(S)]
+    rat = [2 ** (d / 1200) for d in det]
+    wt = STRING_WEIGHT[:S]
+    wnorm = 1 / math.sqrt(sum(w * w for w in wt))  # the strings share the hammer's energy
+    half = PHYS_BUF // 2
+    mask = half - 1
+    nbuf = [[0.0] * half for _ in range(S)]
+    bbuf = [[0.0] * half for _ in range(S)]
+    ap, lp, ys = [0.0] * S, [0.0] * S, [0.0] * S
+    sx = [[0.0] * STIFF_M for _ in range(S)]
+    sy = [[0.0] * STIFF_M for _ in range(S)]
+    co = [None] * S
+    out = [0.0] * n
+    starts = {s0 for s0, _ in segs if s0 < n}
+    key = sq = None
+    sa = 0.0
+    xh = vh = 0.0
+    m = kk = 0.0
+    gain = 0.0
+    active = False
+    cpl = BRIDGE_COUPLING if S > 1 else 0.0
+    for i in range(n):
+        k = (fq[i], br[i], dm[i], ps[i]) if i % PHYS_GRID == 0 else key
+        if k != key:
+            key = k
+            q = _round(192 * math.log2(fq[i] / 440))
+            if q != sq:
+                sq = q
+                sa = stiff_coeff(440 * 2 ** (q / 192), osc.stiffness)
+            for j in range(S):
+                f = fq[i] * rat[j]
+                extra = STIFF_M * _ap1_delay(sa, TAU * f / SR) if sa else 0.0
+                N, c, b, p = string_coeffs(f, osc.decay_s * dm[i], br[i], extra)
+                beta = min(max(ps[i], 0.02), 0.5)
+                nb = min(max(1, _round(N * beta)), mask)
+                nn = min(max(1, N - nb), mask)
+                co[j] = (c, b, p, nb, nn)
+        if i in starts:
+            h = hd[i]
+            rel = fq[i] / 261.63
+            m = HAMMER_MASS * math.sqrt(rel) * SR / fq[i]
+            t = HAMMER_T * rel ** -0.4
+            v0 = HAMMER_V[0] * (HAMMER_V[1] / HAMMER_V[0]) ** h
+            # the felt: a linear spring with that contact time (T = pi sqrt(m/K)) at speed 1, bent into the power
+            # law around the compression it reaches there (sqrt(m/K)); shared by the strings
+            k_lin = m * (math.pi / (t * SR)) ** 2
+            kk = k_lin * math.sqrt(m / k_lin) ** (1 - HAMMER_P) / S
+            xh, vh, active = sum(ys) / S, v0, True
+            gain = HAMMER_GAIN / v0
+        # each string's wave arriving at the bridge end (stiffness in that path)
+        ybr = [0.0] * S
+        for j in range(S):
+            c, b, p, nb, nn = co[j]
+            bb = bbuf[j]
+            x0 = bb[(i - nb) & mask] if i >= nb else 0.0
+            x1 = bb[(i - nb - 1) & mask] if i > nb else 0.0
+            ap[j] = c * x0 + x1 - c * ap[j]
+            lp[j] = b * ap[j] + p * lp[j]
+            y = lp[j]
+            if sa:
+                xs, yy = sx[j], sy[j]
+                for mm in range(STIFF_M):
+                    o = sa * y + xs[mm] - sa * yy[mm]
+                    xs[mm], yy[mm] = y, o
+                    y = o
+            ybr[j] = y
+        mean = sum(ybr) / S
+        ftot = 0.0
+        for j in range(S):
+            c, b, p, nb, nn = co[j]
+            bridge = -(ybr[j] - cpl * mean)
+            nut = -nbuf[j][(i - nn) & mask] if i >= nn else 0.0
+            f = 0.0
+            if active:
+                comp = xh - ys[j]
+                if comp > 0:
+                    F = kk * comp ** HAMMER_P
+                    ftot += F
+                    f = F / 2  # into each direction
+            ys[j] += bridge + nut + 2 * f
+            nbuf[j][i & mask] = bridge + f
+            bbuf[j][i & mask] = nut + f
+        if active:
+            vh -= ftot / m
+            xh += vh
+        out[i] = sum(w * v for w, v in zip(wt, lp)) * wnorm * gain
+    return np.asarray(out)
+
+
 TUBE_AIR_HZ = 2500.0
 """Breath noise is lowpassed here: unfiltered, it hisses at 12-24 kHz while the tube starts."""
 TUBE_T = 0.02
@@ -1343,6 +1458,8 @@ def physical_wave(osc: PhysicalOsc, freq, segs: list, ords, seed: int, oi: int, 
     fq, br, dm, ps, hd = (np.asarray(v, dtype=np.float64).tolist() for v in (freq, bright, dmul, pos, hard))
     if osc.exciter == "friction":
         return body_filter(osc, friction_string(osc, fq, br, dm, ps, segs, ords, seed, oi, hd))
+    if osc.exciter == "hammer":
+        return body_filter(osc, hammer_string(osc, fq, br, dm, ps, segs, hd))
     if osc.model == "tube":
         return body_filter(osc, tube_wave(osc, fq, br, ps, segs, ords, seed, oi, hd))
     exc = _exciter(osc, n, segs, ords, seed, oi, freq, pos, hd).tolist()

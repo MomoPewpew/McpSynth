@@ -151,12 +151,18 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     `import_wavetable` from single-cycle or multi-frame WAVs). Presets stay self-contained JSON. Both engines
     build each note's frames from the harmonics below Nyquist, exactly like the built-ins; a single frame is
     doubled so every table morphs between at least two frames. Rust decodes base64 itself (no new dependency).
+18. **Physical hammer (done, first round):** exciter `hammer`: one felt hammer (mass, force = K x
+    compression^2.5) collides with up to 3 detuned strings per key (`strings`, `string_detune_cents`), each split at
+    the hammer like the friction bow, with the stiffness allpasses on the bridge side. The strings' in-phase
+    motion loses a little more per pass at the bridge (coupling) and they reach it unevenly, so the decay comes
+    in two stages instead of beating to silence. Hardness = hammer speed (0.25-2, felt nonlinearity = brighter);
+    level normalized by speed. Buffers: three PHYS_BUF lines per voice and oscillator (~25 MB per instance).
 
 ## Next (todo)
 
-- **Physical hammer (for a piano):** exciter `hammer`, a felt mass on a nonlinear spring (stiffer when
-  compressed harder) colliding with the string each sample, so contact time and brightness follow velocity. The
-  stiff string, soundboard and velocity → hardness are in place; tuned by ear, ideally against a recording.
+- **Piano fitting:** fit the hammer's constants (felt, mass, coupling, string weights) and a preset's
+  settings to recorded single notes (the Salamander grand): a fingerprint (partial frequencies, early partial
+  levels, per-partial decay, decay curve) and a scripted search over Rust renders.
 - **Granular from samples or live input:** the granular oscillator reads wavetables today; a sample (once the
   sampler settles how samples travel with presets) or the plugin's audio input could become grain sources.
 - **Sampler:** playing recorded audio. Presets would no longer be pure JSON: decide how samples travel with
