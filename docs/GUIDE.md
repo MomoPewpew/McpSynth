@@ -145,6 +145,20 @@ and basses often use 2, guitar-like or dramatic dives 7-12. The plugin also hono
 `type` lowpass | highpass | bandpass | notch; `slope_db` 12 | 24; `cutoff_hz` 20..20000 (2000);
 `resonance` 0..1 (0.1; ≥0.7 is a pronounced whistle); `drive_db` 0..36 (pre-filter saturation; raises loudness);
 `key_track` 0..1 (1 = cutoff follows the note relative to C4).
+More types:
+- `ladder`: a 4-pole transistor-ladder lowpass (always 24 dB). Rounder and fatter than `lowpass`, it loses a little
+  bass as resonance rises, growls with `drive_db`, and self-oscillates (whistles at the cutoff) near resonance 1.
+  The choice for acid, analog basses and leads.
+- `comb`: peaks at the cutoff and all its multiples: a tuned, metallic or plucked-string resonance. With
+  `key_track` 1 and cutoff 261.6 Hz (C4) it rings at the played note; resonance 0.8-0.95 = long ringing, noise into
+  it = a plucked string or flute. An LFO of ±0.02 oct on the cutoff = flanger-like motion. Lowest cutoff 48 Hz.
+- `formant`: a vowel filter: `vowel` 0..1 sweeps A → E → I → O → U (target `filterN.vowel`); `cutoff_hz` 2000 is the
+  natural voice, higher = smaller/childlike, lower = bigger; resonance sharpens the vowel. Saws and pulses talk best.
+- Filter FM (`ladder`, `comb`): `fm_from: N` lets oscillator N move the cutoff at audio rate, `fm_amount` octaves
+  (1; target `filterN.fm`). A silent sine at a fifth or octave = growls and metallic sidebands; keep it 0.3-2.
+Routing: `filter_routing` "series" (default: filter1 → filter2) or "parallel" (both hear the oscillators;
+`filter_mix` 0..1 blends them, 0.5 = average; target `filter_mix`). Parallel lowpass + highpass = a hollow,
+band-reject tone; formant + ladder with an LFO on `filter_mix` = a voice that morphs into a synth.
 
 ### Envelopes (`amp` hard-wired to volume; `env1`, `env2` free for modulation)
 `attack_s` (0.005), `decay_s` (0.3), `sustain` 0..1 linear (0.8), `release_s` (0.3).
@@ -186,6 +200,9 @@ Targets and the unit of `amount`:
 | `filterN.cutoff` | **octaves** (1.0 = doubles cutoff at full source) |
 | `filterN.resonance` | 0..1 units |
 | `filterN.drive` | dB, added to `drive_db` |
+| `filterN.vowel` | 0..1 (formant) |
+| `filterN.fm` | filter-FM depth, octaves (needs `fm_from`) |
+| `filter_mix` | 0..1 (parallel routing) |
 | `amp_env.attack`, `.decay`, `.release` (and `env1.*`, `env2.*`) | time **octaves**: +1 = twice as long, -1 = half. Read at key-down; not from envelope sources. `velocity → amp_env.attack -2` = hard notes snap, soft ones swell; `key → amp_env.decay -1` = high notes ring shorter, like a piano |
 | `lfoN.rate` | **octaves**: +1 = twice as fast. Retriggered LFOs: any non-LFO source (`env1 → lfo1.rate` = a wobble that speeds up); free LFOs: macros, mod_wheel, aftertouch only (a *Speed* knob) |
 | `amp.level` | dB (tremolo: lfo, -3..-6) |

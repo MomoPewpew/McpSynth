@@ -41,10 +41,12 @@ in a sentence or two how it got there.
 
   Each has unison (detune, stereo spread), its own pitch and pan, and optionally a fixed frequency and its own
   envelope. Oscillators can interact: hard sync (band-limited), ring modulation and cross FM.
-- **Filters**: up to 2 in series. Lowpass, highpass, bandpass or notch, at 12 or 24 dB, with resonance, drive and
-  key tracking.
+- **Filters**: up to 2, in series or parallel (blendable). Lowpass, highpass, bandpass or notch at 12 or 24 dB,
+  a self-oscillating transistor-ladder lowpass, a tuned comb and a vowel (formant) filter, with resonance, drive,
+  key tracking and audio-rate filter FM.
 - **Modulation**:
-  - Sources: the amp envelope plus 2 free envelopes; 4 LFOs; velocity, key tracking and per-note random.
+  - Sources: the amp envelope plus 2 free envelopes (with delay, hold, attack curve and looping); 4 LFOs; velocity,
+    key tracking and per-note random.
   - LFO shapes: sine, triangle, saw, square, sample & hold, smooth random. LFOs can sync to tempo (locked to your
     song's bars), retrigger per note and fade in.
   - A mod matrix routes the sources to pitch, oscillator levels and pans, wavetable position, pulse width, FM index,

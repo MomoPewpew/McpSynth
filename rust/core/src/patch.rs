@@ -171,8 +171,17 @@ pub struct Filter {
     pub drive_db: f32,
     #[serde(default)]
     pub key_track: f32,
+    /// formant only: A (0) .. U (1)
+    #[serde(default)]
+    pub vowel: f32,
+    /// ladder/comb: oscillator (from 1) moving the cutoff at audio rate
+    #[serde(default)]
+    pub fm_from: Option<usize>,
+    #[serde(default = "one")]
+    pub fm_amount: f32,
 }
 default_fn!(lowpass, String, "lowpass".into());
+default_fn!(series, String, "series".into());
 default_fn!(slope24, u32, 24);
 default_fn!(cut2000, f32, 2000.0);
 default_fn!(res01, f32, 0.1);
@@ -369,6 +378,10 @@ pub struct Patch {
     pub oscillators: Vec<Oscillator>,
     #[serde(default)]
     pub filters: Vec<Filter>,
+    #[serde(default = "series")]
+    pub filter_routing: String,
+    #[serde(default = "half")]
+    pub filter_mix: f32,
     #[serde(default)]
     pub voice: Voice,
     #[serde(default)]

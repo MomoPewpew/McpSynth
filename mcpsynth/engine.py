@@ -192,14 +192,122 @@ def biquad_mod(x: np.ndarray, kind: str, fc, q, sr: int = SR, offset: int = 0) -
     return y
 
 
-def apply_filter(x: np.ndarray, kind: str, slope: int, fc, res, drive_db: float, sr: int = SR, offset: int = 0) -> np.ndarray:
+def _drive(x: np.ndarray, drive_db) -> np.ndarray:
+    """Pre-filter tanh saturation (drive_db scalar or per sample)."""
     if isinstance(drive_db, np.ndarray):  # modulated drive, per sample
         d = np.clip(drive_db, 0, 48)
         g = db(d)
-        x = np.where(d > 0, np.tanh(g * x) / np.tanh(g), x)
-    elif drive_db > 0:
+        return np.where(d > 0, np.tanh(g * x) / np.tanh(g), x)
+    if drive_db > 0:
         g = db(min(drive_db, 48))
-        x = np.tanh(g * x) / np.tanh(g)
+        return np.tanh(g * x) / np.tanh(g)
+    return x
+
+
+LADDER_MAX_K = 4.2
+"""Ladder feedback at resonance 1: it self-oscillates from k = 4 (resonance ~0.95) up."""
+LADDER_COMP = 0.5
+"""A ladder loses bass as resonance rises (passband gain 1/(1+k)); the input is raised by 1 + LADDER_COMP*k."""
+
+
+def ladder_filter(x: np.ndarray, fc, res) -> np.ndarray:
+    """4-pole transistor-ladder lowpass: four zero-delay-feedback one-poles, the feedback solved each sample, and a
+    tanh where the feedback meets the input (it growls when pushed and self-oscillates near resonance 1).
+    Per sample: the cutoff can move at audio rate (filter FM)."""
+    import math
+
+    n = x.shape[-1]
+    fc = np.broadcast_to(np.asarray(fc, dtype=np.float64), (n,)).tolist()
+    k_ = np.broadcast_to(LADDER_MAX_K * np.clip(res, 0, 1), (n,)).tolist()
+    out = np.empty_like(x)
+    for ch in range(x.shape[0]):
+        xs = x[ch].tolist()
+        ys = [0.0] * n
+        s1 = s2 = s3 = s4 = 0.0
+        for i in range(n):
+            g = math.tan(math.pi * min(fc[i], 0.45 * SR) / SR)
+            G = g / (1 + g)
+            k = k_[i]
+            b = 1 - G
+            S = G * G * G * b * s1 + G * G * b * s2 + G * b * s3 + b * s4
+            u = math.tanh((xs[i] * (1 + LADDER_COMP * k) - k * S) / (1 + k * G * G * G * G))
+            v = (u - s1) * G
+            y1 = v + s1
+            s1 = y1 + v
+            v = (y1 - s2) * G
+            y2 = v + s2
+            s2 = y2 + v
+            v = (y2 - s3) * G
+            y3 = v + s3
+            s3 = y3 + v
+            v = (y3 - s4) * G
+            y4 = v + s4
+            s4 = y4 + v
+            ys[i] = y4
+        out[ch] = ys
+    return out
+
+
+COMB_MIN_HZ = 48.0
+COMB_MAX_DELAY = 2047
+
+
+def comb_filter(x: np.ndarray, fc, res) -> np.ndarray:
+    """Feedback comb: peaks at fc and its multiples (a tuned, metallic resonance). Delay = 1/fc, read with linear
+    interpolation; feedback = 0.95 x resonance; output scaled to keep the average level."""
+    import math
+
+    n = x.shape[-1]
+    dl = np.minimum(SR / np.broadcast_to(np.asarray(fc, dtype=np.float64), (n,)), COMB_MAX_DELAY).tolist()
+    fb_ = np.broadcast_to(0.95 * np.clip(res, 0, 1), (n,)).tolist()
+    out = np.empty_like(x)
+    for ch in range(x.shape[0]):
+        xs = x[ch].tolist()
+        ys = [0.0] * n
+        for i in range(n):
+            p = i - dl[i]
+            j = math.floor(p)
+            fr = p - j
+            a = ys[j] if j >= 0 else 0.0
+            b = ys[j + 1] if j + 1 >= 0 else 0.0
+            fb = fb_[i]
+            ys[i] = xs[i] + fb * (a * (1 - fr) + b * fr)
+        y = np.array(ys)
+        out[ch] = y * np.sqrt(1 - np.asarray(fb_) ** 2)
+    return out
+
+
+VOWELS = np.array([  # formant frequencies (Hz) of A, E, I, O, U
+    [730, 1090, 2440],
+    [530, 1840, 2480],
+    [270, 2290, 3010],
+    [570, 840, 2410],
+    [300, 870, 2240],
+], dtype=np.float64)
+FORMANT_GAINS = (6.0, 3.6, 1.8)
+FORMANT_REF_HZ = 2000.0
+"""cutoff_hz at which a formant filter sits at the natural vowel (the filter default): higher = smaller voice."""
+
+
+def vowel_formants(vowel) -> np.ndarray:
+    """(3,) or (3, N) formant frequencies at vowel position 0..1 (linear between neighbouring vowels)."""
+    v = np.clip(np.asarray(vowel, dtype=np.float64), 0, 1) * (len(VOWELS) - 1)
+    i = np.minimum(np.floor(v).astype(np.int64), len(VOWELS) - 2)
+    f = v - i
+    return (VOWELS[i] * (1 - f)[..., None] + VOWELS[i + 1] * f[..., None]).T
+
+
+def formant_filter(x: np.ndarray, shift, vowel, res, sr: int = SR, offset: int = 0) -> np.ndarray:
+    """Three parallel band-passes at the vowel's formants (x shift: cutoff_hz / FORMANT_REF_HZ), Q 4..20 by resonance."""
+    n = x.shape[-1]
+    fr = np.broadcast_to(vowel_formants(np.broadcast_to(vowel, (n,))), (3, n))
+    shift = np.broadcast_to(shift, (n,))
+    q = 4 + 16 * np.clip(res, 0, 1)
+    return sum(g * biquad_mod(x, "bandpass", fr[k] * shift, q, sr, offset) for k, g in enumerate(FORMANT_GAINS))
+
+
+def apply_filter(x: np.ndarray, kind: str, slope: int, fc, res, drive_db: float, sr: int = SR, offset: int = 0) -> np.ndarray:
+    x = _drive(x, drive_db)
     res = np.clip(res, 0, 1)
     if slope == 12:
         return biquad_mod(x, kind, fc, 0.707 + res ** 2 * 24, sr, offset)
@@ -589,12 +697,30 @@ def render_voice(patch: Patch, plan: VoicePlan, vi: int, global_lfos: list, bpm:
             out[1] += sig * gr
 
     key_oct = sources["key"]
+    dry = out
+    filtered = []
     for fi, f in enumerate(patch.filters):
         fk = f"filter{fi + 1}"
         cutoff = f.cutoff_hz * 2 ** (f.key_track * key_oct + mods.get(f"{fk}.cutoff", n))
+        if f.fm_from:  # filter FM: the oscillator moves the cutoff every sample
+            cutoff = cutoff * 2 ** (np.clip(f.fm_amount + mods.get(f"{fk}.fm", n), 0, 16) * raw[f.fm_from - 1])
         res = f.resonance + mods.get(f"{fk}.resonance", n)
         drive = f.drive_db + mods.get(f"{fk}.drive", n)
-        out = apply_filter(out, f.type, f.slope_db, np.clip(cutoff, 20, 20000), res, drive, SR, plan.start)
+        x = dry if patch.filter_routing == "parallel" else out
+        if f.type == "ladder":
+            y = ladder_filter(_drive(x, drive), np.clip(cutoff, 20, 20000), res)
+        elif f.type == "comb":
+            y = comb_filter(_drive(x, drive), np.clip(cutoff, COMB_MIN_HZ, 20000), res)
+        elif f.type == "formant":
+            vowel = f.vowel + mods.get(f"{fk}.vowel", n)
+            y = formant_filter(_drive(x, drive), np.clip(cutoff, 20, 20000) / FORMANT_REF_HZ, vowel, res, SR, plan.start)
+        else:
+            y = apply_filter(x, f.type, f.slope_db, np.clip(cutoff, 20, 20000), res, drive, SR, plan.start)
+        filtered.append(y)
+        out = y
+    if patch.filter_routing == "parallel" and len(filtered) == 2:
+        m = np.clip(patch.filter_mix + mods.get("filter_mix", n), 0, 1)
+        out = filtered[0] * (1 - m) + filtered[1] * m
 
     vel_gain = plan.vel ** (2 * patch.master.velocity_sensitivity)
     amp = sources["amp_env"] * vel_gain * db(mods.get("amp.level", n))
@@ -713,8 +839,13 @@ def render(patch: Patch, notes: list[Note], tempo_bpm: float = 120.0, controller
         mix = np.stack([mid + side, mid - side])
     mix *= db(patch.master.level_db)
 
-    # trim trailing silence (below -90 dBFS), but never before the last note-off
+    return trim_tail(mix, notes).astype(np.float32)
+
+
+def trim_tail(mix: np.ndarray, notes: list[Note]) -> np.ndarray:
+    """Cut trailing silence (below -90 dBFS), but never before the last note-off."""
+    note_end = max(nt.start + nt.dur for nt in notes)
     env = np.max(np.abs(mix), axis=0)
     loud = np.nonzero(env > db(-90))[0]
     end = max(int(note_end * SR), (loud[-1] + int(0.05 * SR)) if len(loud) else 0)
-    return mix[:, :min(end, total)].astype(np.float32)
+    return mix[:, :min(end, mix.shape[1])]

@@ -107,3 +107,36 @@ def test_envelope_delay_hold_loop():
     peaks = np.nonzero((x[1:-1] >= 0.999) & (np.diff(x)[:-1] >= 0))[0]
     assert len(np.unique(peaks // 100)) >= 3
     assert x[1600] < x[1499]  # released
+
+
+def test_filter_validation():
+    with pytest.raises(ValueError, match="ladder and comb"):
+        Patch.model_validate({"oscillators": [{"type": "va"}], "filters": [{"type": "lowpass", "fm_from": 1}]})
+    with pytest.raises(ValueError, match="needs filter_routing 'parallel'"):
+        Patch.model_validate({"oscillators": [{"type": "va"}], "filters": [{}, {}],
+                              "modulation": [{"source": "velocity", "target": "filter_mix", "amount": 0.3}]})
+    with pytest.raises(ValueError, match="supports|support"):
+        Patch.model_validate({"oscillators": [{"type": "va"}], "filters": [{"type": "ladder"}],
+                              "modulation": [{"source": "velocity", "target": "filter1.vowel", "amount": 0.3}]})
+
+
+def test_comb_rings_at_its_cutoff():
+    # a 220 Hz saw through a 330 Hz comb: harmonics on the comb's peaks (660 Hz) rise against those between (440 Hz)
+    saw = [{"type": "va", "wave": "saw", "random_phase": False}]
+    def ratio_db(x):
+        X = np.abs(np.fft.rfft(x * np.hanning(len(x))))
+        b = lambda f: X[int(f * len(x) / engine.SR) - 3:int(f * len(x) / engine.SR) + 4].max()
+        return 20 * np.log10(b(660) / b(440))
+    gain = ratio_db(render(saw, filters=[{"type": "comb", "cutoff_hz": 330, "resonance": 0.9}])) - ratio_db(render(saw))
+    assert gain > 15
+
+
+def test_ladder_self_oscillates_near_full_resonance():
+    # the oscillator stops after 50 ms (its own envelope) but the note stays open: the ladder keeps whistling
+    p = Patch.model_validate({"oscillators": [{"type": "va", "wave": "saw", "amp_env": {"attack_s": 0.001, "decay_s": 0.05, "sustain": 0}}],
+                              "filters": [{"type": "ladder", "cutoff_hz": 1000, "resonance": 1.0}],
+                              "envelopes": {"amp": {"attack_s": 0.001, "sustain": 1}}})
+    x = engine.render(p, [Note(note=45, start=0, dur=1.0, vel=1)])[0]
+    tail = x[int(0.6 * engine.SR):int(0.9 * engine.SR)]
+    X = np.abs(np.fft.rfft(tail * np.hanning(len(tail))))
+    assert abs(np.argmax(X) * engine.SR / len(tail) - 1000) < 150 and np.sqrt(np.mean(tail ** 2)) > 0.01

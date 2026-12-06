@@ -1,4 +1,4 @@
-//! mcpsynth-render <patch.json> <notes.json> <out.wav> [seconds] [sample_rate] [controllers.json]
+//! mcpsynth-render <patch.json> <notes.json> <out.wav> [seconds] [sample_rate] [controllers.json] [tempo_bpm]
 //! Offline render with the real-time engine; used by the golden tests against the Python reference.
 use mcpsynth_core::{render, Controllers, Note, Patch};
 use std::io::Write;
@@ -17,7 +17,8 @@ fn main() {
         .get(6)
         .map(|f| serde_json::from_str(&std::fs::read_to_string(f).expect("read controllers")).expect("parse controllers"))
         .unwrap_or_default();
-    let (l, r) = render(patch, &notes, sr, secs, ctl);
+    let tempo: f64 = a.get(7).and_then(|s| s.parse().ok()).unwrap_or(120.0);
+    let (l, r) = render(patch, &notes, sr, secs, ctl, tempo);
     // 32-bit float WAV
     let n = l.len() as u32;
     let data_len = n * 8;

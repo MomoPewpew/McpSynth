@@ -67,11 +67,24 @@ const O_RING: usize = 8;
 const O_DET: usize = 9;
 const OSC_T: usize = 10;
 const T_FILTER: usize = T_OSC + MAX_OSCS * OSC_T; // + filter * FILT_T + (0 cutoff | 1 resonance | 2 drive)
-const FILT_T: usize = 3;
+const FILT_T: usize = 5; // cutoff, resonance, drive, vowel, fm
 /// envelope times: + envelope (0 amp, 1 env1, 2 env2) * 3 + (0 attack | 1 decay | 2 release)
 const T_ENVT: usize = T_FILTER + MAX_FILTERS * FILT_T;
 const T_LFO_RATE: usize = T_ENVT + 9; // + lfo
-const N_TGT: usize = T_LFO_RATE + MAX_LFOS;
+const T_FILTER_MIX: usize = T_LFO_RATE + MAX_LFOS;
+const N_TGT: usize = T_FILTER_MIX + 1;
+/// Comb filters: lowest cutoff, longest delay (samples). Python: COMB_MIN_HZ, COMB_MAX_DELAY.
+const COMB_MIN_HZ: f64 = 48.0;
+const COMB_MAX_DELAY: f64 = 2047.0;
+const COMB_BUF: usize = 2048;
+/// A ladder's input rises by 1 + LADDER_COMP * k with resonance (Python: LADDER_COMP).
+const LADDER_COMP: f64 = 0.5;
+/// Ladder feedback at resonance 1 (Python: LADDER_MAX_K): self-oscillates from k = 4.
+const LADDER_MAX_K: f64 = 4.2;
+/// Formant frequencies of A, E, I, O, U and the bands' gains; cutoff_hz of the natural vowel (Python: VOWELS ...).
+const VOWELS: [[f64; 3]; 5] = [[730.0, 1090.0, 2440.0], [530.0, 1840.0, 2480.0], [270.0, 2290.0, 3010.0], [570.0, 840.0, 2410.0], [300.0, 870.0, 2240.0]];
+const FORMANT_GAINS: [f64; 3] = [6.0, 3.6, 1.8];
+const FORMANT_REF_HZ: f64 = 2000.0;
 /// A looping envelope restarts its attack where its decay has gone 99% of the way (Python: ENV_LOOP_LEVEL).
 const ENV_LOOP_LEVEL: f64 = 0.010051835744633586; // exp(-4.6)
 
@@ -195,11 +208,19 @@ fn env_next(e: &Envelope, scale: [f64; 3], run: &mut EnvRun, t: u64, off: Option
             return run.rel_level * run.r;
         }
     }
+    let s = e.sustain as f64;
+    if run.decaying && !e.looping {
+        // settled into the decay: nothing but the recurrence until key-up
+        run.e *= run.step_d;
+        if run.e < TINY {
+            run.e = 0.0;
+        }
+        return s + (1.0 - s) * run.e;
+    }
     let ts = t as f64 / sr;
     if ts < e.delay_s as f64 {
         return start;
     }
-    let s = e.sustain as f64;
     let h = e.hold_s as f64;
     let mut u = ts - run.cyc;
     if e.looping {
@@ -282,6 +303,14 @@ struct CompiledOsc {
 const FM_FEEDBACK_SCALE: f64 = 2.5;
 
 #[derive(Clone, Copy, PartialEq)]
+enum FilterMode {
+    Biquad,
+    Ladder,
+    Comb,
+    Formant,
+}
+
+#[derive(Clone, Copy, PartialEq)]
 enum FilterKind {
     Lowpass,
     Highpass,
@@ -297,6 +326,11 @@ struct CompiledFilter {
     drive: Option<f64>,
     drive_db: f64,
     key_track: f64,
+    mode: FilterMode,
+    vowel: f64,
+    /// filter FM source oscillator (0-based) and depth (octaves)
+    fm_from: Option<usize>,
+    fm_amount: f64,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -367,6 +401,10 @@ pub struct CompiledPatch {
     /// some route changes this envelope's times (amp, env1, env2) / this LFO's rate
     env_time_modded: [bool; 3],
     lfo_rate_modded: [bool; MAX_LFOS],
+    any_retrig_rate: bool,
+    /// both filters hear the oscillators; outputs blended by filter_mix
+    parallel: bool,
+    filter_mix: f64,
     env1: Option<Envelope>,
     env2: Option<Envelope>,
     /// effect chain with its buffers (a new patch starts with fresh, silent effects)
@@ -445,6 +483,9 @@ fn parse_source(s: &str) -> Option<usize> {
 }
 
 fn parse_target(t: &str) -> Option<usize> {
+    if t == "filter_mix" {
+        return Some(T_FILTER_MIX);
+    }
     match t {
         "pitch" => return Some(T_PITCH),
         "amp.level" => return Some(T_AMP_LEVEL),
@@ -481,6 +522,8 @@ fn parse_target(t: &str) -> Option<usize> {
             "cutoff" => 0,
             "resonance" => 1,
             "drive" => 2,
+            "vowel" => 3,
+            "fm" => 4,
             _ => return None,
         };
         return Some(T_FILTER + (i - 1) * FILT_T + k);
@@ -649,9 +692,7 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
             oscs[src].is_source = true;
         }
     }
-    for o in oscs.iter_mut() {
-        o.plain = o.audible && !o.is_source && o.fm_from.is_none() && o.ring_with.is_none() && o.sync_to.is_none();
-    }
+
 
     let filters = patch
         .filters
@@ -670,8 +711,28 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
             drive: (f.drive_db > 0.0).then(|| db((f.drive_db as f64).min(48.0))),
             drive_db: f.drive_db as f64,
             key_track: f.key_track as f64,
+            mode: match f.kind.as_str() {
+                "ladder" => FilterMode::Ladder,
+                "comb" => FilterMode::Comb,
+                "formant" => FilterMode::Formant,
+                _ => FilterMode::Biquad,
+            },
+            vowel: f.vowel as f64,
+            fm_from: f
+                .fm_from
+                .filter(|&k| (1..=patch.oscillators.len().min(MAX_OSCS)).contains(&k) && matches!(f.kind.as_str(), "ladder" | "comb"))
+                .map(|k| k - 1),
+            fm_amount: f.fm_amount as f64,
         })
-        .collect();
+        .collect::<Vec<_>>();
+    for f in &filters {
+        if let Some(k) = f.fm_from {
+            oscs[k].is_source = true;
+        }
+    }
+    for o in oscs.iter_mut() {
+        o.plain = o.audible && !o.is_source && o.fm_from.is_none() && o.ring_with.is_none() && o.sync_to.is_none();
+    }
 
     let lfos = patch
         .lfos
@@ -732,6 +793,7 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
 
     let v = &patch.voice;
     let unsupported = patch.unsupported();
+    let any_retrig_rate = lfos.iter().enumerate().any(|(i, l)| l.retrigger && modded[T_LFO_RATE + i]);
     let mut cp = CompiledPatch {
         oscs,
         filters,
@@ -744,6 +806,9 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
         glide_always: v.glide_mode == "always",
         env_time_modded: std::array::from_fn(|e| modded[T_ENVT + e * 3..T_ENVT + e * 3 + 3].iter().any(|&m| m)),
         lfo_rate_modded: std::array::from_fn(|i| modded[T_LFO_RATE + i]),
+        any_retrig_rate,
+        parallel: patch.filter_routing == "parallel",
+        filter_mix: patch.filter_mix as f64,
         env1: patch.envelopes.env1.clone(),
         env2: patch.envelopes.env2.clone(),
         fx: patch.fx.iter().take(8).map(|e| Fx::new(e, sr as f64)).collect(),
@@ -862,10 +927,21 @@ impl Pink {
 }
 
 /// One filter of one voice: up to two biquad stages, stereo, direct form II transposed (as scipy's lfilter).
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct FilterState {
-    coeffs: [[f64; 5]; 2],
-    z: [[[f64; 2]; 2]; 2], // [stage][channel][state]
+    coeffs: [[f64; 5]; 3],
+    z: [[[f64; 2]; 2]; 3], // [stage][channel][state]
+    /// ladder: the four one-poles' states per channel
+    ladder: [[f64; 4]; 2],
+}
+
+/// Comb filter output history: [filter][channel], one per voice (kept outside Voice: it's big).
+type CombBufs = [[[f32; COMB_BUF]; 2]; MAX_FILTERS];
+
+impl Default for FilterState {
+    fn default() -> Self {
+        Self { coeffs: [[0.0; 5]; 3], z: [[[0.0; 2]; 2]; 3], ladder: [[0.0; 4]; 2] }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -973,6 +1049,7 @@ impl Rng {
 pub struct Synth {
     sr: f32,
     voices: Vec<Voice>,
+    combs: Vec<CombBufs>,
     patch: Option<Box<CompiledPatch>>,
     /// absolute sample clock (free-running LFOs, filter update grid)
     clock: u64,
@@ -1020,6 +1097,7 @@ impl Synth {
         Self {
             sr,
             voices: vec![Voice::default(); max_voices.max(1)],
+            combs: vec![[[[0.0; COMB_BUF]; 2]; MAX_FILTERS]; max_voices.max(1)],
             patch: None,
             clock: 0,
             age_counter: 0,
@@ -1485,7 +1563,7 @@ impl Synth {
                 glfo[li][i - c0] = lfo_value(l, ph, lfo_edges[li], seed, li, GLOBAL);
             }
         }
-        for v in self.voices.iter_mut().filter(|v| v.active) {
+        for (v, combs) in self.voices.iter_mut().zip(self.combs.iter_mut()).filter(|(v, _)| v.active) {
             let vel_gain = v.vel.max(1e-6).powf(vel_exp);
             let mut tg = [0.0f64; N_TGT];
             for i in c0..c1 {
@@ -1565,7 +1643,7 @@ impl Synth {
                 for r in &p.routes {
                     tg[r.tgt] += r.value(&src);
                 }
-                for (li, l) in p.lfos.iter().enumerate() {
+                for (li, l) in p.lfos.iter().enumerate().filter(|_| p.any_retrig_rate) {
                     if l.retrigger && p.lfo_rate_modded[li] {
                         v.lfo_ph[li] += lfo_rates[li] * 2f64.powf(tg[T_LFO_RATE + li].clamp(-8.0, 8.0)) / sr;
                     }
@@ -1778,23 +1856,50 @@ impl Synth {
                     }
                 }
 
-                // filters in series; coefficients follow modulation at the voice start and every 64 absolute samples
+                // filters (in series, or in parallel blended by filter_mix). Biquad coefficients follow modulation
+                // at the voice start and every 64 absolute samples; ladder and comb filters every sample.
                 let update = v.t == 0 || abs % FILTER_BLOCK == 0;
+                let dry = [l, r];
+                let mut outs = [[0.0f64; 2]; MAX_FILTERS];
                 for (fi, f) in p.filters.iter().enumerate() {
                     let st = &mut v.filters[fi];
+                    let tf = T_FILTER + fi * FILT_T;
+                    let res = (f.resonance + tg[tf + 1]).clamp(0.0, 1.0);
+                    let per_sample = matches!(f.mode, FilterMode::Ladder | FilterMode::Comb);
+                    let mut cutoff = 0.0;
+                    if update || per_sample {
+                        cutoff = f.cutoff_hz * 2f64.powf(f.key_track * src[S_KEY] + tg[tf]);
+                        if let Some(k) = f.fm_from {
+                            cutoff *= 2f64.powf((f.fm_amount + tg[tf + 4]).clamp(0.0, 16.0) * osig[k]);
+                        }
+                        let lo = if f.mode == FilterMode::Comb { COMB_MIN_HZ } else { 20.0 };
+                        cutoff = cutoff.clamp(lo, 20000.0);
+                    }
                     if update {
-                        let tf = T_FILTER + fi * FILT_T;
-                        let cutoff = (f.cutoff_hz * 2f64.powf(f.key_track * src[S_KEY] + tg[tf])).clamp(20.0, 20000.0);
-                        let res = (f.resonance + tg[tf + 1]).clamp(0.0, 1.0);
-                        if f.slope24 {
-                            st.coeffs[0] = biquad(f.kind, cutoff, 0.541, sr);
-                            st.coeffs[1] = biquad(f.kind, cutoff, 1.307 + res * res * 22.0, sr);
-                        } else {
-                            st.coeffs[0] = biquad(f.kind, cutoff, 0.707 + res * res * 24.0, sr);
+                        match f.mode {
+                            FilterMode::Biquad => {
+                                if f.slope24 {
+                                    st.coeffs[0] = biquad(f.kind, cutoff, 0.541, sr);
+                                    st.coeffs[1] = biquad(f.kind, cutoff, 1.307 + res * res * 22.0, sr);
+                                } else {
+                                    st.coeffs[0] = biquad(f.kind, cutoff, 0.707 + res * res * 24.0, sr);
+                                }
+                            }
+                            FilterMode::Formant => {
+                                let vw = (f.vowel + tg[tf + 3]).clamp(0.0, 1.0) * 4.0;
+                                let vi = (vw.floor() as usize).min(3);
+                                let fr = vw - vi as f64;
+                                let shift = cutoff / FORMANT_REF_HZ;
+                                let q = 4.0 + 16.0 * res;
+                                for k in 0..3 {
+                                    let fk = VOWELS[vi][k] * (1.0 - fr) + VOWELS[vi + 1][k] * fr;
+                                    st.coeffs[k] = biquad(FilterKind::Bandpass, fk * shift, q, sr);
+                                }
+                            }
+                            _ => {}
                         }
                     }
-                    let mut x = [l, r];
-                    let tf = T_FILTER + fi * FILT_T;
+                    let mut x = if p.parallel { dry } else { [l, r] };
                     let drive = if p.modded[tf + 2] {
                         let d = (f.drive_db + tg[tf + 2]).clamp(0.0, 48.0);
                         (d > 0.0).then(|| db(d))
@@ -1805,18 +1910,74 @@ impl Synth {
                         let norm = g.tanh();
                         x = [(g * x[0]).tanh() / norm, (g * x[1]).tanh() / norm];
                     }
-                    for stage in 0..(if f.slope24 { 2 } else { 1 }) {
-                        let c = st.coeffs[stage];
-                        for (ch, xc) in x.iter_mut().enumerate() {
-                            let z = &mut st.z[stage][ch];
-                            let y = c[0] * *xc + z[0];
-                            z[0] = c[1] * *xc - c[3] * y + z[1];
-                            z[1] = c[2] * *xc - c[4] * y;
-                            *xc = y;
+                    let biq = |c: [f64; 5], z: &mut [f64; 2], xc: f64| {
+                        let y = c[0] * xc + z[0];
+                        z[0] = c[1] * xc - c[3] * y + z[1];
+                        z[1] = c[2] * xc - c[4] * y;
+                        y
+                    };
+                    match f.mode {
+                        FilterMode::Biquad => {
+                            for stage in 0..(if f.slope24 { 2 } else { 1 }) {
+                                let c = st.coeffs[stage];
+                                for (ch, xc) in x.iter_mut().enumerate() {
+                                    *xc = biq(c, &mut st.z[stage][ch], *xc);
+                                }
+                            }
+                        }
+                        FilterMode::Formant => {
+                            for (ch, xc) in x.iter_mut().enumerate() {
+                                let mut y = 0.0;
+                                for k in 0..3 {
+                                    y += FORMANT_GAINS[k] * biq(st.coeffs[k], &mut st.z[k][ch], *xc);
+                                }
+                                *xc = y;
+                            }
+                        }
+                        FilterMode::Ladder => {
+                            let g = (std::f64::consts::PI * cutoff.min(0.45 * sr) / sr).tan();
+                            let gg = g / (1.0 + g);
+                            let k = LADDER_MAX_K * res;
+                            let b = 1.0 - gg;
+                            for (ch, xc) in x.iter_mut().enumerate() {
+                                let s4 = &mut st.ladder[ch];
+                                let sum = gg * gg * gg * b * s4[0] + gg * gg * b * s4[1] + gg * b * s4[2] + b * s4[3];
+                                let mut y = ((*xc * (1.0 + LADDER_COMP * k) - k * sum) / (1.0 + k * gg * gg * gg * gg)).tanh();
+                                for s in s4.iter_mut() {
+                                    let vv = (y - *s) * gg;
+                                    y = vv + *s;
+                                    *s = y + vv;
+                                }
+                                *xc = y;
+                            }
+                        }
+                        FilterMode::Comb => {
+                            let dl = (sr / cutoff).min(COMB_MAX_DELAY);
+                            let fb = 0.95 * res;
+                            let pos = v.t as f64 - dl;
+                            let j = pos.floor();
+                            let fr = pos - j;
+                            let w = (v.t % COMB_BUF as u64) as usize;
+                            if v.t == 0 {
+                                combs[fi] = [[0.0; COMB_BUF]; 2]; // a new voice starts with silence
+                            }
+                            for (ch, xc) in x.iter_mut().enumerate() {
+                                let buf = &mut combs[fi][ch];
+                                let read = |jj: f64| if jj >= 0.0 { buf[(jj as u64 % COMB_BUF as u64) as usize] as f64 } else { 0.0 };
+                                let y = *xc + fb * (read(j) * (1.0 - fr) + read(j + 1.0) * fr);
+                                buf[w] = y as f32;
+                                *xc = y * (1.0 - fb * fb).sqrt();
+                            }
                         }
                     }
+                    outs[fi] = x;
                     l = x[0];
                     r = x[1];
+                }
+                if p.parallel && p.filters.len() == 2 {
+                    let m = (p.filter_mix + tg[T_FILTER_MIX]).clamp(0.0, 1.0);
+                    l = outs[0][0] * (1.0 - m) + outs[1][0] * m;
+                    r = outs[0][1] * (1.0 - m) + outs[1][1] * m;
                 }
 
                 // amp: envelope, velocity, amp mods
@@ -1940,7 +2101,7 @@ pub fn note_number(v: &serde_json::Value) -> Option<u8> {
 
 /// Offline render with the real-time engine (for golden tests against the Python reference).
 /// Events are fed exactly like Python's `note_events`: notes in start order, note-offs first at equal samples.
-pub fn render(patch: Patch, notes: &[Note], sr: f32, seconds: f64, controllers: Controllers) -> (Vec<f32>, Vec<f32>) {
+pub fn render(patch: Patch, notes: &[Note], sr: f32, seconds: f64, controllers: Controllers, tempo_bpm: f64) -> (Vec<f32>, Vec<f32>) {
     let total = (seconds * sr as f64) as usize;
     let mut sorted: Vec<&Note> = notes.iter().collect();
     sorted.sort_by(|a, b| a.start.partial_cmp(&b.start).unwrap_or(std::cmp::Ordering::Equal));
@@ -1954,6 +2115,7 @@ pub fn render(patch: Patch, notes: &[Note], sr: f32, seconds: f64, controllers: 
     }
     events.sort_by_key(|e| (e.0, e.1)); // offs before ons at the same sample
     let mut synth = Synth::new(sr, 64);
+    synth.set_tempo(tempo_bpm);
     synth.set_patch(Box::new(compile(patch, sr)));
     synth.set_controllers_now(controllers);
     let (mut l, mut r) = (vec![0.0f32; total], vec![0.0f32; total]);

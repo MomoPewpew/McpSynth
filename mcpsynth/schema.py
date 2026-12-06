@@ -110,12 +110,15 @@ Oscillator = Annotated[Union[VAOsc, WavetableOsc, FMOsc, NoiseOsc], Field(discri
 # --------------------------------------------------------------------------- filter / env / lfo
 
 class Filter(Strict):
-    type: Literal["lowpass", "highpass", "bandpass", "notch"] = "lowpass"
-    slope_db: Literal[12, 24] = 24
+    type: Literal["lowpass", "highpass", "bandpass", "notch", "ladder", "comb", "formant"] = "lowpass"
+    slope_db: Literal[12, 24] = Field(24, description="lowpass/highpass/bandpass/notch only (the ladder is always 24).")
     cutoff_hz: float = Field(2000.0, ge=20, le=20000, description="Modulatable (mod amount in octaves).")
     resonance: float = Field(0.1, ge=0, le=1, description="0 = none, 0.7 = pronounced peak, 1 = near self-oscillation.")
     drive_db: float = Field(0.0, ge=0, le=36, description="Pre-filter tanh saturation.")
     key_track: float = Field(0.0, ge=0, le=1, description="1 = cutoff follows the played note fully (relative to C4).")
+    vowel: float = Field(0.0, ge=0, le=1, description="formant only: A (0) -> E -> I -> O -> U (1). Modulatable (filterN.vowel).")
+    fm_from: Optional[int] = Field(None, ge=1, le=4, description="ladder/comb only: this oscillator (number) moves the cutoff at audio rate (filter FM).")
+    fm_amount: float = Field(1.0, ge=0, le=8, description="Filter FM depth in octaves at full oscillator swing. Modulatable (filterN.fm).")
 
 
 class Envelopes(Strict):
@@ -160,6 +163,9 @@ TARGET_UNITS = {
     "filterN.cutoff": "octaves",
     "filterN.resonance": "resonance units (0..1)",
     "filterN.drive": "dB (added to drive_db)",
+    "filterN.vowel": "vowel position (0..1), formant only",
+    "filterN.fm": "filter-FM depth (octaves), needs fm_from",
+    "filter_mix": "filter2's share (0..1), filter_routing parallel only",
     "amp_env.attack": "time octaves (+1 = twice as long), read at key-down; also .decay, .release and env1.*, env2.*",
     "lfoN.rate": "octaves (+1 = twice as fast)",
     "amp.level": "dB",
@@ -267,7 +273,9 @@ class Patch(Strict):
     tags: list[str] = Field(default_factory=list)
     seed: int = Field(0, description="Seeds all randomness: same patch + same notes = identical audio.")
     oscillators: list[Oscillator] = Field(..., min_length=1, max_length=4)
-    filters: list[Filter] = Field(default_factory=list, max_length=2, description="Applied in series.")
+    filters: list[Filter] = Field(default_factory=list, max_length=2, description="Applied in series (see filter_routing).")
+    filter_routing: Literal["series", "parallel"] = Field("series", description="parallel: both filters hear the oscillators; their outputs are blended by filter_mix.")
+    filter_mix: float = Field(0.5, ge=0, le=1, description="parallel only: 0 = filter1 alone, 0.5 = both equally, 1 = filter2 alone. Modulatable (filter_mix).")
     voice: Voice = Field(default_factory=Voice)
     envelopes: Envelopes = Field(default_factory=Envelopes)
     lfos: list[LFO] = Field(default_factory=list, max_length=4)
@@ -292,6 +300,15 @@ class Patch(Strict):
         errors = []
         if self.voice.glide_s > 0 and self.voice.mode == "poly":
             errors.append("voice.glide_s: glide needs voice.mode 'mono' or 'legato'")
+        for fi, f in enumerate(self.filters):
+            if f.fm_from is not None:
+                where = f"filters.{fi}.fm_from"
+                if f.type not in ("ladder", "comb"):
+                    errors.append(f"{where}: filter FM works on ladder and comb filters")
+                elif f.fm_from > len(self.oscillators):
+                    errors.append(f"{where}: there are only {len(self.oscillators)} oscillators")
+                elif self.oscillators[f.fm_from - 1].type == "noise":
+                    errors.append(f"{where}: osc{f.fm_from} is noise; use a va, wavetable or fm oscillator")
         for oi, osc in enumerate(self.oscillators):
             for field in ("fm_from", "ring_with", "sync_to"):
                 k = getattr(osc, field, None)
@@ -350,6 +367,9 @@ class Patch(Strict):
     def _check_target(self, t: str) -> Optional[str]:
         if t in ("pitch", "amp.level", "amp.pan"):
             return None
+        if t == "filter_mix":
+            return None if self.filter_routing == "parallel" and len(self.filters) == 2 else \
+                "'filter_mix': needs filter_routing 'parallel' and two filters"
         head, _, param = t.partition(".")
         if head in ENV_NAMES:
             if head != "amp_env" and getattr(self.envelopes, head) is None:
@@ -389,8 +409,11 @@ class Patch(Strict):
             n = int(head[6:])
             if not 1 <= n <= len(self.filters):
                 return f"'{t}': there are only {len(self.filters)} filters"
-            if param not in ("cutoff", "resonance", "drive"):
-                return f"'{t}': filters support ['cutoff', 'resonance', 'drive']"
+            f = self.filters[n - 1]
+            allowed = ["cutoff", "resonance", "drive"] + (["vowel"] if f.type == "formant" else []) \
+                + (["fm"] if f.fm_from else [])
+            if param not in allowed:
+                return f"'{t}': {f.type} filters support {allowed}"
             return None
         if head.startswith("fx") and head[2:].isdigit():
             n = int(head[2:])

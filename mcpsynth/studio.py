@@ -65,10 +65,21 @@ def _controllers(c) -> Controllers | None:
 RUST_RENDER = Path(__file__).resolve().parent.parent / "rust" / "target" / "release" / "mcpsynth-render"
 
 
+def _rust_render_fresh() -> bool:
+    """The Rust renderer exists and is newer than every Rust engine source (a stale build would ignore features
+    the Python schema accepts)."""
+    try:
+        built = RUST_RENDER.stat().st_mtime
+    except OSError:
+        return False
+    src = RUST_RENDER.parents[2] / "core" / "src"
+    return all(f.stat().st_mtime <= built for f in src.rglob("*.rs"))
+
+
 def _render_fast(p: Patch, nts: list, tempo_bpm: float, ctl: Controllers | None) -> np.ndarray:
-    """Render with the Rust engine when it's built (about 100x faster, matches this reference to about -100 dB),
-    else with the Python reference. For measurements, not for the WAVs the user hears."""
-    if RUST_RENDER.exists() and tempo_bpm == 120.0:
+    """Render with the Rust engine when it's built (the plugin's own engine: much faster, matches the Python
+    reference to about -100 dB, checked by the golden tests), else with the Python reference."""
+    if _rust_render_fresh():
         import tempfile
 
         with tempfile.TemporaryDirectory() as d:
@@ -78,9 +89,9 @@ def _render_fast(p: Patch, nts: list, tempo_bpm: float, ctl: Controllers | None)
             (d / "c.json").write_text(json.dumps(ctl.model_dump() if ctl else {}))
             secs = engine.render_length(p, nts, tempo_bpm) / engine.SR
             r = subprocess.run([str(RUST_RENDER), str(d / "p.json"), str(d / "n.json"), str(d / "o.wav"), str(secs),
-                                str(engine.SR), str(d / "c.json")], capture_output=True)
+                                str(engine.SR), str(d / "c.json"), str(tempo_bpm)], capture_output=True)
             if r.returncode == 0:
-                return wavfile.read(d / "o.wav")[1].T.astype(np.float64)
+                return engine.trim_tail(wavfile.read(d / "o.wav")[1].T.astype(np.float64), nts)
     return engine.render(p, nts, tempo_bpm, ctl)
 
 
@@ -130,7 +141,7 @@ def render_patch(patch, preview: str | None = None, notes: list | None = None, o
     t0 = time.perf_counter()
     if not 20 <= tempo_bpm <= 300:
         raise ValueError("tempo_bpm must be between 20 and 300")
-    audio = engine.render(p, nts, tempo_bpm, ctl)
+    audio = _render_fast(p, nts, tempo_bpm, ctl).astype(np.float32)
     render_s = time.perf_counter() - t0
 
     canon = json.dumps({"p": patch_to_dict(p), "n": [n.model_dump() for n in nts], "bpm": tempo_bpm,

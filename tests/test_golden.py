@@ -242,6 +242,33 @@ CASES = {
                                                        {"source": "lfo3", "target": "osc1.detune", "amount": 15},
                                                        {"source": "env1", "target": "filter1.drive", "amount": 12},
                                                        {"source": "lfo2", "target": "osc2.pitch", "amount": 7, "quantize": True}]}, "melody"),
+
+    # ---- filters
+    "filter_ladder_env": ({"oscillators": [{"type": "va", "wave": "saw", "unison": {"voices": 2, "detune_cents": 12}, **FP}],
+                           "filters": [{"type": "ladder", "cutoff_hz": 300, "resonance": 0.85, "drive_db": 6, "key_track": 0.5}],
+                           "envelopes": {"env1": {"attack_s": 0.001, "decay_s": 0.25, "sustain": 0.1}},
+                           "modulation": [{"source": "env1", "target": "filter1.cutoff", "amount": 4},
+                                          {"source": "velocity", "target": "filter1.resonance", "amount": -0.3}]}, "bassline"),
+    "filter_ladder_fm": ({"oscillators": [{"type": "va", "wave": "sine", "semitones": 7, "audible": False, **FP},
+                                          {"type": "va", "wave": "square", **FP}],
+                          "filters": [{"type": "ladder", "cutoff_hz": 900, "resonance": 0.5, "fm_from": 1, "fm_amount": 1.5}],
+                          "lfos": [{"shape": "triangle", "rate_hz": 0.5}],
+                          "modulation": [{"source": "lfo1", "target": "filter1.fm", "amount": 1}]}, "melody"),
+    "filter_comb": ({"oscillators": [{"type": "fm", "mod_ratio": 3.7, "index": 2, "level_db": -12, **FP},
+                                     {"type": "va", "wave": "saw", "level_db": -18, **FP}],
+                     "filters": [{"type": "comb", "cutoff_hz": 261.6, "resonance": 0.9, "key_track": 1},
+                                 {"type": "lowpass", "slope_db": 12, "cutoff_hz": 5000}],
+                     "envelopes": {"amp": {"attack_s": 0.002, "decay_s": 0.6, "sustain": 0.2}},
+                     "lfos": [{"shape": "sine", "rate_hz": 3}],
+                     "modulation": [{"source": "lfo1", "target": "filter1.cutoff", "amount": 0.02}]}, "melody"),
+    "filter_formant_parallel": ({"oscillators": [{"type": "va", "wave": "saw", **FP}, {"type": "va", "wave": "pulse", "pulse_width": 0.3, "level_db": -10, **FP}],
+                                 "filters": [{"type": "formant", "vowel": 0.2, "resonance": 0.4},
+                                             {"type": "ladder", "cutoff_hz": 600, "resonance": 0.6}],
+                                 "filter_routing": "parallel", "filter_mix": 0.4,
+                                 "lfos": [{"shape": "sine", "rate_hz": 0.4}, {"shape": "triangle", "rate_hz": 0.9}],
+                                 "modulation": [{"source": "lfo1", "target": "filter1.vowel", "amount": 0.4},
+                                                {"source": "lfo2", "target": "filter_mix", "amount": 0.3},
+                                                {"source": "key", "target": "filter1.cutoff", "amount": 0.3}]}, "chord"),
 }
 
 
