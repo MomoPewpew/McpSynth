@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+
+from pydantic import ValidationError
 from pathlib import Path
 from typing import Any, Optional
 
@@ -138,6 +140,27 @@ def analyze_wav(path: str, include_image: bool = True) -> list:
                               title=f"reference: {Path(path).name}")
         out.append(Image(path=png))
     return out
+
+
+@mcp.tool(structured_output=False)
+def import_wavetable(path: str, name: str, frame_size: int = 2048, max_frames: int = 8) -> str:
+    """Turn a WAV into a wavetable for a patch: returns {"name", "data"} to put in the patch's "wavetables" list;
+    oscillators then use it with table: "<name>" (wavetable or granular; position morphs through its frames).
+    A file of several whole frame_size-sample frames (Serum and Vital tables use 2048) gives up to max_frames
+    (1-16) frames, evenly picked; any other file is read as one cycle. Each frame costs ~1.4 KB of JSON: keep
+    max_frames low unless the morph needs the detail."""
+    from . import tables
+    from .schema import WaveTable
+    try:
+        if not 1 <= max_frames <= 16:
+            raise ValueError("max_frames: 1-16")
+        r = tables.import_wav(path, frame_size=frame_size, max_frames=max_frames)
+        WaveTable(name=name, data=r["data"])
+    except ValidationError as e:
+        return json.dumps({"ok": False, "errors": [er["msg"].removeprefix("Value error, ") for er in e.errors()]})
+    except Exception as e:  # unreadable or silent file
+        return json.dumps({"ok": False, "errors": [str(e)]})
+    return json.dumps({"ok": True, "read_as": r["read_as"], "wavetable": {"name": name, "data": r["data"]}})
 
 
 @mcp.tool(structured_output=False)

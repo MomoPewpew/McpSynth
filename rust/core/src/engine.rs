@@ -1254,10 +1254,20 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
         let fixed_midi = common.fixed_hz.map(|f| hz_to_midi(f as f64));
         let headroom = pitch_headroom(&patch, oi, common.unison.detune_cents);
         let tables = table_spec.map(|(name, positions)| {
+            // a patch's own table by name (wavetable and granular oscillators; VA names are built-ins)
+            let custom = match osc {
+                Oscillator::Wavetable { .. } | Oscillator::Granular { .. } => {
+                    patch.wavetables.iter().find(|t| t.name == name).map(|t| t.spectra()).filter(|s| s.len() >= 2)
+                }
+                _ => None,
+            };
             let build_for = |base_midi: f64| -> NoteTable {
                 // Python rounds the base frequency to 3 decimals before building
                 let f0 = (midi_to_hz(base_midi) * 1000.0).round() / 1000.0;
-                tables::build(&name, &positions, f0, sr as f64, headroom)
+                match &custom {
+                    Some(s) => tables::build_custom(s, f0, sr as f64, headroom),
+                    None => tables::build(&name, &positions, f0, sr as f64, headroom),
+                }
             };
             let v: Vec<NoteTable> = match fixed_midi {
                 Some(m) => vec![build_for(m + offset)],

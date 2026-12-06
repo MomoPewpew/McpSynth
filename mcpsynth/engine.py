@@ -700,10 +700,12 @@ def render_voice(patch: Patch, plan: VoicePlan, vi: int, global_lfos: list, bpm:
                 + max(0.0, patch.voice.bend_range - 2)
             offset = osc.semitones + osc.cents / 100
             cache: dict = {}
+            gspec = patch.table_spectra(osc.table)
 
             def frames_for(k):
                 if k not in cache:
-                    cache[k] = tables.build_frames(osc.table, round(float(midi_to_hz(k + offset)), 3), SR, headroom)
+                    cache[k] = tables.build_frames(osc.table, round(float(midi_to_hz(k + offset)), 3), SR, headroom,
+                                                   spectra=gspec)
                 return cache[k]
             bc = lambda v: np.broadcast_to(np.asarray(v, dtype=np.float64), (n,))  # noqa: E731
             cloud = granular_wave(
@@ -769,7 +771,9 @@ def render_voice(patch: Patch, plan: VoicePlan, vi: int, global_lfos: list, bpm:
             position = np.broadcast_to(np.asarray(position, dtype=np.float64), (n,))
             runs = [(k, table_note == k) for k in np.unique(table_note)]
 
-            frames_k = {k: tables.build_frames(tname, round(float(table_f(k)), 3), SR, headroom) for k, _ in runs}
+            spectra = patch.table_spectra(tname) if isinstance(osc, WavetableOsc) else None
+            frames_k = {k: tables.build_frames(tname, round(float(table_f(k)), 3), SR, headroom, spectra=spectra)
+                        for k, _ in runs}
             # hard sync restarts 1/harmonics of a cycle in: past the ripple of a jump the table may have at phase 0
             sync_skip = np.zeros(n)
             for k, mask in runs:

@@ -147,6 +147,30 @@ pub fn build(table: &str, positions: &[f64], f0: f64, sr: f64, headroom_semitone
     NoteTable { frames: positions.len(), data, harmonics: n }
 }
 
+/// Frames for one note from a custom table's harmonics (Python `build_frames` with `spectra`).
+pub fn build_custom(spectra: &[Vec<(f64, f64)>], f0: f64, sr: f64, headroom_semitones: f64) -> NoteTable {
+    let f_top = f0 * 2f64.powf(headroom_semitones.max(0.0) / 12.0);
+    let n = ((0.45 * sr / f_top.max(1e-3)).floor() as usize).clamp(1, TABLE_LEN / 2 - 1);
+    let mut planner = RealFftPlanner::<f64>::new();
+    let ifft = planner.plan_fft_inverse(TABLE_LEN);
+    let mut data = Vec::with_capacity(spectra.len() * TABLE_LEN);
+    let mut spec = ifft.make_input_vec();
+    let mut out = ifft.make_output_vec();
+    for frame in spectra {
+        for c in spec.iter_mut() {
+            *c = Default::default();
+        }
+        for (k, &(re, im)) in frame.iter().take(n).enumerate() {
+            spec[k + 1].re = re * (TABLE_LEN as f64 / 2.0);
+            spec[k + 1].im = im * (TABLE_LEN as f64 / 2.0);
+        }
+        ifft.process(&mut spec, &mut out).expect("ifft");
+        let peak = out.iter().fold(0.0f64, |m, v| m.max(v.abs())).max(1e-9);
+        data.extend(out.iter().map(|v| (v / peak) as f32));
+    }
+    NoteTable { frames: spectra.len(), data, harmonics: n }
+}
+
 pub fn all_positions() -> Vec<f64> {
     (0..FRAMES).map(|i| i as f64 / (FRAMES - 1) as f64).collect()
 }

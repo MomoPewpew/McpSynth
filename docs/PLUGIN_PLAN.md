@@ -146,6 +146,11 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     plugin and passed down with the buffer (no allocation: sized at initialize). Offline renders take
     `controllers.sidechain_kick` (a sync length): both engines synthesize the same ghost kick into the key, and
     mix it in at -6 dB unless `kick_audible` is false, so pumping golden-tests and can be auditioned.
+17. **Custom wavetables (done):** a patch's own `wavetables` (up to 4), each 1-16 frames of up to 256 complex
+    harmonics: hand-written amplitudes (sine phase) or `data` (base64 int16 re/im, written by the MCP tool
+    `import_wavetable` from single-cycle or multi-frame WAVs). Presets stay self-contained JSON. Both engines
+    build each note's frames from the harmonics below Nyquist, exactly like the built-ins; a single frame is
+    doubled so every table morphs between at least two frames. Rust decodes base64 itself (no new dependency).
 
 ## Next (todo)
 
@@ -156,8 +161,6 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
   sampler settles how samples travel with presets) or the plugin's audio input could become grain sources.
 - **Sampler:** playing recorded audio. Presets would no longer be pure JSON: decide how samples travel with
   shared presets first.
-- **Custom wavetables:** import single-cycle WAVs or wavetable files as an oscillator source (and ship them with
-  shared presets).
 - **MPE:** per-finger pitch bend, pressure and slide from expressive controllers.
 - **Audio to patch (experimental):** the user points the agent at an audio file; the agent builds a patch that
   sounds like it.

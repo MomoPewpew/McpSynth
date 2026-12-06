@@ -661,6 +661,83 @@ pub struct Patch {
     pub fx: Vec<Effect>,
     #[serde(default)]
     pub master: Master,
+    #[serde(default)]
+    pub wavetables: Vec<WaveTableDef>,
+}
+
+/// Harmonics per custom wavetable frame (Python `schema.CUSTOM_HARMONICS`).
+pub const CUSTOM_HARMONICS: usize = 256;
+
+/// A patch's own wavetable: hand-written harmonic amplitudes, or imported data (Python `schema.WaveTable`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WaveTableDef {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harmonics: Option<Vec<Vec<f64>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<String>,
+}
+
+impl WaveTableDef {
+    /// Complex harmonics (re, im) per frame, sine phase (a sine = (0, -1)); a single frame is doubled. Empty if the
+    /// data doesn't decode (the table then plays silent rather than failing the patch).
+    pub fn spectra(&self) -> Vec<Vec<(f64, f64)>> {
+        let mut out: Vec<Vec<(f64, f64)>> = Vec::new();
+        if let Some(h) = &self.harmonics {
+            for frame in h {
+                let mut f = vec![(0.0, 0.0); CUSTOM_HARMONICS];
+                for (k, a) in frame.iter().take(CUSTOM_HARMONICS).enumerate() {
+                    f[k] = (0.0, -a);
+                }
+                out.push(f);
+            }
+        } else if let Some(bytes) = self.data.as_deref().and_then(base64_decode) {
+            let per = CUSTOM_HARMONICS * 4;
+            if bytes.len() % per == 0 {
+                for chunk in bytes.chunks(per) {
+                    let v = |i: usize| i16::from_le_bytes([chunk[2 * i], chunk[2 * i + 1]]) as f64;
+                    out.push((0..CUSTOM_HARMONICS).map(|k| (v(2 * k), v(2 * k + 1))).collect());
+                }
+            }
+        }
+        if out.len() == 1 {
+            out.push(out[0].clone());
+        }
+        out
+    }
+}
+
+/// Standard base64 (with padding, whitespace ignored); None if malformed.
+fn base64_decode(s: &str) -> Option<Vec<u8>> {
+    let val = |c: u8| -> Option<u32> {
+        Some(match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        } as u32)
+    };
+    let clean: Vec<u8> = s.bytes().filter(|c| !c.is_ascii_whitespace()).collect();
+    if clean.len() % 4 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(clean.len() / 4 * 3);
+    for q in clean.chunks(4) {
+        let pad = q.iter().rev().take_while(|&&c| c == b'=').count();
+        if pad > 2 {
+            return None;
+        }
+        let mut n = 0u32;
+        for &c in &q[..4 - pad] {
+            n = (n << 6) | val(c)?;
+        }
+        n <<= 6 * pad as u32;
+        let b = n.to_be_bytes();
+        out.extend_from_slice(&b[1..4 - pad]);
+    }
+    Some(out)
 }
 default_fn!(schema_v, String, "mcpsynth/0.1".into());
 default_fn!(untitled, String, "untitled".into());

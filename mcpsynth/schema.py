@@ -77,12 +77,60 @@ class VAOsc(OscBase):
 
 
 WAVETABLES = ("basic", "pwm", "harmonic_sweep", "formant", "odd_even", "sparse", "digital")
+CUSTOM_HARMONICS = 256
+"""Harmonics a custom wavetable frame holds (each note's table keeps those below Nyquist)."""
+CUSTOM_FRAMES = 16
+
+
+class WaveTable(Strict):
+    """A wavetable of the patch's own, as harmonic spectra; oscillators use it by name (table: '<name>').
+    Give exactly one of harmonics (written by hand) or data (as import_wavetable writes it)."""
+    name: str = Field(..., pattern=r"^[a-z][a-z0-9_]{0,31}$", description="Lowercase name, not a built-in table's.")
+    harmonics: Optional[list[list[float]]] = Field(None, min_length=1, max_length=CUSTOM_FRAMES, description="Frames (1-16; position morphs through them), each a list of harmonic amplitudes from the fundamental up (sine phase, up to 256; 0 = absent). E.g. [[1, 0, 0.33, 0, 0.2]] = a soft square.")
+    data: Optional[str] = Field(None, description="Base64 of int16 little-endian (re, im) pairs, 256 harmonics per frame, 1-16 frames: an imported waveform (import_wavetable). Not hand-written.")
+
+    @model_validator(mode="after")
+    def _one_source(self) -> "WaveTable":
+        if (self.harmonics is None) == (self.data is None):
+            raise ValueError("give exactly one of harmonics or data")
+        if self.name in WAVETABLES:
+            raise ValueError(f"'{self.name}' is a built-in table: pick another name")
+        if self.harmonics is not None:
+            for fi, h in enumerate(self.harmonics):
+                if not 1 <= len(h) <= CUSTOM_HARMONICS:
+                    raise ValueError(f"harmonics frame {fi}: 1-{CUSTOM_HARMONICS} amplitudes")
+                if not any(abs(a) > 0 for a in h):
+                    raise ValueError(f"harmonics frame {fi} is silent")
+        else:
+            import base64, binascii
+            try:
+                n = len(base64.b64decode(self.data, validate=True))
+            except (binascii.Error, ValueError):
+                raise ValueError("data is not valid base64")
+            per = CUSTOM_HARMONICS * 4
+            if n % per or not 1 <= n // per <= CUSTOM_FRAMES:
+                raise ValueError(f"data must hold 1-{CUSTOM_FRAMES} frames of {CUSTOM_HARMONICS} harmonics")
+        return self
+
+    def spectra(self):
+        """Complex harmonic coefficients (frames, 256) in the sine-phase convention of the built-in tables
+        (a sine = -1j); a single frame is doubled so every table morphs between at least two frames."""
+        import base64
+        import numpy as np
+        if self.harmonics is not None:
+            c = np.zeros((len(self.harmonics), CUSTOM_HARMONICS), dtype=np.complex128)
+            for fi, h in enumerate(self.harmonics):
+                c[fi, :len(h)] = -1j * np.asarray(h, dtype=np.float64)
+        else:
+            v = np.frombuffer(base64.b64decode(self.data), dtype="<i2").astype(np.float64).reshape(-1, CUSTOM_HARMONICS, 2)
+            c = v[..., 0] + 1j * v[..., 1]
+        return np.concatenate([c, c]) if len(c) == 1 else c
 
 
 class WavetableOsc(OscBase):
     """Morphs through a table of 16 frames. position 0..1 selects the frame (modulatable)."""
     type: Literal["wavetable"]
-    table: Literal[WAVETABLES] = "basic"
+    table: str = Field("basic", description="A built-in table (" + ", ".join(WAVETABLES) + ") or the name of one of the patch's own wavetables.")
     position: float = Field(0.0, ge=0, le=1)
 
 
@@ -126,7 +174,7 @@ class GranularOsc(OscBase):
     timing. Sparse = crackles and droplets; dense = clouds and shimmering pads; dense and regular = a buzzy tone.
     Unison must stay 1 (the spreads are the granular unison)."""
     type: Literal["granular"]
-    table: Literal[WAVETABLES] = "basic"
+    table: str = Field("basic", description="A built-in table (" + ", ".join(WAVETABLES) + ") or the name of one of the patch's own wavetables.")
     position: float = Field(0.0, ge=0, le=1, description="Table position the grains read. Modulatable.")
     density_hz: float = Field(20.0, ge=0.5, le=1000, description="Grains per second. Modulatable (oscN.density, octaves).")
     grain_ms: float = Field(80.0, ge=2, le=1000, description="Grain length. Modulatable (oscN.grain, octaves).")
@@ -469,8 +517,16 @@ class Patch(Strict):
     modulation: list[Mod] = Field(default_factory=list, max_length=32)
     fx: list[Effect] = Field(default_factory=list, max_length=8, description="Applied in list order.")
     master: Master = Field(default_factory=Master)
+    wavetables: list[WaveTable] = Field(default_factory=list, max_length=4, description="The patch's own wavetables (wavetable and granular oscillators use them by name).")
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    def table_spectra(self, name: str):
+        """The custom table's spectra (see WaveTable.spectra), or None for a built-in table."""
+        for t in self.wavetables:
+            if t.name == name:
+                return t.spectra()
+        return None
 
     @field_validator("schema_")
     @classmethod
@@ -495,7 +551,13 @@ class Patch(Strict):
                     errors.append(f"{where}: there are only {len(self.oscillators)} oscillators")
                 elif self.oscillators[f.fm_from - 1].type == "noise":
                     errors.append(f"{where}: osc{f.fm_from} is noise; use a va, wavetable or fm oscillator")
+        names = [t.name for t in self.wavetables]
+        if len(set(names)) < len(names):
+            errors.append("wavetables: names must be different")
         for oi, osc in enumerate(self.oscillators):
+            if osc.type in ("wavetable", "granular") and osc.table not in WAVETABLES and osc.table not in names:
+                errors.append(f"oscillators.{oi}.table: '{osc.table}' is neither a built-in table ({', '.join(WAVETABLES)}) "
+                              + (f"nor one of the patch's wavetables ({', '.join(names)})" if names else "nor defined in the patch's wavetables"))
             if osc.type == "physical" and (osc.model == "tube") != (osc.exciter in ("reed", "jet", "lips")):
                 errors.append(f"oscillators.{oi}.exciter: a tube is blown (reed, jet or lips), and only a tube is")
             if osc.type == "physical" and osc.exciter == "friction" and osc.model != "string":

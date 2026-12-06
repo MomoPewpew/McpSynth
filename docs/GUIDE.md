@@ -114,6 +114,17 @@ Use `synth_guide(section="schema")` for the exact JSON Schema.
   - `odd_even`: hollow, clarinet-like (0) → full, saw-like (1)
   - `sparse`: organ/bell-ish sparse partials that shift with position: glassy
   - `digital`: random harsh spectra: aggressive, glitchy; use with care
+  - **Your own tables** (wavetable and granular oscillators): the patch's `wavetables` list (up to 4), each
+    `{"name": "...", "harmonics": [[...], ...]}` or `{"name": "...", "data": "..."}`; use with `table: "<name>"`.
+    - `harmonics`: 1-16 frames, each the harmonic amplitudes from the fundamental up (up to 256, sine phase);
+      `position` morphs through the frames. Design spectra directly: [[1, 0, 0.33, 0, 0.2]] = soft square;
+      odd-only = hollow; a bump around harmonics 8-12 = a vocal/brass formant; skipped harmonics = bell/organ.
+      Ear-tested: mellow [1, 0.3, 0.1] → [1, 0.6, 0.5, 0.2, 0.3, 0.1] → odd bell [1, 0, 0.7, 0, 0.5, 0, 0.4, 0,
+      0.3] → bright formant (bump at harmonics 7-12), swept by a 0.25 Hz LFO: a clean, evolving pad.
+    - `data`: from `import_wavetable(path, name)`: a single-cycle WAV, or a Serum/Vital-style table of whole
+      2048-sample frames (up to 16 picked evenly; default 8). Each frame costs ~1.4 KB of JSON. Cycles cut from a
+      rendered sound also work: 8 cycles from a sustained Violin note kept audible "violin DNA" as a pad.
+    - Band-limited per note like the built-ins (clean at any pitch); each frame is peak-normalized.
 - **fm**: `carrier_ratio` (default 1), `mod_ratio` (2), `mod_fixed_hz` (0), `index` 0..20 (1).
   Integer mod_ratio = harmonic (1 → saw-ish, 2 → square-ish/hollow). Non-integer (1.41, 3.5, 7.13) =
   inharmonic: bells, metal, glass. index = brightness; >6 gets harsh fast. The classic recipe is

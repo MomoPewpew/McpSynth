@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 from scipy.io import wavfile
 
-from mcpsynth import engine
+from mcpsynth import engine, tables
 from mcpsynth.notes import resolve_notes
 from mcpsynth.schema import Controllers, Patch
 
@@ -22,6 +22,11 @@ BIN = Path(__file__).resolve().parent.parent / "rust" / "target" / "release" / "
 pytestmark = pytest.mark.skipif(not BIN.exists(), reason="build rust/ first: cargo build --release -p mcpsynth-core")
 
 FP = {"random_phase": False}
+# an "imported" table: three frames from a waveshaped sine, encoded as import_wavetable does
+_t = np.arange(2048) / 2048
+_IMPORTED = tables.encode_cycles([np.tanh(d * np.sin(2 * np.pi * _t)) + 0.3 * np.sin(6 * np.pi * _t + d)
+                                  for d in (1, 3, 9)])
+
 CASES = {
     "va_saw_unison": ({"oscillators": [{"type": "va", "wave": "saw", **FP, "unison": {"voices": 3, "detune_cents": 20, "spread": 0.7}}]}, "chord"),
     "va_square_tri": ({"oscillators": [{"type": "va", "wave": "square", **FP}, {"type": "va", "wave": "triangle", "semitones": 12, "level_db": -12, **FP}]}, "melody"),
@@ -151,6 +156,18 @@ CASES = {
                                                {"type": "reverb", "decay_s": 2, "mix": 0.2},
                                                {"type": "compressor", "mode": "limiter", "threshold_db": -6}]},
                                        "melody", {"sidechain_kick": "1/8d", "kick_audible": False}),
+    "wavetable_custom_harmonics_morph": ({"oscillators": [{"type": "wavetable", "table": "organ_to_bell", "position": 0.2, **FP,
+                                                           "unison": {"voices": 2, "detune_cents": 8}}],
+                                          "wavetables": [{"name": "organ_to_bell",
+                                                          "harmonics": [[1, 0.5, 0.33, 0.25], [1, 0, 0.6, 0, 0, 0.4],
+                                                                        [0.3, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0.7]]}],
+                                          "lfos": [{"shape": "triangle", "rate_hz": 0.8}],
+                                          "modulation": [{"source": "lfo1", "target": "osc1.position", "amount": 0.4}]},
+                                         "melody"),
+    "wavetable_custom_imported": ({"oscillators": [{"type": "wavetable", "table": "growl", "position": 0.5, **FP},
+                                                   {"type": "granular", "table": "growl", "density_hz": 30, "level_db": -6}],
+                                   "wavetables": [{"name": "growl", "data": _IMPORTED}],
+                                   "envelopes": {"amp": {"attack_s": 0.02, "sustain": 0.8, "release_s": 0.3}}}, "chord"),
     "fx_chain_pad": ({"oscillators": [{"type": "wavetable", "table": "formant", "position": 0.4, **FP,
                                        "unison": {"voices": 3, "detune_cents": 14, "spread": 0.6}}],
                       "filters": [{"type": "lowpass", "slope_db": 12, "cutoff_hz": 2500}],

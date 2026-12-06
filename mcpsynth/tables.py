@@ -111,13 +111,22 @@ def harmonic_count(f0: float, sr: int, headroom_semitones: float = 0.0) -> int:
     return int(max(1, min(TABLE_LEN // 2 - 1, (0.45 * sr) // max(f_top, 1e-3))))
 
 
-def build_frames(table: str, f0: float, sr: int, headroom_semitones: float = 0.0, pw_frames: bool = False) -> np.ndarray:
-    """Return array (FRAMES, TABLE_LEN) normalized to peak 1.
+def build_frames(table: str, f0: float, sr: int, headroom_semitones: float = 0.0, pw_frames: bool = False,
+                 spectra: np.ndarray | None = None) -> np.ndarray:
+    """Return array (FRAMES, TABLE_LEN) normalized to peak 1. spectra: a custom table's complex harmonics
+    (frames, H) from schema.WaveTable.spectra, instead of the built-in `table` (one row per frame).
 
     headroom_semitones: expected upward pitch modulation; fewer harmonics are
     used so that modulated pitch still stays below Nyquist.
     """
     n = harmonic_count(f0, sr, headroom_semitones)
+    if spectra is not None:
+        m = min(n, spectra.shape[1])
+        spec = np.zeros((len(spectra), TABLE_LEN // 2 + 1), dtype=np.complex128)
+        spec[:, 1:m + 1] = spectra[:, :m] * (TABLE_LEN / 2)
+        frames = np.fft.irfft(spec, TABLE_LEN, axis=-1)
+        peak = np.max(np.abs(frames), axis=1, keepdims=True)
+        return frames / np.maximum(peak, 1e-9)
     k = _harmonics(n)
     frames = np.zeros((FRAMES, TABLE_LEN))
     for fi in range(FRAMES):
@@ -152,9 +161,49 @@ def lookup(frames: np.ndarray, phase: np.ndarray, position: np.ndarray | float) 
     fr = ph - i0
     i1 = (i0 + 1) % TABLE_LEN
     i0 %= TABLE_LEN
-    pos = np.clip(np.broadcast_to(position, phase.shape), 0, 1) * (FRAMES - 1)
-    f0 = np.minimum(pos.astype(np.int64), FRAMES - 2)
+    nf = frames.shape[0]
+    pos = np.clip(np.broadcast_to(position, phase.shape), 0, 1) * (nf - 1)
+    f0 = np.minimum(pos.astype(np.int64), nf - 2)
     ff = pos - f0
     a = frames[f0, i0] * (1 - fr) + frames[f0, i1] * fr
     b = frames[f0 + 1, i0] * (1 - fr) + frames[f0 + 1, i1] * fr
     return a * (1 - ff) + b * ff
+
+
+# --------------------------------------------------------------------------- custom tables
+def encode_cycles(cycles: list[np.ndarray]) -> str:
+    """Single cycles (any lengths) -> WaveTable.data: their first 256 harmonics as int16 (re, im), base64.
+    Each frame is scaled to its own largest coefficient (frames are peak-normalized when played anyway)."""
+    import base64
+    from .schema import CUSTOM_HARMONICS as H
+    out = np.zeros((len(cycles), H, 2))
+    for fi, c in enumerate(cycles):
+        c = np.asarray(c, dtype=np.float64)
+        X = np.fft.rfft(c - c.mean())[1:H + 1] / (len(c) / 2)
+        m = min(H, len(X))
+        out[fi, :m, 0], out[fi, :m, 1] = X[:m].real, X[:m].imag
+        out[fi] *= 32767 / max(np.abs(out[fi]).max(), 1e-12)
+    return base64.b64encode(np.round(out).astype("<i2").tobytes()).decode()
+
+
+def import_wav(path: str, frame_size: int = 2048, max_frames: int = 16) -> dict:
+    """A WAV as wavetable cycles. A file holding several whole frames of frame_size samples (Serum and Vital
+    export 2048) becomes up to max_frames frames, evenly picked; anything else is one cycle (the whole file)."""
+    from scipy.io import wavfile
+    sr, x = wavfile.read(path)
+    x = np.asarray(x, dtype=np.float64)
+    if x.ndim == 2:
+        x = x.mean(axis=1)
+    if len(x) < 8:
+        raise ValueError("the file is too short for a wave cycle")
+    count = len(x) // frame_size if len(x) % frame_size == 0 else 0
+    if count >= 2:
+        idx = np.unique(np.round(np.linspace(0, count - 1, min(max_frames, count))).astype(int))
+        cycles = [x[i * frame_size:(i + 1) * frame_size] for i in idx]
+        kind = f"{len(cycles)} of {count} frames of {frame_size} samples"
+    else:
+        cycles = [x]
+        kind = f"one cycle of {len(x)} samples"
+    if not any(np.abs(c - c.mean()).max() > 1e-6 for c in cycles):
+        raise ValueError("the file is silent (or pure DC)")
+    return {"data": encode_cycles(cycles), "frames": len(cycles), "read_as": kind}
