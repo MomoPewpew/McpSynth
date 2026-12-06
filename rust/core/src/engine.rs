@@ -746,6 +746,10 @@ pub struct Synth {
     fade_left: usize,
     fade_len: usize,
     retired: [Option<Box<CompiledPatch>>; 2],
+    /// keys physically down, whatever the patch: velocity and press order (0 = up). A preset switch replays them
+    /// with the new patch, so a held chord carries over.
+    keys_down: [(f64, u64); 128],
+    key_counter: u64,
     dc_b0: f32,
     dc_a1: f32,
     dc_x: [f32; 2],
@@ -773,6 +777,8 @@ impl Synth {
             fade_left: 0,
             fade_len: ((0.01 * sr) as usize).max(1),
             retired: [None, None],
+            keys_down: [(0.0, 0); 128],
+            key_counter: 0,
             dc_b0: 1.0 / (1.0 + k),
             dc_a1: (k - 1.0) / (k + 1.0),
             dc_x: [0.0; 2],
@@ -792,7 +798,8 @@ impl Synth {
     }
 
     /// Load a new patch (no allocation). If the current one is sounding it fades out over 10 ms first, then the
-    /// new one takes over with fresh voices and effects (a new preset should be heard on its own).
+    /// new one takes over with fresh voices and effects, replaying the keys still held (hold a chord and click
+    /// through presets).
     /// Returns a patch the caller must drop off the audio thread; patches replaced later come out of
     /// `take_retired`.
     pub fn set_patch(&mut self, p: Box<CompiledPatch>) -> Option<Box<CompiledPatch>> {
@@ -801,7 +808,9 @@ impl Synth {
             if let Some(old) = self.pending.take() {
                 self.retire(old);
             }
-            return self.swap_now(p);
+            let old = self.swap_now(p);
+            self.replay_held();
+            return old;
         }
         if self.pending.is_none() {
             self.fade_left = self.fade_len;
@@ -826,12 +835,29 @@ impl Synth {
         }
     }
 
-    /// Finish a pending preset switch right away (a note arrived for the new preset).
+    /// Finish a pending preset switch: at the end of the fade, or right away when a new note arrives.
     fn finish_pending(&mut self) {
         if let Some(p) = self.pending.take() {
             if let Some(old) = self.swap_now(p) {
                 self.retire(old);
             }
+            self.replay_held();
+        }
+    }
+
+    /// Start the keys still held on the (new) patch, in the order they were pressed (mono ends on the newest).
+    fn replay_held(&mut self) {
+        let mut held = [(0u64, 0u8); 128];
+        let mut n = 0;
+        for (k, &(vel, order)) in self.keys_down.iter().enumerate() {
+            if vel > 0.0 {
+                held[n] = (order, k as u8);
+                n += 1;
+            }
+        }
+        held[..n].sort_unstable();
+        for &(_, k) in &held[..n] {
+            self.start_note(k, self.keys_down[k as usize].0);
         }
     }
 
@@ -880,10 +906,18 @@ impl Synth {
 
     pub fn note_on(&mut self, note: u8, vel: f32) {
         self.finish_pending();
+        let vel = vel as f64;
+        if let Some(k) = self.keys_down.get_mut(note as usize) {
+            self.key_counter += 1;
+            *k = (vel.max(1e-9), self.key_counter);
+        }
+        self.start_note(note, vel);
+    }
+
+    fn start_note(&mut self, note: u8, vel: f64) {
         let Some(p) = self.patch.as_deref() else { return };
         let ord = self.note_counter;
         self.note_counter += 1;
-        let vel = vel as f64;
         if p.mono {
             self.mono_on(note, vel, ord);
             return;
@@ -897,6 +931,9 @@ impl Synth {
     }
 
     pub fn note_off(&mut self, note: u8) {
+        if let Some(k) = self.keys_down.get_mut(note as usize) {
+            *k = (0.0, 0);
+        }
         let Some(p) = self.patch.as_deref() else { return };
         if p.mono {
             self.mono_off(note);
@@ -917,6 +954,7 @@ impl Synth {
             v.active = false;
         }
         self.stack_len = 0;
+        self.keys_down = [(0.0, 0); 128];
     }
 
     fn tail(&self) -> u64 {
@@ -1479,11 +1517,18 @@ mod tests {
         // the old sound fades: the last 10% of the fade is far quieter than before; afterwards silence (new patch, no notes)
         let tail = l2[fade * 9 / 10..fade].iter().fold(0.0f32, |m, x| m.max(x.abs()));
         assert!(tail < loud * 0.15, "fade end {tail} vs {loud}");
-        // afterwards only the DC blocker settles (a sub-audible 5 Hz drift from the faded wave's offset)
+        // the held key replays on the new patch right after the fade
         let after = l2[fade + 50..].iter().fold(0.0f32, |m, x| m.max(x.abs()));
-        assert!(after < 3e-3 * loud, "old patch still audible after the fade: {after} vs {loud}");
+        assert!(after > 0.5 * loud, "held note should carry over to the new patch: {after} vs {loud}");
         assert!(s.take_retired().is_some(), "old patch handed back for dropping");
         assert!(s.take_retired().is_none());
+        // released keys don't: switch again after letting go and the new patch stays silent
+        s.note_off(45);
+        s.set_patch(Box::new(compile(Patch::from_json(saw).unwrap(), 48000.0)));
+        let (mut l3, mut r3) = (vec![0.0f32; 48000], vec![0.0f32; 48000]);
+        s.process(&mut l3, &mut r3);
+        let rest = l3[40000..].iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        assert!(rest < 3e-3 * loud, "released note replayed: {rest} vs {loud}");
     }
 
     #[test]

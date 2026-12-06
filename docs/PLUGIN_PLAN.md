@@ -70,9 +70,9 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
 3. **Effects (done):** EQ, distortion, chorus, delay (host-tempo sync), reverb; golden test per effect plus a
    full chain. The reference's distortion oversampling became causal (shared Kaiser-windowed sinc, 32 samples of
    latency, dry path delayed to match); delay and predelay lengths round to the nearest sample.
-4. **Polish (done except builds):** free-running synced LFOs lock to the host's song position while it plays;
-   presets switch with a 10 ms fade of the old sound instead of a hard cut (a note played during the fade switches
-   at once); CPU: free LFOs computed once per 64 samples for all voices, envelopes advance by one multiply per sample
+4. **Polish (done):** free-running synced LFOs lock to the host's song position while it plays;
+   presets switch with a 10 ms fade of the old sound instead of a hard cut, then keys still held replay on the new
+   preset (hold a chord and click through presets; a note played during the fade switches at once); CPU: free LFOs computed once per 64 samples for all voices, envelopes advance by one multiply per sample
    instead of an exp(), oscillator frequency cached while pitch holds still (about 1.6x faster on typical
    patches: 0.3% of a core per voice). Windows/macOS builds: GitHub Actions builds and tests all three platforms (macOS as a universal arm64/x86_64
    bundle, unsigned) and publishes releases on `v*` tags.

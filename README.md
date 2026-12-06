@@ -23,7 +23,8 @@ in a sentence or two how it got there.
 
 - **The plugin** (Rust, [nih-plug](https://github.com/robbert-vdh/nih-plug)) is a full real-time synth with a
   minimal UI. Your saved **library** is on the left (searchable, with folders), and a **test bin** that the agent
-  fills is on the right. Click a preset to audition it, 💾 to save it to the library, 👎 to reject it. Each instance
+  fills is on the right. Click a preset to audition it (hold a chord and click through them: the held notes switch to each new sound), 💾 to
+  save it to the library, 👎 to reject it. Each instance
   has a name (`synth 1`, `synth 2`, …) that you use when talking to the agent.
 - **The MCP server** (Python) holds the reference engine, the renderer and the analysis. Its tools let the agent
   render sounds, look at them, play them to you, save presets and send them to a plugin instance.
