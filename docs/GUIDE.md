@@ -121,9 +121,29 @@ Use `synth_guide(section="schema")` for the exact JSON Schema.
   `feedback` 0..1 (0): the carrier modulates itself. 0.3 = warm, 0.5-0.8 = saw-like (index 0 + feedback 0.6 is a
   cheap, clean saw), above ~0.9 = gritty noise. Target `oscN.feedback`: an envelope on it = a growl that settles.
 - **noise**: `color` white | pink | brown; `stereo` bool. Through a resonant bandpass = wind, breath, ocean.
+- **physical**: a physical model, computed per note (no samples). An exciter sets a resonator ringing; the result
+  is a real decaying instrument tone, in tune and velocity-free (use velocity → `oscN.decay` or `amp.level`).
+  - `model` string | modal. **string** = a plucked, struck or bowed string (guitar, harp, koto, cello).
+    **modal** = the tuned modes of a `material`: marimba | vibraphone | bar | bell | glass | membrane | plate
+    (mallets, bells, drums, bowls).
+  - `exciter` pluck (a short noise burst) | strike (a hammer or mallet pulse) | bow (noise for as long as the key
+    is held: bowed strings, bowed glass, breathy sustains).
+  - `decay_s` 0.02..30 (2): how long the fundamental rings (60 dB). It is exact; also set the amp envelope's
+    decay/release at least this long, or the envelope cuts the ring short (S 0, D ≥ decay_s, R 1-3 s for plucks).
+  - `brightness` 0..1 (0.6): how long the upper partials ring compared with the fundamental (string: the 4th
+    harmonic rings 7%..90% as long). It feels the same at every pitch. Long rings can't get fully dull (the
+    string must stay stable): below that, add a lowpass. Too dull + long = a kalimba, not a guitar.
+  - `position` 0..1 (0.2): where it is plucked/struck. Near 0 = at the end: thin, twangy (koto at 0.08 is thin;
+    0.14 is fuller). 0.5 = the middle: round, hollow (odd partials); on a membrane, the centre = boomy.
+  - `hardness` 0..1 (0.6): the exciter's brightness. 0.2-0.4 = finger, felt, soft bow; 0.8+ = pick, metal hammer.
+    It is the "pluck noise" knob: lower it for less hiss at the attack.
+  - Targets: `oscN.brightness`, `oscN.decay` (time octaves), `oscN.position`, plus pitch/level/pan/ring. Unison
+    must be 1 (layer a second physical osc ±4 cents for a doubled string). No fm_from or sync, but `ring_with`
+    works. Modulation is followed every 16 samples.
 
 ### Oscillator interactions (va, wavetable, fm)
-One oscillator can shape another. The source is always an EARLIER oscillator (by number, from 1), never noise.
+One oscillator can shape another. The source is always an EARLIER oscillator (by number, from 1), never noise
+(a physical oscillator can be a ring-mod or FM source, not a sync source).
 `"audible": false` makes the source silent, so it only modulates (the classic setup).
 - **Hard sync** `sync_to: N` (va/wavetable only; the source must not be synced itself): this oscillator restarts its
   cycle whenever oscillator N starts one, so the pitch you hear is N's. Tune this one higher (+5..+24 st) and SWEEP
@@ -222,7 +242,9 @@ Targets and the unit of `amount`:
 | `oscN.level` | dB |
 | `oscN.pan` | pan units |
 | `oscN.pulse_width` | 0..1 (va pulse) |
-| `oscN.position` | 0..1 (wavetable) |
+| `oscN.position` | 0..1 (wavetable; physical: pluck/strike point) |
+| `oscN.brightness` | 0..1 (physical) |
+| `oscN.decay` | time octaves, +1 = rings twice as long (physical) |
 | `oscN.index` | FM index (fm) |
 | `oscN.feedback` | FM feedback 0..1 (fm) |
 | `oscN.fm` | cross-FM depth, radians (needs `fm_from`) |
@@ -386,6 +408,24 @@ The top panel shows level per channel; L and R lines that differ a lot = wide st
   amp D 0.3-0.5, S 0; soft clip. velocity_sensitivity 0 for a drum machine feel.
 - **Snare**: triangle `fixed_hz` 180-200 with `amp_env` D 0.06-0.1 S 0, plus white noise; highpass 200-300 Hz on the
   whole voice; env (D 0.02) → pitch +5-7 for the snap; amp D 0.2-0.3, S 0; a little small reverb.
+- **Physical: what we learned by ear.** A physical model is the instrument's core; the rest of the instrument
+  (body, room, the player's attack) still comes from the patch:
+  - **Nylon guitar**: string, pluck, decay 3, brightness 0.6, position 0.15, hardness 0.5; a BODY: filters in
+    parallel (lowpass 6 kHz 12 dB + bandpass 220 Hz 12 dB res 0.45, `filter_mix` 0.35); amp S 0, D 8, R 2.5. Sounds
+    right around C3-E4. Without the body (or with brightness ≤0.2 and a long ring) it reads as a kalimba.
+  - **Koto / steel**: string, pluck, decay 5, brightness 0.8, position 0.14, hardness 0.85; body bandpass ~180 Hz
+    (as above, lowpass 9 kHz); a light reverb only: delays turn the tail into a train of quiet re-plucks.
+  - **Bowed string**: string, bow, decay ~10 (long rings are smooth; short ones grainy), hardness 0.2, position
+    0.12; the bow's BITE: amp A ~0.12 and env1 (A 5 ms, D 0.3, S 0) → osc.brightness +0.35, plus a short pink noise
+    layer (amp_env D 0.12, S 0, -24 dB) for the scratch; delayed vibrato (lfo 4.8 Hz, fade_in 0.5 s, retrigger);
+    lowpass 4 kHz. A plain slow attack sounds like a synth swell, not a bow.
+  - **Marimba**: modal marimba, strike, decay 1.8, hardness 0.3, position 0.25 (a soft mallet + a long fundamental
+    = the resonator-tube warmth); amp D 3, R 1.
+  - **Bells**: modal bell, strike, decay 6, brightness 0.95 (every mode rings), hardness 0.85; level_db ~ -9 (eight
+    loud modes); long reverb. **Glass harmonica**: modal glass, bow, decay 3, hardness 0.3; amp A 0.4.
+  - **Hand drum**: modal membrane, strike, position 0.5 (centre), hardness 0.4, decay 0.8; amp D 1.5. Low drums
+    peak hot for their loudness: check `peak_dbfs`.
+  - Compare variants at matched loudness (A/B/C on brightness, hardness, decay): those three ARE the instrument.
 - **Hi-hat**: white noise + fm (mod_ratio 7.13, index 8, `fixed_hz` ~ 3000-6000 for metal); highpass 24 dB 7-9 kHz;
   amp D 0.04-0.08 (closed) / 0.3-0.6 (open), S 0. Hats measure quiet in LUFS: judge by peak and level_hint.
 

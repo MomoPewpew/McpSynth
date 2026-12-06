@@ -140,6 +140,25 @@ pub enum Oscillator {
         #[serde(default)]
         feedback: f32,
     },
+    /// Physical model (Python `PhysicalOsc`): an exciter sets a waveguide string or a bank of modes ringing.
+    Physical {
+        #[serde(flatten)]
+        common: OscCommon,
+        #[serde(default = "string")]
+        model: String,
+        #[serde(default = "pluck")]
+        exciter: String,
+        #[serde(default = "marimba")]
+        material: String,
+        #[serde(default = "two")]
+        decay_s: f32,
+        #[serde(default = "f06")]
+        brightness: f32,
+        #[serde(default = "f02")]
+        position: f32,
+        #[serde(default = "f06")]
+        hardness: f32,
+    },
     Noise {
         #[serde(default = "white")]
         color: String,
@@ -156,6 +175,11 @@ pub enum Oscillator {
 default_fn!(saw, String, "saw".into());
 default_fn!(basic, String, "basic".into());
 default_fn!(white, String, "white".into());
+default_fn!(string, String, "string".into());
+default_fn!(pluck, String, "pluck".into());
+default_fn!(marimba, String, "marimba".into());
+default_fn!(f06, f32, 0.6);
+default_fn!(f02, f32, 0.2);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Filter {

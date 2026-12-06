@@ -110,12 +110,18 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
 12. **LFOs on effect parameters (done):** free-running LFOs (and macros) move every effect parameter target; LFO
     moves update the effects on an absolute 64-sample grid in both engines (the Python effects take stepped
     parameter arrays), so they golden-test like everything else.
+13. **Physical modeling (done, first round):** oscillator type `physical`. A digital-waveguide string (allpass
+    fractional delay + a one-pole loss filter solved per note, so the fundamental rings exactly `decay_s`,
+    brightness sets the 4th harmonic's ring at every pitch, pitch within 0.1 cent) and modal resonator banks
+    (marimba, vibraphone, bar, bell, glass, membrane, plate), excited by pluck, strike or noise bow (hash noise, so
+    both engines match). Coefficients follow modulation on a 16-sample voice grid; per-voice delay lines are
+    preallocated (no allocation on the audio thread). Tuned by ear against seven reference instruments.
 
 ## Next (todo)
 
-- **Physical modeling engine:** generated exciters (pluck/strike noise bursts, bow friction, breath) into
-  resonators: digital-waveguide strings and tubes (frequency-dependent damping, pick position, stiffness), modal
-  bars, bells and membranes (material, hammer hardness), plus a body resonator. Pure JSON, no samples.
+- **Physical modeling, round two:** a stick-slip friction bow (the real rasp of a bow, past noise bowing), tubes
+  and breath (flute, clarinet, brass), string stiffness (piano-like inharmonicity) and a built-in body resonator
+  (guitar, koto and marimba bodies are now faked with a parallel bandpass).
 - **Granular engine:** grains of audio resprayed into clouds and textures; needs audio input or samples.
 - **Sampler:** playing recorded audio. Presets would no longer be pure JSON: decide how samples travel with
   shared presets first.

@@ -1,0 +1,105 @@
+"""Physical-model oscillator: tuning, ring time, brightness, level and validation."""
+import numpy as np
+import pytest
+
+from mcpsynth import engine
+from mcpsynth.schema import Note, Patch
+
+SR = engine.SR
+
+
+def render(osc: dict, note: int = 57, dur: float = 2.0, **patch) -> np.ndarray:
+    p = Patch.model_validate({"oscillators": [{"type": "physical", **osc}],
+                              "envelopes": {"amp": {"attack_s": 0.001, "sustain": 1, "release_s": 1}}, **patch})
+    return engine.render(p, [Note(note=note, start=0, dur=dur, vel=0.9)])[0]
+
+
+def band_db(x: np.ndarray, t: float, f: float, n: int = 4800) -> float:
+    seg = x[int(t * SR):int(t * SR) + n]
+    spec = np.abs(np.fft.rfft(seg * np.hanning(n)))
+    i = round(f * n / SR)
+    return 20 * np.log10(spec[i - 2:i + 3].max() + 1e-12)
+
+
+def peak_hz(x: np.ndarray, f0: float) -> float:
+    seg = x[SR // 10:SR // 10 + SR]
+    spec = np.abs(np.fft.rfft(seg * np.hanning(len(seg)), 8 * len(seg)))
+    df = SR / (8 * len(seg))
+    lo, hi = int(f0 * 0.97 / df), int(f0 * 1.03 / df)
+    k = lo + int(np.argmax(spec[lo:hi]))
+    a, b, c = np.log(spec[k - 1:k + 2])
+    return (k + 0.5 * (a - c) / (a - 2 * b + c)) * df
+
+
+@pytest.mark.parametrize("note", [40, 57, 69, 81, 93])
+@pytest.mark.parametrize("bright", [0.0, 0.5, 1.0])
+def test_string_in_tune(note, bright):
+    f0 = 440 * 2 ** ((note - 69) / 12)
+    x = render({"decay_s": 3, "brightness": bright}, note=note)
+    assert abs(1200 * np.log2(peak_hz(x, f0) / f0)) < 1.0
+
+
+@pytest.mark.parametrize("note", [45, 69, 88])
+def test_string_fundamental_rings_for_decay_s(note):
+    f0 = 440 * 2 ** ((note - 69) / 12)
+    x = render({"decay_s": 3, "brightness": 0.5}, note=note, dur=3)
+    drop = band_db(x, 0.3, f0) - band_db(x, 1.3, f0)  # 60 dB per 3 s = 20 dB over this second
+    assert abs(drop - 20) < 2
+
+
+def test_string_brightness_sets_the_upper_partials_ring():
+    f0 = 220.0
+    drops = []
+    for bright in (0.3, 1.0):
+        x = render({"decay_s": 3, "brightness": bright, "position": 0.13}, dur=3)
+        drops.append(band_db(x, 0.2, 4 * f0) - band_db(x, 0.7, 4 * f0))
+    dull, bright = drops
+    assert dull > 2 * bright  # the dull string's 4th harmonic fades much faster
+    assert abs(bright - 10 / 0.9) < 1  # rings 90% as long as the fundamental (which drops 10 dB in 0.5 s)
+
+
+@pytest.mark.parametrize("osc", [
+    {"model": "string", "exciter": "pluck"}, {"model": "string", "exciter": "strike"},
+    {"model": "string", "exciter": "bow", "decay_s": 1},
+    {"model": "modal", "material": "marimba", "exciter": "strike", "decay_s": 1.2},
+    {"model": "modal", "material": "bell", "exciter": "strike", "decay_s": 5},
+    {"model": "modal", "material": "glass", "exciter": "bow", "decay_s": 2},
+])
+def test_levels_near_a_saw(osc):
+    x = render(osc)
+    rms = np.sqrt(np.mean(x[:SR // 2] ** 2))
+    assert 0.03 < rms < 0.35  # a saw at the same level_db: ~0.11
+    assert np.abs(x).max() < 1.5
+
+
+def test_modal_in_tune_and_bowed_level_independent_of_ring():
+    x = render({"model": "modal", "material": "marimba", "exciter": "strike"})
+    assert abs(1200 * np.log2(peak_hz(x, 220.0) / 220.0)) < 1.0
+    levels = [np.sqrt(np.mean(render({"model": "modal", "material": "glass", "exciter": "bow", "decay_s": d})
+                              [SR // 2:3 * SR // 2] ** 2)) for d in (0.5, 8)]
+    assert max(levels) / min(levels) < 1.6
+
+
+def test_deterministic():
+    a = render({"exciter": "bow"}, dur=0.5)
+    b = render({"exciter": "bow"}, dur=0.5)
+    assert np.array_equal(a, b)
+
+
+@pytest.mark.parametrize("extra, msg", [
+    ({"oscillators": [{"type": "physical", "unison": {"voices": 3}}]}, "unison 1"),
+    ({"oscillators": [{"type": "va"}, {"type": "physical", "fm_from": 1}]}, "no phase to modulate"),
+    ({"oscillators": [{"type": "physical"}, {"type": "va", "sync_to": 1}]}, "no cycle to sync to"),
+    ({"oscillators": [{"type": "physical"}], "modulation": [{"source": "lfo1", "target": "osc1.detune", "amount": 1}],
+      "lfos": [{}]}, "supports"),
+])
+def test_validation(extra, msg):
+    with pytest.raises(ValueError, match=msg):
+        Patch.model_validate(extra)
+
+
+def test_valid_targets():
+    p = Patch.model_validate({"oscillators": [{"type": "va"}, {"type": "physical", "ring_with": 1}], "lfos": [{}],
+                              "modulation": [{"source": "lfo1", "target": f"osc2.{t}", "amount": 0.1}
+                                             for t in ("brightness", "decay", "position", "pitch", "ring")]})
+    assert p.oscillators[1].type == "physical"

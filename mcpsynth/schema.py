@@ -96,6 +96,24 @@ class FMOsc(OscBase):
     feedback: float = Field(0.0, ge=0, le=1, description="The carrier modulates itself: 0 = clean sine-based, 0.3 = warm, 0.5-0.8 = saw-like, above ~0.9 = gritty noise. Modulatable (oscN.feedback).")
 
 
+MATERIALS = ("marimba", "vibraphone", "bar", "bell", "glass", "membrane", "plate")
+
+
+class PhysicalOsc(OscBase):
+    """Physical model: an exciter (pluck, strike, bow) sets a resonator vibrating. No samples: computed per note.
+    model 'string' = a waveguide string (guitar, harp, koto, bowed or blown tones with exciter 'bow');
+    model 'modal' = tuned resonating modes of a material (marimba, bells, glass, drums). Unison must stay 1."""
+    type: Literal["physical"]
+    model: Literal["string", "modal"] = "string"
+    exciter: Literal["pluck", "strike", "bow"] = Field(
+        "pluck", description="pluck = a short noise burst; strike = a hammer/mallet pulse; bow = sustained noise while the key is held (bowed or blown).")
+    material: Literal[MATERIALS] = Field("marimba", description="modal only: which modes ring.")
+    decay_s: float = Field(2.0, ge=0.02, le=30, description="Ring time (60 dB) of the fundamental. Modulatable (oscN.decay, time octaves).")
+    brightness: float = Field(0.6, ge=0, le=1, description="How long the high partials ring relative to the fundamental: 0 = dull (nylon, felt), 1 = bright (steel, glass). Modulatable.")
+    position: float = Field(0.2, ge=0, le=1, description="Where it's plucked or struck: near 0 = at the end (thin, bright), 0.5 = the middle (round, odd partials). Modulatable.")
+    hardness: float = Field(0.6, ge=0, le=1, description="Exciter: 0 = soft (finger, felt mallet), 1 = hard (pick, metal beater).")
+
+
 class NoiseOsc(Strict):
     type: Literal["noise"]
     color: Literal["white", "pink", "brown"] = "white"
@@ -105,7 +123,7 @@ class NoiseOsc(Strict):
     amp_env: Optional[Envelope] = Field(None, description="Own envelope for this oscillator's level (on top of envelopes.amp).")
 
 
-Oscillator = Annotated[Union[VAOsc, WavetableOsc, FMOsc, NoiseOsc], Field(discriminator="type")]
+Oscillator = Annotated[Union[VAOsc, WavetableOsc, FMOsc, PhysicalOsc, NoiseOsc], Field(discriminator="type")]
 
 
 # --------------------------------------------------------------------------- filter / env / lfo
@@ -155,7 +173,9 @@ TARGET_UNITS = {
     "oscN.level": "dB",
     "oscN.pan": "pan units (-1..1)",
     "oscN.pulse_width": "pulse width (0..1), va pulse only",
-    "oscN.position": "table position (0..1), wavetable only",
+    "oscN.position": "table position (0..1), wavetable; pluck/strike position, physical",
+    "oscN.brightness": "physical: brightness units (0..1)",
+    "oscN.decay": "physical: ring time octaves (+1 = twice as long)",
     "oscN.index": "FM index, fm only",
     "oscN.feedback": "FM feedback (0..1), fm only",
     "oscN.fm": "cross-FM depth (radians), needs fm_from",
@@ -444,6 +464,10 @@ class Patch(Strict):
                 elif self.oscillators[f.fm_from - 1].type == "noise":
                     errors.append(f"{where}: osc{f.fm_from} is noise; use a va, wavetable or fm oscillator")
         for oi, osc in enumerate(self.oscillators):
+            if osc.type == "physical" and osc.unison.voices > 1:
+                errors.append(f"oscillators.{oi}.unison: a physical oscillator is one resonator (unison 1); layer two "
+                              f"oscillators with a few cents apart for a chorused string")
+        for oi, osc in enumerate(self.oscillators):
             for field in ("fm_from", "ring_with", "sync_to"):
                 k = getattr(osc, field, None)
                 if k is None:
@@ -454,6 +478,10 @@ class Patch(Strict):
                                   f"{where}: the first oscillator has no earlier oscillator to follow; put the source first")
                 elif self.oscillators[k - 1].type == "noise":
                     errors.append(f"{where}: osc{k} is noise; use a va, wavetable or fm oscillator as the source")
+                elif field != "ring_with" and osc.type == "physical":
+                    errors.append(f"{where}: a physical oscillator has no phase to modulate or sync; ring_with works")
+                elif field == "sync_to" and self.oscillators[k - 1].type == "physical":
+                    errors.append(f"{where}: osc{k} is physical (no cycle to sync to); use a va, wavetable or fm source")
                 elif field == "sync_to" and osc.type == "fm":
                     errors.append(f"{where}: sync works on va and wavetable oscillators")
                 elif field == "sync_to" and getattr(self.oscillators[k - 1], "sync_to", None):
@@ -532,11 +560,13 @@ class Patch(Strict):
             osc = self.oscillators[n - 1]
             allowed = {"level", "pan"}
             if osc.type != "noise":
-                allowed |= {"pitch", "detune"}
+                allowed |= {"pitch"} if osc.type == "physical" else {"pitch", "detune"}
             if osc.type == "va":
                 allowed.add("pulse_width")
             if osc.type == "wavetable":
                 allowed.add("position")
+            if osc.type == "physical":
+                allowed |= {"position", "brightness", "decay"}
             if osc.type == "fm":
                 allowed |= {"index", "feedback"}
             if getattr(osc, "fm_from", None):
@@ -612,7 +642,7 @@ def format_validation_error(exc: Exception) -> list[str]:
         return [str(exc)]
     out = []
     for e in exc.errors():
-        loc = ".".join(str(p) for p in e["loc"] if not (isinstance(p, str) and p in ("va", "wavetable", "fm", "noise", "eq", "distortion", "chorus", "delay", "reverb")))
+        loc = ".".join(str(p) for p in e["loc"] if not (isinstance(p, str) and p in ("va", "wavetable", "fm", "physical", "noise", "eq", "distortion", "chorus", "delay", "reverb", "phaser", "flanger", "compressor", "widener")))
         msg = e["msg"].removeprefix("Value error, ")
         out.append(f"{loc}: {msg}" if loc else msg)
     return out

@@ -65,7 +65,9 @@ const O_FB: usize = 6;
 const O_XFM: usize = 7;
 const O_RING: usize = 8;
 const O_DET: usize = 9;
-const OSC_T: usize = 10;
+const O_BRIGHT: usize = 10;
+const O_DECAY: usize = 11;
+const OSC_T: usize = 12;
 const T_FILTER: usize = T_OSC + MAX_OSCS * OSC_T; // + filter * FILT_T + (0 cutoff | 1 resonance | 2 drive)
 const FILT_T: usize = 5; // cutoff, resonance, drive, vowel, fm
 /// envelope times: + envelope (0 amp, 1 env1, 2 env2) * 3 + (0 attack | 1 decay | 2 release)
@@ -292,6 +294,200 @@ fn env_next(e: &Envelope, scale: [f64; 3], run: &mut EnvRun, t: u64, off: Option
     s + (1.0 - s) * run.e
 }
 
+// ------------------------------------------------------------------ physical models (Python: physical_wave)
+
+const TAG_PHYS: u64 = 24; // + oscillator index: exciter noise
+/// String delay line per voice and physical oscillator (power of two): down to ~12 Hz at 96 kHz.
+const PHYS_BUF: usize = 8192;
+const MAX_MODES: usize = 8;
+/// Physical models follow modulation every 16 voice samples (Python: PHYS_GRID).
+const PHYS_GRID: u64 = 16;
+const BOW_GAIN: f64 = 2.0;
+const STRING_DC_MAX: f64 = 0.999999;
+/// brightness 0..1: the 4th harmonic rings 7%..90% as long as the fundamental (Python: STRING_RING4).
+const STRING_RING4: (f64, f64) = (0.07, 0.9);
+
+#[derive(Clone, Copy, PartialEq)]
+enum Exciter {
+    Pluck,
+    Strike,
+    Bow,
+}
+
+struct PhysSpec {
+    string: bool,
+    exciter: Exciter,
+    /// modal: (frequency ratio, amplitude, ring-time multiplier)
+    modes: Vec<(f64, f64, f64)>,
+    decay_s: f64,
+    brightness: f64,
+    position: f64,
+    hardness: f64,
+    /// exciter level (Python: EXC_GAIN, over the modes' rms amplitude for modal)
+    gain: f64,
+}
+
+fn phys_modes(material: &str) -> Vec<(f64, f64, f64)> {
+    match material {
+        "vibraphone" => vec![(1.0, 1.0, 1.0), (4.0, 0.45, 0.6), (10.0, 0.18, 0.4)],
+        "bar" => vec![(1.0, 1.0, 1.0), (2.756, 0.6, 0.8), (5.404, 0.4, 0.6), (8.933, 0.25, 0.45)],
+        "bell" => vec![
+            (0.5, 0.6, 1.6), (1.0, 1.0, 1.0), (1.2, 0.7, 0.8), (1.5, 0.5, 0.7), (2.0, 0.8, 0.6), (2.5, 0.4, 0.45),
+            (3.0, 0.3, 0.35), (4.0, 0.2, 0.3),
+        ],
+        "glass" => vec![(1.0, 1.0, 1.0), (2.32, 0.5, 0.85), (4.25, 0.3, 0.7), (6.63, 0.2, 0.55)],
+        "membrane" => vec![
+            (1.0, 1.0, 1.0), (1.594, 0.7, 0.7), (2.136, 0.55, 0.55), (2.296, 0.5, 0.5), (2.653, 0.4, 0.45),
+            (2.918, 0.35, 0.4), (3.156, 0.3, 0.35), (3.501, 0.25, 0.3),
+        ],
+        "plate" => vec![
+            (1.0, 1.0, 1.0), (1.58, 0.8, 0.9), (2.31, 0.7, 0.8), (2.93, 0.6, 0.7), (3.65, 0.5, 0.6), (4.31, 0.45, 0.5),
+            (5.01, 0.4, 0.45), (5.63, 0.35, 0.4),
+        ],
+        _ => vec![(1.0, 1.0, 1.0), (3.99, 0.35, 0.35), (10.65, 0.12, 0.15)],
+    }
+}
+
+/// String loop coefficients (N, allpass c, loss-filter b, p); see Python `string_coeffs`.
+fn string_coeffs(f: f64, ring_s: f64, bright: f64, sr: f64) -> (usize, f64, f64, f64) {
+    let w = TAU * f / sr;
+    let cw = w.cos();
+    let t = 10f64.powf(-3.0 / (f * ring_s)).min(STRING_DC_MAX);
+    let (a, b) = (t * t - STRING_DC_MAX * STRING_DC_MAX, 2.0 * (STRING_DC_MAX * STRING_DC_MAX - t * t * cw));
+    let p_cap = (b - (b * b - 4.0 * a * a).max(0.0).sqrt()) / (-2.0 * a);
+    let (lo, hi) = STRING_RING4;
+    let r = lo * (hi / lo).powf(bright);
+    let r2 = 10f64.powf(-6.0 / (f * ring_s) * (1.0 / r - 1.0));
+    let c4 = (4.0 * w).min(PI).cos();
+    let m = (cw - r2 * c4) / (1.0 - r2);
+    let p = if m > 1.0 { m - (m * m - 1.0).sqrt() } else { p_cap }.min(p_cap);
+    let gain = t * (1.0 - 2.0 * p * cw + p * p).sqrt();
+    let total = sr / f - (p * w.sin()).atan2(1.0 - p * cw) / w;
+    let n = (total - 0.5).floor().max(1.0);
+    let d = total - n;
+    let c = (1.0 - d) / (1.0 + d);
+    let pd = ((1.0 - c * c) * w.sin()).atan2(2.0 * c + (1.0 + c * c) * cw) / w;
+    let d = (d + (d - pd)).clamp(0.05, 1.95);
+    (n as usize, (1.0 - d) / (1.0 + d), gain, p)
+}
+
+/// One excitation: a pluck or strike from a key-down, or a bow while the key is held.
+#[derive(Clone, Copy, Default)]
+struct Burst {
+    on: bool,
+    bow: bool,
+    k: u64,
+    len: u64,
+    /// strike: pulse length (0 = noise)
+    strike: u64,
+    ord: u64,
+    /// exciter lowpass coefficient, and its state for the burst and for its delayed copy
+    a: f64,
+    lp1: f64,
+    lp2: f64,
+    /// string: the pick position's reflection, `lag` samples later (0 = none)
+    lag: u64,
+    scale: f64,
+}
+
+impl Burst {
+    fn new(ps: &PhysSpec, f0: f64, pos: f64, ord: u64, sr: f64) -> Self {
+        let round = |x: f64| (x + 0.5).floor() as u64;
+        let mut b = Burst { on: true, ord, a: 0.9 * (1.0 - ps.hardness), ..Default::default() };
+        match ps.exciter {
+            Exciter::Strike => {
+                let t = round(sr * (0.0005 + 0.004 * (1.0 - ps.hardness))).max(2);
+                b.strike = t;
+                b.len = t;
+                b.scale = if ps.string {
+                    1.0
+                } else {
+                    1.0 / (0..t).map(|k| (PI * (k as f64 + 0.5) / t as f64).sin()).sum::<f64>()
+                };
+            }
+            Exciter::Pluck => {
+                let l = if ps.string { round(sr / f0) } else { round(sr * 0.003) }.max(2);
+                b.len = l;
+                b.scale = if ps.string { 1.0 } else { 1.0 / (l as f64).sqrt() };
+            }
+            Exciter::Bow => {
+                b.bow = true;
+                b.len = u64::MAX;
+                b.scale = if ps.string {
+                    BOW_GAIN * (1.0 - 10f64.powf(-3.0 / (f0 * ps.decay_s)))
+                } else {
+                    (1.0 - 10f64.powf(-6.0 / (ps.decay_s * sr))).sqrt()
+                };
+            }
+        }
+        if ps.string {
+            b.lag = round(pos.min(1.0 - pos) * sr / f0).max(1);
+        }
+        b.scale *= ps.gain;
+        b
+    }
+
+    fn raw(&self, k: u64, lp: &mut f64, seed: i64, tag: u64) -> f64 {
+        if self.strike > 0 {
+            if k < self.strike { (PI * (k as f64 + 0.5) / self.strike as f64).sin() } else { 0.0 }
+        } else {
+            *lp = (1.0 - self.a) * hash_uniform(seed, tag, self.ord, k as i64) + self.a * *lp;
+            *lp
+        }
+    }
+
+    fn next(&mut self, seed: i64, tag: u64) -> f64 {
+        let k = self.k;
+        let mut lp1 = self.lp1;
+        let x = self.raw(k, &mut lp1, seed, tag);
+        self.lp1 = lp1;
+        let mut d = 0.0;
+        if self.lag > 0 && k >= self.lag {
+            let mut lp2 = self.lp2;
+            d = self.raw(k - self.lag, &mut lp2, seed, tag);
+            self.lp2 = lp2;
+        }
+        self.k += 1;
+        if self.k >= self.len {
+            self.on = false;
+        }
+        (x - d) * self.scale
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PhysState {
+    key: [f64; 4],
+    n: usize,
+    c: f64,
+    b: f64,
+    p: f64,
+    ap: f64,
+    lp: f64,
+    co: [[f64; 3]; MAX_MODES],
+    y1: [f64; MAX_MODES],
+    y2: [f64; MAX_MODES],
+    bursts: [Burst; 2],
+}
+
+impl Default for PhysState {
+    fn default() -> Self {
+        Self {
+            key: [f64::NAN; 4],
+            n: 1,
+            c: 0.0,
+            b: 0.0,
+            p: 0.0,
+            ap: 0.0,
+            lp: 0.0,
+            co: [[0.0; 3]; MAX_MODES],
+            y1: [0.0; MAX_MODES],
+            y2: [0.0; MAX_MODES],
+            bursts: [Burst::default(); 2],
+        }
+    }
+}
+
 // ------------------------------------------------------------------ compiled patch
 
 enum OscKind {
@@ -299,6 +495,7 @@ enum OscKind {
     Table { position: f64, pw: Option<f64>, modulatable_position: bool },
     Fm { carrier_ratio: f64, mod_ratio: f64, mod_fixed_hz: f64, index: f64, feedback: f64 },
     Noise { color: NoiseColor, stereo: bool },
+    Phys(PhysSpec),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -566,6 +763,8 @@ fn parse_target(t: &str) -> Option<usize> {
             "fm" => O_XFM,
             "ring" => O_RING,
             "detune" => O_DET,
+            "brightness" => O_BRIGHT,
+            "decay" => O_DECAY,
             _ => return None,
         };
         return Some(T_OSC + (i - 1) * OSC_T + k);
@@ -639,6 +838,37 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
                 },
                 None,
             ),
+            Oscillator::Physical { common, model, exciter, material, decay_s, brightness, position, hardness } => {
+                let string = model != "modal";
+                let exciter = match exciter.as_str() {
+                    "strike" => Exciter::Strike,
+                    "bow" => Exciter::Bow,
+                    _ => Exciter::Pluck,
+                };
+                let modes = phys_modes(material);
+                let mut gain = match (string, exciter) {
+                    (true, Exciter::Pluck) => 3.0,
+                    (true, Exciter::Strike) => 2.0,
+                    (true, Exciter::Bow) => 6.0,
+                    (false, Exciter::Pluck) => 6.0,
+                    (false, Exciter::Strike) => 2.5,
+                    (false, Exciter::Bow) => 1.5,
+                };
+                if !string {
+                    gain /= modes.iter().map(|m| m.1 * m.1).sum::<f64>().sqrt();
+                }
+                let spec = PhysSpec {
+                    string,
+                    exciter,
+                    modes,
+                    decay_s: *decay_s as f64,
+                    brightness: *brightness as f64,
+                    position: *position as f64,
+                    hardness: *hardness as f64,
+                    gain,
+                };
+                (common, OscKind::Phys(spec), None)
+            }
             Oscillator::Noise { color, level_db, pan, stereo, amp_env } => {
                 let c = match color.as_str() {
                     "pink" => NoiseColor::Pink,
@@ -673,7 +903,8 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
                 continue;
             }
         };
-        let u = (common.unison.voices as usize).clamp(1, MAX_UNISON);
+        let phys = matches!(kind, OscKind::Phys(_));
+        let u = if phys { 1 } else { (common.unison.voices as usize).clamp(1, MAX_UNISON) };
         let mut detunes = [0.0; MAX_UNISON];
         let mut spreads = [0.0; MAX_UNISON];
         for i in 0..u {
@@ -723,11 +954,11 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
             tables,
             audible: common.audible,
             // sources must be earlier oscillators (the validator says so); anything else is ignored
-            fm_from: common.fm_from.filter(|&k| (1..=oi).contains(&k)).map(|k| k - 1),
+            fm_from: common.fm_from.filter(|&k| !phys && (1..=oi).contains(&k)).map(|k| k - 1),
             fm_amount: common.fm_amount as f64,
             ring_with: common.ring_with.filter(|&k| (1..=oi).contains(&k)).map(|k| k - 1),
             ring_amount: common.ring_amount as f64,
-            sync_to: common.sync_to.filter(|&k| (1..=oi).contains(&k)).map(|k| k - 1),
+            sync_to: common.sync_to.filter(|&k| !phys && (1..=oi).contains(&k)).map(|k| k - 1),
             is_source: false,
             plain: true,
         });
@@ -735,7 +966,10 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
     // sync needs a table destination and an unsynced source
     for i in 0..oscs.len() {
         if let Some(k) = oscs[i].sync_to {
-            if !matches!(oscs[i].kind, OscKind::Table { .. }) || oscs[k].sync_to.is_some() || matches!(oscs[k].kind, OscKind::Noise { .. }) {
+            if !matches!(oscs[i].kind, OscKind::Table { .. })
+                || oscs[k].sync_to.is_some()
+                || matches!(oscs[k].kind, OscKind::Noise { .. } | OscKind::Phys(_))
+            {
                 oscs[i].sync_to = None;
             }
         }
@@ -1068,6 +1302,7 @@ struct Voice {
     fbk: [[[f64; 2]; MAX_UNISON]; MAX_OSCS],
     pink: [[Pink; 2]; MAX_OSCS],
     brown: [[f32; 2]; MAX_OSCS],
+    phys: [PhysState; MAX_OSCS],
     filters: [FilterState; MAX_FILTERS],
 }
 
@@ -1102,6 +1337,7 @@ impl Default for Voice {
             fbk: [[[0.0; 2]; MAX_UNISON]; MAX_OSCS],
             pink: [[Pink::default(); 2]; MAX_OSCS],
             brown: [[0.0; 2]; MAX_OSCS],
+            phys: [PhysState::default(); MAX_OSCS],
             filters: [FilterState::default(); MAX_FILTERS],
         }
     }
@@ -1137,6 +1373,8 @@ pub struct Synth {
     sr: f32,
     voices: Vec<Voice>,
     combs: Vec<CombBufs>,
+    /// physical strings: a delay line per voice and oscillator (PHYS_BUF samples each)
+    strings: Vec<f32>,
     patch: Option<Box<CompiledPatch>>,
     /// absolute sample clock (free-running LFOs, filter update grid)
     clock: u64,
@@ -1194,6 +1432,7 @@ impl Synth {
             sr,
             voices: vec![Voice::default(); max_voices.max(1)],
             combs: vec![[[[0.0; COMB_BUF]; 2]; MAX_FILTERS]; max_voices.max(1)],
+            strings: vec![0.0; max_voices.max(1) * MAX_OSCS * PHYS_BUF],
             patch: None,
             clock: 0,
             age_counter: 0,
@@ -1891,7 +2130,8 @@ impl Synth {
                 glfo[li][i - c0] = lfo_value(l, ph, lfo_edges[li], seed, li, GLOBAL);
             }
         }
-        for (v, combs) in self.voices.iter_mut().zip(self.combs.iter_mut()).filter(|(v, _)| v.active) {
+        let voice_bufs = self.voices.iter_mut().zip(self.combs.iter_mut()).zip(self.strings.chunks_mut(MAX_OSCS * PHYS_BUF));
+        for ((v, combs), strings) in voice_bufs.filter(|((v, _), _)| v.active) {
             let vel_gain = v.vel.max(1e-6).powf(vel_exp);
             let mut tg = [0.0f64; N_TGT];
             for i in c0..c1 {
@@ -2130,6 +2370,93 @@ impl Synth {
                                 };
                                 l += s * gl;
                                 r += s * gr;
+                            }
+                        }
+                        OscKind::Phys(ps) => {
+                            let base = osc.fixed_midi.unwrap_or(pitch) + osc.offset;
+                            let key = base + tg[T_PITCH] + bend + tg[to + O_PITCH];
+                            let f0 = if key == v.f0_cache[oi].0 {
+                                v.f0_cache[oi].1
+                            } else {
+                                let f = midi_to_hz(key);
+                                v.f0_cache[oi] = (key, f);
+                                f
+                            };
+                            let br = (ps.brightness + tg[to + O_BRIGHT]).clamp(0.0, 1.0);
+                            let dm = 2f64.powf(tg[to + O_DECAY].clamp(-8.0, 8.0));
+                            let pos = (ps.position + tg[to + O_POS]).clamp(0.0, 1.0);
+                            let st = &mut v.phys[oi];
+                            // excitation: a burst at each key-down; a bow lasts until key-up or the next key-down
+                            if v.t == v.seg_on {
+                                for b in st.bursts.iter_mut().filter(|b| b.bow) {
+                                    b.on = false;
+                                }
+                                let slot = if !st.bursts[0].on { 0 } else if !st.bursts[1].on { 1 } else if st.bursts[0].k >= st.bursts[1].k { 0 } else { 1 };
+                                st.bursts[slot] = Burst::new(ps, f0, pos, v.ord, sr);
+                            }
+                            if v.off.is_some_and(|o| v.t >= o) {
+                                for b in st.bursts.iter_mut().filter(|b| b.bow) {
+                                    b.on = false;
+                                }
+                            }
+                            let mut exc = 0.0;
+                            for b in st.bursts.iter_mut().filter(|b| b.on) {
+                                exc += b.next(seed, TAG_PHYS + oi as u64);
+                            }
+                            let mut s;
+                            if ps.string {
+                                const MASK: u64 = PHYS_BUF as u64 - 1;
+                                let buf = &mut strings[oi * PHYS_BUF..(oi + 1) * PHYS_BUF];
+                                if v.t == 0 {
+                                    buf.fill(0.0); // a new voice starts with a still string
+                                }
+                                if v.t % PHYS_GRID == 0 && (st.key[0] != f0 || st.key[1] != br || st.key[2] != dm) {
+                                    st.key = [f0, br, dm, 0.0];
+                                    (st.n, st.c, st.b, st.p) = string_coeffs(f0, ps.decay_s * dm, br, sr);
+                                }
+                                let i = v.t;
+                                let n = st.n as u64;
+                                let x0 = if i >= n { buf[((i - n) & MASK) as usize] as f64 } else { 0.0 };
+                                let x1 = if i > n { buf[((i - n - 1) & MASK) as usize] as f64 } else { 0.0 };
+                                st.ap = st.c * x0 + x1 - st.c * st.ap;
+                                st.lp = st.b * st.ap + st.p * st.lp;
+                                s = exc + st.lp;
+                                buf[(i & MASK) as usize] = s as f32;
+                            } else {
+                                if v.t % PHYS_GRID == 0 && st.key != [f0, br, dm, pos] {
+                                    st.key = [f0, br, dm, pos];
+                                    for (mi, &(ratio, amp, mult)) in ps.modes.iter().enumerate().take(MAX_MODES) {
+                                        let f = f0 * ratio;
+                                        st.co[mi] = if f >= 0.45 * sr {
+                                            [0.0; 3]
+                                        } else {
+                                            let w = TAU * f / sr;
+                                            let ring = ps.decay_s * dm * mult / ratio.powf(2.0 * (1.0 - br));
+                                            let rr = 10f64.powf(-3.0 / (ring * sr));
+                                            let weight = 0.25 + 0.75 * (PI * (mi + 1) as f64 * pos).sin().abs();
+                                            [2.0 * rr * w.cos(), rr * rr, amp * weight * w.sin()]
+                                        };
+                                    }
+                                }
+                                s = 0.0;
+                                for mi in 0..ps.modes.len().min(MAX_MODES) {
+                                    let [c1, c2, gk] = st.co[mi];
+                                    let y = c1 * st.y1[mi] - c2 * st.y2[mi] + gk * exc;
+                                    st.y2[mi] = st.y1[mi];
+                                    st.y1[mi] = y;
+                                    s += y;
+                                }
+                            }
+                            if let Some(g) = ring {
+                                s *= g;
+                            }
+                            if osc.is_source {
+                                osig[oi] = s * oenv;
+                            }
+                            if osc.audible {
+                                let (gl, gr) = if pan_modded { pan_gains(pan) } else { osc.gains[0] };
+                                l += s * level * gl;
+                                r += s * level * gr;
                             }
                         }
                         OscKind::Fm { carrier_ratio, mod_ratio, mod_fixed_hz, index, feedback } => {

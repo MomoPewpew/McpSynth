@@ -17,7 +17,7 @@ from . import fx as fxmod
 from . import tables
 from .rand import GLOBAL, TAG_LFO, TAG_NOTE_RANDOM, hash_uniform
 from .notes import hz_to_midi, midi_to_hz, to_midi
-from .schema import Envelope, FMOsc, LFO, NoiseOsc, Note, Patch, VAOsc, WavetableOsc, sync_seconds
+from .schema import Envelope, FMOsc, LFO, NoiseOsc, Note, Patch, PhysicalOsc, VAOsc, WavetableOsc, sync_seconds
 
 SR = int(os.environ.get("MCPSYNTH_SR", "48000"))
 """Sample rate of the reference renders. MCPSYNTH_SR (read at import) lets the golden tests check other rates."""
@@ -694,6 +694,21 @@ def render_voice(patch: Patch, plan: VoicePlan, vi: int, global_lfos: list, bpm:
         note_pitch = np.full(n, hz_to_midi(osc.fixed_hz)) if osc.fixed_hz else plan.pitch
         base_pitch = note_pitch + osc.semitones + osc.cents / 100
         pitch_mod = global_pitch + mods.get(f"{key}.pitch", n)
+        if isinstance(osc, PhysicalOsc):
+            freq = np.broadcast_to(midi_to_hz(base_pitch + pitch_mod), (n,))
+            posm = np.broadcast_to(np.clip(osc.position + mods.get(f"{key}.position", n), 0, 1), (n,))
+            brm = np.broadcast_to(np.clip(osc.brightness + mods.get(f"{key}.brightness", n), 0, 1), (n,))
+            dmul = np.broadcast_to(2.0 ** np.clip(mods.get(f"{key}.decay", n), -8, 8), (n,))
+            wave = physical_wave(osc, freq, segs, plan.note_ord, patch.seed, oi, posm, brm, dmul)
+            if osc.ring_with:
+                ra = np.clip(osc.ring_amount + mods.get(f"{key}.ring", n), 0, 1)
+                wave = wave * (1 - ra + ra * raw[osc.ring_with - 1])
+            raw[oi] = wave * oenv if oenv is not None else wave
+            if osc.audible:
+                gl, gr = _pan_gains(pan)
+                out[0] += wave * level * gl
+                out[1] += wave * level * gr
+            continue
         u = osc.unison
         if u.voices > 1:
             dmod = mods.get(f"{key}.detune", n)
@@ -833,6 +848,156 @@ TAU = 2 * np.pi
 FM_FEEDBACK_SCALE = 2.5
 """Self-modulation depth (radians) at feedback 1. The carrier hears the average of its last two outputs, which
 keeps high feedback from flipping between two states (the DX7 trick)."""
+
+
+# --------------------------------------------------------------------------- physical models
+
+TAG_PHYS = 24  # + oscillator index: exciter noise
+PHYS_GRID = 16
+"""Physical models follow modulation (pitch, brightness, decay, position) every 16 voice samples."""
+PHYS_BUF = 8192  # string delay line (power of two): down to ~12 Hz at 96 kHz
+STRING_DC_MAX = 0.999999
+"""The string loop's gain at DC stays below this (stability) even when a dull string should ring long."""
+STRING_RING4 = (0.07, 0.9)
+"""brightness 0..1: the 4th harmonic rings 7%..90% as long as the fundamental (log scale), at every pitch. Long rings
+reach their dullest (the loop must stay stable) before 0: add a lowpass after the oscillator for duller."""
+
+
+def string_coeffs(f: float, ring_s: float, bright: float) -> tuple:
+    """Loop coefficients for a string at f Hz: (N, c, b, p). The loop is an N-sample delay, a first-order allpass
+    fractional delay (coefficient c, lossless) and a one-pole loss filter b / (1 - p z^-1), solved so that the
+    fundamental rings exactly ring_s and the 4th harmonic the brightness's share of it."""
+    w = TAU * f / SR
+    cw = math.cos(w)
+    t = min(10 ** (-3 / (f * ring_s)), STRING_DC_MAX)
+    A, B = t * t - STRING_DC_MAX ** 2, 2 * (STRING_DC_MAX ** 2 - t * t * cw)
+    p_cap = (B - math.sqrt(max(B * B - 4 * A * A, 0.0))) / (-2 * A)  # the largest p keeping the DC gain below 1
+    lo, hi = STRING_RING4
+    r = lo * (hi / lo) ** bright
+    R2 = 10 ** (-6 / (f * ring_s) * (1 / r - 1))  # (loss-filter gain at 4w / gain at w) squared
+    c4 = math.cos(min(4 * w, math.pi))
+    M = (cw - R2 * c4) / (1 - R2)
+    p = min(M - math.sqrt(M * M - 1) if M > 1 else p_cap, p_cap)
+    b = t * math.sqrt(1 - 2 * p * cw + p * p)  # gain exactly t at the fundamental
+    total = SR / f - math.atan2(p * math.sin(w), 1 - p * cw) / w
+    N = max(1, math.floor(total - 0.5))
+    d = total - N
+    c = (1 - d) / (1 + d)
+    # the allpass's delay at w drifts from d at high notes: correct once with its exact phase delay
+    pd = math.atan2((1 - c * c) * math.sin(w), 2 * c + (1 + c * c) * cw) / w
+    d = min(max(d + (d - pd), 0.05), 1.95)
+    return N, (1 - d) / (1 + d), b, p
+
+
+BOW_GAIN = 2.0
+EXC_GAIN = {("string", "pluck"): 3.0, ("string", "strike"): 2.0, ("string", "bow"): 6.0,
+            ("modal", "pluck"): 6.0, ("modal", "strike"): 2.5, ("modal", "bow"): 1.5}
+"""Exciter level per model and exciter, so the models sit near a saw at the same level_db."""
+# modal materials: (frequency ratio, amplitude, ring-time multiplier) per mode
+MODES = {
+    "marimba": [(1.0, 1.0, 1.0), (3.99, 0.35, 0.35), (10.65, 0.12, 0.15)],
+    "vibraphone": [(1.0, 1.0, 1.0), (4.0, 0.45, 0.6), (10.0, 0.18, 0.4)],
+    "bar": [(1.0, 1.0, 1.0), (2.756, 0.6, 0.8), (5.404, 0.4, 0.6), (8.933, 0.25, 0.45)],
+    "bell": [(0.5, 0.6, 1.6), (1.0, 1.0, 1.0), (1.2, 0.7, 0.8), (1.5, 0.5, 0.7), (2.0, 0.8, 0.6), (2.5, 0.4, 0.45),
+             (3.0, 0.3, 0.35), (4.0, 0.2, 0.3)],
+    "glass": [(1.0, 1.0, 1.0), (2.32, 0.5, 0.85), (4.25, 0.3, 0.7), (6.63, 0.2, 0.55)],
+    "membrane": [(1.0, 1.0, 1.0), (1.594, 0.7, 0.7), (2.136, 0.55, 0.55), (2.296, 0.5, 0.5), (2.653, 0.4, 0.45),
+                 (2.918, 0.35, 0.4), (3.156, 0.3, 0.35), (3.501, 0.25, 0.3)],
+    "plate": [(1.0, 1.0, 1.0), (1.58, 0.8, 0.9), (2.31, 0.7, 0.8), (2.93, 0.6, 0.7), (3.65, 0.5, 0.6), (4.31, 0.45, 0.5),
+              (5.01, 0.4, 0.45), (5.63, 0.35, 0.4)],
+}
+
+
+def _exciter(osc: PhysicalOsc, n: int, segs: list, ords, seed: int, oi: int, freq, pos) -> np.ndarray:
+    """The excitation: at each key-down a noise burst (pluck) or mallet pulse (strike); or noise while held (bow)."""
+    exc = np.zeros(n)
+    a = 0.9 * (1 - osc.hardness)  # exciter lowpass: soft = dull
+    for s0, s1 in segs:
+        if s0 >= n:
+            continue
+        e1 = n if s1 is None else min(s1, n)
+        f0 = float(freq[s0])
+        ordn = int(ords[s0])
+        if osc.exciter == "strike":
+            T = max(2, _round(SR * (0.0005 + 0.004 * (1 - osc.hardness))))
+            burst = np.sin(np.pi * (np.arange(T) + 0.5) / T)
+            if osc.model == "modal":
+                burst /= burst.sum()
+        else:
+            L = (e1 - s0) if osc.exciter == "bow" else (max(2, _round(SR / f0)) if osc.model == "string" else max(2, _round(SR * 0.003)))
+            burst = hash_uniform(seed, TAG_PHYS + oi, ordn, np.arange(L))
+            burst = signal.lfilter([1 - a], [1, -a], burst)
+            if osc.model == "modal" and osc.exciter == "pluck":
+                burst /= np.sqrt(L)
+            elif osc.model == "modal":  # bowed resonators: steady level independent of their ring time
+                burst *= math.sqrt(1 - 10 ** (-6 / (osc.decay_s * SR)))
+            elif osc.exciter == "bow":
+                burst *= BOW_GAIN * (1 - 10 ** (-3 / (f0 * osc.decay_s)))
+        if osc.model == "string":
+            # pick / hammer position: the reflection from the near end cancels the partials with a node there
+            P = max(1, _round(min(float(pos[s0]), 1 - float(pos[s0])) * SR / f0))
+            burst = burst - np.concatenate((np.zeros(P), burst[:-P]))[:len(burst)]
+        m = min(len(burst), n - s0)
+        exc[s0:s0 + m] += burst[:m]
+    g = EXC_GAIN[(osc.model, osc.exciter)]
+    if osc.model == "modal":
+        g /= math.sqrt(sum(amp * amp for _, amp, _ in MODES[osc.material]))
+    return exc * g
+
+
+def physical_wave(osc: PhysicalOsc, freq, segs: list, ords, seed: int, oi: int, pos, bright, dmul) -> np.ndarray:
+    """One physical-model oscillator for one voice (Rust: engine.rs `Phys`). Per sample, as the plugin runs it."""
+    n = len(freq)
+    exc = _exciter(osc, n, segs, ords, seed, oi, freq, pos).tolist()
+    fq, br, dm, ps = (np.asarray(v, dtype=np.float64).tolist() for v in (freq, bright, dmul, pos))
+    out = [0.0] * n
+    if osc.model == "string":
+        buf = [0.0] * PHYS_BUF
+        mask = PHYS_BUF - 1
+        ap = lp = 0.0
+        key = None
+        for i in range(n):
+            k = (fq[i], br[i], dm[i]) if i % PHYS_GRID == 0 else key
+            if k != key:
+                key = k
+                N, c, b, p = string_coeffs(fq[i], osc.decay_s * dm[i], br[i])
+            x0 = buf[(i - N) & mask] if i >= N else 0.0
+            x1 = buf[(i - N - 1) & mask] if i > N else 0.0
+            ap = c * x0 + x1 - c * ap
+            lp = b * ap + p * lp
+            s = exc[i] + lp
+            buf[i & mask] = s
+            out[i] = s
+        return np.asarray(out)
+    modes = MODES[osc.material]
+    nm = len(modes)
+    y1, y2 = [0.0] * nm, [0.0] * nm
+    key = None
+    for i in range(n):
+        k = (fq[i], br[i], dm[i], ps[i]) if i % PHYS_GRID == 0 else key
+        if k != key:
+            key = k
+            co = []
+            for mi, (ratio, amp, mult) in enumerate(modes):
+                f = fq[i] * ratio
+                if f >= 0.45 * SR:
+                    co.append((0.0, 0.0, 0.0))
+                    continue
+                w = TAU * f / SR
+                ring = osc.decay_s * dm[i] * mult / ratio ** (2 * (1 - br[i]))
+                r = 10 ** (-3 / (ring * SR))
+                weight = 0.25 + 0.75 * abs(math.sin(math.pi * (mi + 1) * ps[i]))
+                co.append((2 * r * math.cos(w), r * r, amp * weight * math.sin(w)))
+        x = exc[i]
+        s = 0.0
+        for mi in range(nm):
+            c1, c2, gk = co[mi]
+            y = c1 * y1[mi] - c2 * y2[mi] + gk * x
+            y2[mi] = y1[mi]
+            y1[mi] = y
+            s += y
+        out[i] = s
+    return np.asarray(out)
 
 
 def fm_feedback(arg: np.ndarray, fb: np.ndarray) -> np.ndarray:
