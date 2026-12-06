@@ -70,24 +70,44 @@ def lfo_rate(l: LFO, bpm: float) -> float:
     return 1.0 / sync_seconds(l.sync, bpm) if l.sync else l.rate_hz
 
 
+LFO_EDGE_S = 0.004
+"""The jumps of square, saw and sample & hold LFOs ramp over this long (at most a quarter cycle): a jump in
+one sample clicks audibly on amp.level, amp.pan and oscillator levels."""
+
+
+def lfo_edge(rate: float) -> float:
+    """Ramp width of an LFO's jumps, in cycles."""
+    return min(LFO_EDGE_S * rate, 0.25)
+
+
 def lfo_wave(l: LFO, n: int, sr: int, rand_key: tuple, rate: float | None = None) -> np.ndarray:
     """rand_key = (seed, lfo index, note ordinal or rand.GLOBAL): picks the random values of random shapes."""
-    ph = l.phase + (l.rate_hz if rate is None else rate) * np.arange(n) / sr
+    rate = l.rate_hz if rate is None else rate
+    ph = l.phase + rate * np.arange(n) / sr
     frac = ph % 1.0
+    e = lfo_edge(rate)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return _lfo_shape(l, ph, frac, e, rand_key)
+
+
+def _lfo_shape(l: LFO, ph, frac, e, rand_key):
     if l.shape == "sine":
         w = np.sin(2 * np.pi * ph)
     elif l.shape == "triangle":
         w = 1 - 4 * np.abs(frac - 0.5)
-    elif l.shape == "saw":
-        w = 2 * frac - 1
-    elif l.shape == "square":
-        w = np.where(frac < 0.5, 1.0, -1.0)
+    elif l.shape == "saw":  # the drop from +1 to -1 ramps over the first e of each cycle
+        w = np.where(frac < e, 1 - 2 * (1 - e) * frac / e, 2 * frac - 1)
+    elif l.shape == "square":  # up-edge ramps over [0, e), down-edge over [0.5, 0.5 + e)
+        w = np.where(frac < e, -1 + 2 * frac / e,
+            np.where(frac < 0.5, 1.0, np.where(frac < 0.5 + e, 1 - 2 * (frac - 0.5) / e, -1.0)))
     else:
         seed, li, who = rand_key
         cyc = np.floor(ph - l.phase).astype(np.int64)
         v0 = hash_uniform(seed, TAG_LFO + li, who, cyc)
-        if l.shape == "sample_hold":
-            w = v0
+        if l.shape == "sample_hold":  # glides from the previous value over the first e of each cycle
+            f = (ph - l.phase) % 1.0
+            vp = hash_uniform(seed, TAG_LFO + li, who, cyc - 1)
+            w = np.where(f < e, vp + (v0 - vp) * f / e, v0)
         else:  # smooth_random: cosine interpolation between random points
             f = (ph - l.phase) % 1.0
             m = (1 - np.cos(np.pi * f)) / 2

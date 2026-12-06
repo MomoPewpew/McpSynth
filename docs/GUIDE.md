@@ -135,7 +135,8 @@ Decay and release are exponential; the stated time is when ~99% of the change is
 `phase` 0..1; `fade_in_s`; `sync` (e.g. `"1/8"`, `"1/16"`, `"1/8d"` dotted, `"1/4t"` triplet, `"2/1"` = two bars;
 overrides rate_hz, follows the song tempo; in the plugin, a free-running synced LFO also locks to the bars while the
 song plays, so it lands identically on every pass); `retrigger` (false = one free LFO shared by all notes, true = per note, which
-also makes `smooth_random` differ per note: organic).
+also makes `smooth_random` differ per note: organic). The jumps of `square`, `saw` and `sample_hold` ramp over 4 ms
+(at most a quarter cycle), so gates and auto-pans don't click.
 
 ### Modulation
 Sources: `lfo1`..`lfo4` (bipolar -1..1), `amp_env`, `env1`, `env2` (0..1), `velocity` (0..1),

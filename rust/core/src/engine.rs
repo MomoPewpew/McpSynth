@@ -543,16 +543,39 @@ fn biquad(kind: FilterKind, fc: f64, q: f64, sr: f64) -> [f64; 5] {
     [b0 / a0, b1 / a0, b2 / a0, (-2.0 * cw) / a0, (1.0 - alpha) / a0]
 }
 
-/// LFO value at phase `ph` (cycles). `who` = note ordinal (retriggered) or GLOBAL: keys the random shapes.
+/// The jumps of square, saw and sample & hold LFOs ramp over this long (at most a quarter cycle): a jump in one
+/// sample clicks on amp.level, amp.pan and oscillator levels. Python: `LFO_EDGE_S`.
+const LFO_EDGE_S: f64 = 0.004;
+
+/// Ramp width of an LFO's jumps, in cycles, at `rate` cycles per second.
 #[inline]
-fn lfo_value(l: &CompiledLfo, ph: f64, seed: i64, li: usize, who: u64) -> f64 {
+fn lfo_edge(rate: f64) -> f64 {
+    (LFO_EDGE_S * rate).min(0.25)
+}
+
+/// LFO value at phase `ph` (cycles); `e` = `lfo_edge(rate)`. `who` = note ordinal (retriggered) or GLOBAL: keys the
+/// random shapes.
+#[inline]
+fn lfo_value(l: &CompiledLfo, ph: f64, e: f64, seed: i64, li: usize, who: u64) -> f64 {
     match l.shape {
         LfoShape::Sine => (TAU * ph).sin(),
         LfoShape::Triangle => 1.0 - 4.0 * (ph.rem_euclid(1.0) - 0.5).abs(),
-        LfoShape::Saw => 2.0 * ph.rem_euclid(1.0) - 1.0,
+        LfoShape::Saw => {
+            let f = ph.rem_euclid(1.0);
+            if f < e {
+                1.0 - 2.0 * (1.0 - e) * f / e
+            } else {
+                2.0 * f - 1.0
+            }
+        }
         LfoShape::Square => {
-            if ph.rem_euclid(1.0) < 0.5 {
+            let f = ph.rem_euclid(1.0);
+            if f < e {
+                -1.0 + 2.0 * f / e
+            } else if f < 0.5 {
                 1.0
+            } else if f < 0.5 + e {
+                1.0 - 2.0 * (f - 0.5) / e
             } else {
                 -1.0
             }
@@ -562,7 +585,13 @@ fn lfo_value(l: &CompiledLfo, ph: f64, seed: i64, li: usize, who: u64) -> f64 {
             let cyc = x.floor() as i64;
             let v0 = hash_uniform(seed, TAG_LFO + li as u64, who, cyc);
             if l.shape == LfoShape::SampleHold {
-                v0
+                let f = x.rem_euclid(1.0);
+                if f < e {
+                    let vp = hash_uniform(seed, TAG_LFO + li as u64, who, cyc - 1);
+                    vp + (v0 - vp) * f / e
+                } else {
+                    v0
+                }
             } else {
                 let m = (1.0 - (PI * x.rem_euclid(1.0)).cos()) / 2.0;
                 v0 * (1.0 - m) + hash_uniform(seed, TAG_LFO + li as u64, who, cyc + 1) * m
@@ -1008,6 +1037,7 @@ impl Synth {
                 None => l.rate_hz,
             })
         });
+        let lfo_edges: [f64; MAX_LFOS] = std::array::from_fn(|i| lfo_edge(lfo_rates[i]));
         let mut rng = self.rng;
         let clock = self.clock;
         let beats_per_sample = self.bpm / 60.0 / sr;
@@ -1027,7 +1057,7 @@ impl Synth {
                     (Some(b), Some((b0, c0_))) => l.phase + (b0 + (abs - c0_) as f64 * beats_per_sample) / b,
                     _ => l.phase + lfo_rates[li] * abs as f64 / sr,
                 };
-                glfo[li][i - c0] = lfo_value(l, ph, seed, li, GLOBAL);
+                glfo[li][i - c0] = lfo_value(l, ph, lfo_edges[li], seed, li, GLOBAL);
             }
         }
         for v in self.voices.iter_mut().filter(|v| v.active) {
@@ -1075,7 +1105,7 @@ impl Synth {
                 src[S_RAND] = v.note_rand;
                 for (li, l) in p.lfos.iter().enumerate() {
                     let w = if l.retrigger {
-                        lfo_value(l, l.phase + lfo_rates[li] * trel as f64 / sr, seed, li, v.ord)
+                        lfo_value(l, l.phase + lfo_rates[li] * trel as f64 / sr, lfo_edges[li], seed, li, v.ord)
                     } else {
                         glfo[li][i - c0]
                     };
