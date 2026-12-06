@@ -7,7 +7,21 @@ from typing import Any, Optional
 
 from mcp.server.mcpserver import Image, MCPServer
 
-from . import instances, studio
+from . import instances
+
+
+class _LazyStudio:
+    """studio.py pulls in numpy, scipy and matplotlib (~800 modules). Importing them before the MCP handshake made
+    cold starts from a slow disk exceed the client's connect timeout, so they load on first use instead (and are
+    pre-warmed in the background by main())."""
+
+    def __getattr__(self, name: str):
+        import importlib
+
+        return getattr(importlib.import_module("mcpsynth.studio"), name)
+
+
+studio = _LazyStudio()
 from .schema import Patch, format_validation_error
 
 GUIDE = Path(__file__).resolve().parent.parent / "docs" / "GUIDE.md"
@@ -192,6 +206,10 @@ def get_instance(instance: str, include_patches: bool = True) -> str:
 
 
 def main():
+    import threading
+
+    # load the audio stack while the client connects; tools that need it wait for the import if it isn't done yet
+    threading.Thread(target=lambda: studio.RENDERS, daemon=True).start()
     mcp.run()
 
 
