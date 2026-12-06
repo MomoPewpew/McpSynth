@@ -96,6 +96,28 @@ const N_ENV: usize = E_OSC + MAX_OSCS;
 // randomness tags shared with mcpsynth/rand.py
 const TAG_NOTE_RANDOM: u64 = 1;
 const TAG_LFO: u64 = 16;
+const TAG_ARP: u64 = 8;
+/// arp notes waiting for their note-off
+const ARP_OFFS: usize = 128;
+const MAX_CHORD: usize = 8;
+
+#[derive(Clone, Copy, PartialEq)]
+enum ArpMode {
+    Up,
+    Down,
+    UpDown,
+    Played,
+    Random,
+    Chord,
+}
+
+#[derive(Clone, Copy)]
+struct CompiledArp {
+    mode: ArpMode,
+    beats: f64,
+    octaves: u64,
+    gate: f64,
+}
 const GLOBAL: u64 = u64::MAX;
 
 #[inline]
@@ -387,6 +409,10 @@ struct FxRoute {
 pub struct CompiledPatch {
     pub patch: Patch,
     pub unsupported: Vec<String>,
+    arp: Option<CompiledArp>,
+    /// chord memory offsets ([0] when off)
+    chord: [i32; MAX_CHORD],
+    chord_len: usize,
     oscs: Vec<CompiledOsc>,
     filters: Vec<CompiledFilter>,
     lfos: Vec<CompiledLfo>,
@@ -794,7 +820,28 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
     let v = &patch.voice;
     let unsupported = patch.unsupported();
     let any_retrig_rate = lfos.iter().enumerate().any(|(i, l)| l.retrigger && modded[T_LFO_RATE + i]);
+    let arp = patch.arp.as_ref().map(|a| CompiledArp {
+        mode: match a.mode.as_str() {
+            "down" => ArpMode::Down,
+            "updown" => ArpMode::UpDown,
+            "played" => ArpMode::Played,
+            "random" => ArpMode::Random,
+            "chord" => ArpMode::Chord,
+            _ => ArpMode::Up,
+        },
+        beats: sync_beats(&a.rate).unwrap_or(0.25),
+        octaves: a.octaves.clamp(1, 4) as u64,
+        gate: a.gate.clamp(0.05, 1.0) as f64,
+    });
+    let mut chord = [0i32; MAX_CHORD];
+    let chord_len = patch.voice.chord.len().clamp(1, MAX_CHORD);
+    for (c, &v) in chord.iter_mut().zip(&patch.voice.chord) {
+        *c = v;
+    }
     let mut cp = CompiledPatch {
+        arp,
+        chord,
+        chord_len,
         oscs,
         filters,
         lfos,
@@ -1084,6 +1131,15 @@ pub struct Synth {
     /// sustain pedal down, and keys released while it was (they sound until the pedal comes up)
     sustain: bool,
     sustained: [bool; 128],
+    /// arpeggiator: keys the pedal holds after they went up (velocity, press order)
+    arp_sus: [(f64, u64); 128],
+    arp_on: bool,
+    arp_next: u64,
+    arp_step: u64,
+    arp_count: u64,
+    /// (clock, note) note-offs of arp notes, in the order they were played
+    arp_offs: [(u64, u8); ARP_OFFS],
+    arp_noffs: usize,
     dc_b0: f32,
     dc_a1: f32,
     dc_x: [f32; 2],
@@ -1121,6 +1177,13 @@ impl Synth {
             ctl_cur: [0.0; 3],
             sustain: false,
             sustained: [false; 128],
+            arp_sus: [(0.0, 0); 128],
+            arp_on: false,
+            arp_next: 0,
+            arp_step: 0,
+            arp_count: 0,
+            arp_offs: [(0, 0); ARP_OFFS],
+            arp_noffs: 0,
             dc_b0: 1.0 / (1.0 + k),
             dc_a1: (k - 1.0) / (k + 1.0),
             dc_x: [0.0; 2],
@@ -1177,8 +1240,12 @@ impl Synth {
         if !down {
             for k in 0..128u8 {
                 if std::mem::take(&mut self.sustained[k as usize]) {
-                    self.release_note(k);
+                    self.release_key(k);
                 }
+            }
+            self.arp_sus = [(0.0, 0); 128];
+            if !self.arp_pool_any() {
+                self.arp_on = false;
             }
         }
     }
@@ -1218,6 +1285,9 @@ impl Synth {
         self.stack_len = 0;
         self.mono_used = false;
         self.note_counter = 0;
+        self.arp_on = false;
+        self.arp_noffs = 0;
+        self.arp_count = 0;
         // a new preset starts at its own knob positions (its effects were compiled for them)
         self.macro_target = p.macro_defaults;
         self.macro_cur = p.macro_defaults;
@@ -1254,9 +1324,13 @@ impl Synth {
                 n += 1;
             }
         }
+        if self.patch.as_deref().is_some_and(|p| p.arp.is_some()) {
+            self.arp_restart();
+            return;
+        }
         held[..n].sort_unstable();
         for &(_, k) in &held[..n] {
-            self.start_note(k, self.keys_down[k as usize].0);
+            self.start_key(k, self.keys_down[k as usize].0);
         }
     }
 
@@ -1309,14 +1383,187 @@ impl Synth {
         if let Some(s) = self.sustained.get_mut(note as usize) {
             // re-struck while the pedal held it: release the old one first, so the key ends up with one voice
             if std::mem::take(s) {
-                self.release_note(note);
+                self.release_key(note);
             }
         }
+        let arp = self.patch.as_deref().is_some_and(|p| p.arp.is_some());
+        let was_empty = arp && !self.arp_pool_any();
         if let Some(k) = self.keys_down.get_mut(note as usize) {
             self.key_counter += 1;
             *k = (vel.max(1e-9), self.key_counter);
         }
+        if arp {
+            if let Some(s) = self.arp_sus.get_mut(note as usize) {
+                *s = (0.0, 0);
+            }
+            if was_empty {
+                self.arp_restart();
+            }
+            return;
+        }
+        self.start_key(note, vel);
+    }
+
+    /// A key starts its note, or its chord-memory notes.
+    fn start_key(&mut self, note: u8, vel: f64) {
+        let Some(p) = self.patch.as_deref() else { return };
+        let (chord, len) = (p.chord, p.chord_len);
+        for &iv in &chord[..len] {
+            let k = note as i32 + iv;
+            if (0..128).contains(&k) {
+                self.start_note(k as u8, vel);
+            }
+        }
+    }
+
+    fn release_key(&mut self, note: u8) {
+        let Some(p) = self.patch.as_deref() else { return };
+        let (chord, len) = (p.chord, p.chord_len);
+        for &iv in &chord[..len] {
+            let k = note as i32 + iv;
+            if (0..128).contains(&k) {
+                self.release_note(k as u8);
+            }
+        }
+    }
+
+    // ---- arpeggiator (see Python `arp_events`)
+
+    fn arp_pool(&self, k: usize) -> (f64, u64) {
+        if self.keys_down[k].0 > 0.0 {
+            self.keys_down[k]
+        } else {
+            self.arp_sus[k]
+        }
+    }
+
+    fn arp_pool_any(&self) -> bool {
+        (0..128).any(|k| self.arp_pool(k).0 > 0.0)
+    }
+
+    /// The first key of a run: a step right away, the clock counts from here.
+    fn arp_restart(&mut self) {
+        self.arp_on = self.arp_pool_any();
+        self.arp_next = self.clock;
+        self.arp_step = 0;
+    }
+
+    /// Fire the arp's note-offs and step that are due at the current sample (offs first).
+    fn arp_due(&mut self) {
+        let now = self.clock;
+        let mut i = 0;
+        while i < self.arp_noffs {
+            if self.arp_offs[i].0 <= now {
+                let k = self.arp_offs[i].1;
+                self.arp_offs.copy_within(i + 1..self.arp_noffs, i);
+                self.arp_noffs -= 1;
+                self.release_note(k);
+            } else {
+                i += 1;
+            }
+        }
+        let Some(a) = self.patch.as_deref().and_then(|p| p.arp) else { return };
+        if self.arp_on && self.arp_next <= now {
+            let l = (a.beats * 60.0 / self.bpm * self.sr as f64 + 0.5).floor().max(1.0) as u64;
+            self.arp_fire(a, l);
+            self.arp_next = now + l;
+        }
+    }
+
+    /// The next sample at which the arp has something to do.
+    fn arp_next_event(&self) -> Option<u64> {
+        let off = self.arp_offs[..self.arp_noffs].iter().map(|o| o.0).min();
+        let step = self.arp_on.then_some(self.arp_next);
+        match (off, step) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    fn arp_fire(&mut self, a: CompiledArp, l: u64) {
+        let Some(p) = self.patch.as_deref() else { return };
+        let (chord, clen, seed) = (p.chord, p.chord_len, p.patch.seed);
+        // held keys in press order, expanded by chord memory, each pitch once
+        let mut keys = [(0u64, 0u8, 0.0f64); 128];
+        let mut nk = 0;
+        for k in 0..128 {
+            let (v, o) = self.arp_pool(k);
+            if v > 0.0 {
+                keys[nk] = (o, k as u8, v);
+                nk += 1;
+            }
+        }
+        keys[..nk].sort_unstable_by_key(|x| x.0);
+        let mut base = [(0u8, 0.0f64); 128];
+        let mut nb = 0;
+        let mut seen = [false; 128];
+        for &(_, k, v) in &keys[..nk] {
+            for &iv in &chord[..clen] {
+                let m = k as i32 + iv;
+                if (0..128).contains(&m) && !seen[m as usize] {
+                    seen[m as usize] = true;
+                    base[nb] = (m as u8, v);
+                    nb += 1;
+                }
+            }
+        }
+        if nb == 0 {
+            self.arp_on = false;
+            return;
+        }
+        if a.mode != ArpMode::Played {
+            base[..nb].sort_unstable_by_key(|x| x.0);
+        }
+        let gate = (a.gate * l as f64 + 0.5).floor().max(1.0) as u64;
+        let step = self.arp_step;
+        let count = self.arp_count;
+        self.arp_step += 1;
+        self.arp_count += 1;
+        if a.mode == ArpMode::Chord {
+            let o = 12 * (step % a.octaves) as i32;
+            for &(m, v) in &base[..nb] {
+                if m as i32 + o <= 127 {
+                    self.arp_play((m as i32 + o) as u8, v, gate);
+                }
+            }
+            return;
+        }
+        let mut exp = [(0u8, 0.0f64); 512];
+        let mut n = 0;
+        for o in 0..a.octaves as i32 {
+            for &(m, v) in &base[..nb] {
+                if m as i32 + 12 * o <= 127 {
+                    exp[n] = ((m as i32 + 12 * o) as u8, v);
+                    n += 1;
+                }
+            }
+        }
+        let n64 = n as u64;
+        let i = match a.mode {
+            ArpMode::Down => (n64 - 1 - step % n64) as usize,
+            ArpMode::UpDown if n == 1 => 0,
+            ArpMode::UpDown => {
+                let c = 2 * n64 - 2;
+                let idx = step % c;
+                (if idx < n64 { idx } else { c - idx }) as usize
+            }
+            ArpMode::Random => {
+                let u = hash_uniform(seed, TAG_ARP, 0, count as i64);
+                (((u + 1.0) / 2.0 * n as f64) as usize).min(n - 1)
+            }
+            _ => (step % n64) as usize,
+        };
+        self.arp_play(exp[i].0, exp[i].1, gate);
+    }
+
+    fn arp_play(&mut self, note: u8, vel: f64, gate: u64) {
         self.start_note(note, vel);
+        if self.arp_noffs < ARP_OFFS {
+            self.arp_offs[self.arp_noffs] = (self.clock + gate, note);
+            self.arp_noffs += 1;
+        } else {
+            self.release_note(note);
+        }
     }
 
     fn start_note(&mut self, note: u8, vel: f64) {
@@ -1336,8 +1583,14 @@ impl Synth {
     }
 
     pub fn note_off(&mut self, note: u8) {
-        if let Some(k) = self.keys_down.get_mut(note as usize) {
-            *k = (0.0, 0);
+        let Some(kd) = self.keys_down.get_mut(note as usize).map(std::mem::take) else { return };
+        if self.patch.as_deref().is_some_and(|p| p.arp.is_some()) {
+            if self.sustain && kd.0 > 0.0 {
+                self.arp_sus[note as usize] = kd;
+            } else if !self.arp_pool_any() {
+                self.arp_on = false;
+            }
+            return;
         }
         if self.sustain {
             if let Some(s) = self.sustained.get_mut(note as usize) {
@@ -1345,7 +1598,7 @@ impl Synth {
                 return;
             }
         }
-        self.release_note(note);
+        self.release_key(note);
     }
 
     fn release_note(&mut self, note: u8) {
@@ -1372,6 +1625,9 @@ impl Synth {
         self.sustain = false;
         self.sustained = [false; 128];
         self.keys_down = [(0.0, 0); 128];
+        self.arp_sus = [(0.0, 0); 128];
+        self.arp_on = false;
+        self.arp_noffs = 0;
     }
 
     fn tail(&self) -> u64 {
@@ -1458,6 +1714,21 @@ impl Synth {
 
     /// Render `out_l.len()` samples, overwriting the buffers.
     pub fn process(&mut self, out_l: &mut [f32], out_r: &mut [f32]) {
+        // split the buffer where the arpeggiator plays or ends a note
+        let n = out_l.len();
+        let mut pos = 0;
+        while pos < n {
+            self.arp_due();
+            let end = match self.arp_next_event() {
+                Some(t) => (pos + t.saturating_sub(self.clock).max(1) as usize).min(n),
+                None => n,
+            };
+            self.process_span(&mut out_l[pos..end], &mut out_r[pos..end]);
+            pos = end;
+        }
+    }
+
+    fn process_span(&mut self, out_l: &mut [f32], out_r: &mut [f32]) {
         if self.pending.is_none() {
             return self.render_block(out_l, out_r);
         }
@@ -2318,6 +2589,38 @@ mod tests {
         s.note_on(57, 1.0);
         block(&mut s);
         assert_eq!(s.voices.iter().filter(|v| v.active && v.off.is_none()).count(), 1);
+    }
+
+    #[test]
+    fn arp_follows_pedal_and_preset_switch() {
+        let json = r#"{"oscillators": [{"type": "va", "wave": "saw"}],
+                       "envelopes": {"amp": {"attack_s": 0.001, "sustain": 1.0, "release_s": 0.01}},
+                       "arp": {"mode": "up", "rate": "1/16", "gate": 0.5}}"#;
+        let mut s = synth_with(json);
+        // 1/16 at 120 bpm = 6000 samples; count the arp notes started in a block
+        let block = |s: &mut Synth, n: usize| {
+            let before = s.note_counter;
+            let (mut l, mut r) = (vec![0.0f32; n], vec![0.0f32; n]);
+            s.process(&mut l, &mut r);
+            s.note_counter - before
+        };
+        s.note_on(60, 1.0);
+        s.note_on(64, 1.0);
+        assert_eq!(block(&mut s, 24000), 4, "4 steps in a beat, from the key-down");
+        s.set_sustain(true);
+        s.note_off(60);
+        s.note_off(64);
+        assert_eq!(block(&mut s, 24000), 4, "the pedal keeps the arp running");
+        s.set_sustain(false);
+        assert_eq!(block(&mut s, 24000), 0, "pedal up: it stops");
+        assert!(s.voices.iter().all(|v| !v.active || v.off.is_some()), "and its last note ends");
+        // a held key carries over to a new arp preset and restarts the run there
+        s.note_on(62, 1.0);
+        block(&mut s, 3000);
+        s.set_patch(Box::new(compile(Patch::from_json(json).unwrap(), 48000.0)));
+        let (mut l, mut r) = (vec![0.0f32; 24000], vec![0.0f32; 24000]);
+        s.process(&mut l, &mut r);
+        assert_eq!(s.note_counter, 4, "the new preset counts its notes from 0");
     }
 
     #[test]

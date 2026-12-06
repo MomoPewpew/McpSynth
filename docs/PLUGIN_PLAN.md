@@ -90,7 +90,10 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
    (`audible: false`). Sync restarts with a 2-sample polyBLEP (the synced oscillator is one sample late) and lands
    1/harmonics of a cycle in, past the ripple of the table's own jump at phase 0: about 10 dB less aliasing than
    naive restarts. New targets `oscN.feedback/fm/ring`. Oscillators without interactions keep the old inner loop.
-8. **Sound-design depth (in progress):** envelope delay/hold/attack curve/looping and envelope-time, LFO-rate,
+8. **Sound-design depth (done):** envelope delay/hold/attack curve/looping and envelope-time, LFO-rate,
    unison-detune and drive targets with semitone quantize; ladder (ZDF, self-oscillating), comb and formant filters,
    audio-rate filter FM, parallel filter routing with a blend; phaser, flanger, compressor/limiter and stereo
-   widener with knob targets. The agent's renders use the Rust engine when its build is fresh.
+   widener with knob targets; chord memory and a tempo-synced arpeggiator (the plugin splits its buffers at arp
+   steps, so arp notes land on the same samples as in the reference; the sustain pedal holds the arp's keys, a
+   preset switch restarts the run on the new preset). The agent's renders use the Rust engine when its build is
+   fresh.

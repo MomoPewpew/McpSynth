@@ -140,6 +140,17 @@ Mono/legato keep a stack of held notes: releasing the newest note returns (with 
 like a classic mono synth played live.
 `bend_range` 0..24 semitones (default 2): how far the pitch-bend wheel bends all oscillators, up and down. Leads
 and basses often use 2, guitar-like or dramatic dives 7-12. The plugin also honours the sustain pedal.
+`chord` (chord memory): semitone offsets every key plays, up to 8, e.g. `[0, 7]` (power fifth), `[0, 3, 7]` (minor),
+`[0, 7, 12, 19]` (wide stack), `[0, -12]` (octave double). One finger plays the whole chord: the classic house stab.
+
+### Arpeggiator (`arp`, absent = off)
+`mode` up | down | updown | played (order the keys went down) | random | chord (all held keys on every step: a
+rhythmic gate); `rate` a note length synced to the song tempo (`"1/16"`, `"1/8t"`, `"1/16d"`, ...); `octaves` 1-4
+(chord mode: next octave each step); `gate` 0.05..1 (0.5; 1 = legato, so a `legato` voice with glide slides
+between steps). The first key down starts the clock and plays at once; each step uses the keys held then, and
+the arp stops when the last key goes up (the sustain pedal keeps it going). Works with chord memory, mono/legato and
+every modulation (note_random gives every arp note its own value). Previews: `chord` (held chord, the
+pattern's real shape) or your own notes. Short percussive amp envelopes (D 0.1-0.25 s, S 0-0.3) keep steps distinct.
 
 ### Filters
 `type` lowpass | highpass | bandpass | notch; `slope_db` 12 | 24; `cutoff_hz` 20..20000 (2000);
@@ -310,6 +321,10 @@ A bright top that fades = decaying brightness (good for plucks/bells). Fuzzy ver
 The top panel shows level per channel; L and R lines that differ a lot = wide stereo.
 
 ## Recipes (starting points, not answers)
+- **Arp pluck / trance arp**: va saw (unison 2, 8 cents), lowpass 24 dB 1-2 kHz with env1 (D 0.15, S 0) → cutoff +2 oct;
+  amp D 0.2 S 0.1; arp up 1/16, octaves 2, gate 0.5; delay 1/8d; reverb 2 s. note_random → cutoff 0.3 oct = human.
+- **House chord stab**: va saw ×2 (unison 3), `voice.chord` [0, 3, 7, 10] (minor 7th), lowpass 2 kHz, amp D 0.25
+  S 0; one key = the chord. Arp mode chord at 1/8, gate 0.3 = a pumping stab rhythm.
 - **Warm analog pad**: 2× va saw, unison 4-6 with 12-25 cents; lowpass 24 dB ~800-1500 Hz, res 0.1-0.3;
   amp A 0.8-2 s, R 2-4 s; slow sine LFO (0.1-0.3 Hz) → cutoff 0.5-1 oct; chorus; reverb 4-6 s, mix 0.3.
 - **Ethereal choir**: wavetable formant, unison 3, 8 cents; smooth_random lfo (retrigger) → position 0.2-0.4;

@@ -401,13 +401,30 @@ pub struct Voice {
     /// pitch-bend wheel range in semitones
     #[serde(default = "two")]
     pub bend_range: f32,
+    /// chord memory: semitone offsets every key plays (empty = off)
+    #[serde(default)]
+    pub chord: Vec<i32>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Arp {
+    #[serde(default = "arp_up")]
+    pub mode: String,
+    #[serde(default = "arp_rate")]
+    pub rate: String,
+    #[serde(default = "one_u")]
+    pub octaves: u32,
+    #[serde(default = "half")]
+    pub gate: f32,
+}
+default_fn!(arp_up, String, "up".into());
+default_fn!(arp_rate, String, "1/16".into());
 default_fn!(poly, String, "poly".into());
 default_fn!(legato, String, "legato".into());
 
 impl Default for Voice {
     fn default() -> Self {
-        Self { mode: "poly".into(), glide_s: 0.0, glide_mode: "legato".into(), bend_range: 2.0 }
+        Self { mode: "poly".into(), glide_s: 0.0, glide_mode: "legato".into(), bend_range: 2.0, chord: Vec::new() }
     }
 }
 
@@ -448,6 +465,8 @@ pub struct Patch {
     pub filter_mix: f32,
     #[serde(default)]
     pub voice: Voice,
+    #[serde(default)]
+    pub arp: Option<Arp>,
     #[serde(default)]
     pub envelopes: Envelopes,
     #[serde(default)]

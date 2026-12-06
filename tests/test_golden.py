@@ -288,6 +288,26 @@ CASES = {
                                       {"source": "macro1", "target": "fx4.width", "amount": 0.8},
                                       {"source": "macro2", "target": "fx3.threshold", "amount": -20},
                                       {"source": "macro2", "target": "fx3.mix", "amount": -0.3}]}, "melody"),
+
+    # ---- arpeggiator, chord memory
+    "arp_up_octaves": ({"oscillators": [{"type": "va", "wave": "saw", **FP}],
+                        "filters": [{"type": "lowpass", "cutoff_hz": 1500}],
+                        "envelopes": {"amp": {"attack_s": 0.002, "decay_s": 0.15, "sustain": 0.2, "release_s": 0.1}},
+                        "modulation": [{"source": "note_random", "target": "filter1.cutoff", "amount": 0.5}],
+                        "arp": {"mode": "up", "rate": "1/16", "octaves": 2, "gate": 0.6}}, "chord"),
+    "arp_updown_legato": ({"oscillators": [{"type": "va", "wave": "square", **FP}],
+                           "voice": {"mode": "legato", "glide_s": 0.05},
+                           "arp": {"mode": "updown", "rate": "1/8t", "gate": 1}}, "chord"),
+    "arp_played_chord_memory": ({"oscillators": [{"type": "fm", "mod_ratio": 2, "index": 1.2, **FP}],
+                                 "voice": {"chord": [0, 7, 12]},
+                                 "envelopes": {"amp": {"attack_s": 0.001, "decay_s": 0.2, "sustain": 0, "release_s": 0.1}},
+                                 "arp": {"mode": "played", "rate": "1/16", "gate": 0.3}}, "melody"),
+    "arp_random_and_chord": ({"oscillators": [{"type": "va", "wave": "triangle", **FP}],
+                              "arp": {"mode": "random", "rate": "1/16d", "octaves": 3}}, "plucks"),
+    "arp_chord_gate": ({"oscillators": [{"type": "va", "wave": "saw", **FP, "unison": {"voices": 2, "detune_cents": 12}}],
+                        "arp": {"mode": "chord", "rate": "1/8", "octaves": 2, "gate": 0.25}}, "chord"),
+    "chord_memory_poly": ({"oscillators": [{"type": "va", "wave": "saw", **FP}],
+                           "voice": {"chord": [0, 3, 7, -12]}}, "melody"),
 }
 
 

@@ -58,7 +58,8 @@ in a sentence or two how it got there.
 - **Plays like an instrument**: pitch-bend wheel (range set per preset), sustain pedal, and the mod wheel and
   aftertouch as modulation sources the agent wires per sound (vibrato on the wheel for leads, filter swells on
   pressure for pads…).
-- **Voices**: polyphonic, mono or legato, with glide.
+- **Voices**: polyphonic, mono or legato, with glide; chord memory; a tempo-synced arpeggiator (up, down,
+  up-down, as played, random, chord; 1-4 octaves; gate).
 - **Effects**: EQ; distortion (soft, hard, fold, bitcrush; oversampled); chorus; phaser; flanger; tempo-synced
   delay with ping-pong; a lush 16-line reverb; compressor/limiter; stereo widener.
 - **Lightweight**: a typical voice uses about 0.3% of one CPU core.

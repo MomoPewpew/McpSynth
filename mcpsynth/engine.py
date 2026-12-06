@@ -6,6 +6,7 @@ real-time plugin must later match.
 """
 from __future__ import annotations
 
+import math
 import zlib
 
 import numpy as np
@@ -392,18 +393,96 @@ def _step(n: int, segs: list, values: list) -> np.ndarray:
     return out
 
 
-def note_events(notes: list[Note]) -> list[tuple[int, bool, int, float, int]]:
+def note_events(notes: list[Note], chord=()) -> list[tuple[int, bool, int, float, int]]:
     """(sample, is_on, midi, vel, ordinal), in time order; at the same sample note-offs come first
-    (the real-time render feeds the plugin engine the same sequence)."""
+    (the real-time render feeds the plugin engine the same sequence). `chord`: offsets each key plays."""
     order = sorted(range(len(notes)), key=lambda i: notes[i].start)
     ev = []
-    for j, i in enumerate(order):
+    j = 0
+    for i in order:
         nt = notes[i]
         on = int(nt.start * SR)
-        ev.append((on, True, to_midi(nt.note), nt.vel, j))
-        ev.append((on + max(1, int(nt.dur * SR)), False, to_midi(nt.note), 0.0, j))
+        off = on + max(1, int(nt.dur * SR))
+        for iv in list(chord) or [0]:
+            k = to_midi(nt.note) + iv
+            if 0 <= k <= 127:
+                ev.append((on, True, k, nt.vel, j))
+                ev.append((off, False, k, 0.0, j))
+                j += 1
     ev.sort(key=lambda e: (e[0], e[1]))
     return ev
+
+
+TAG_ARP = 8
+
+
+def _round(x: float) -> int:
+    return int(math.floor(x + 0.5))
+
+
+def arp_step_samples(arp, bpm: float) -> int:
+    return max(1, _round(sync_seconds(arp.rate, bpm) * SR))
+
+
+def _arp_pick(patch: Patch, held: dict, step: int, count: int) -> list[tuple[int, float]]:
+    """The notes one arp step plays, from the held keys {midi: (vel, press order)}."""
+    a = patch.arp
+    base, seen = [], set()
+    for k, (v, _) in sorted(held.items(), key=lambda kv: kv[1][1]):
+        for iv in list(patch.voice.chord) or [0]:
+            m = k + iv
+            if 0 <= m <= 127 and m not in seen:
+                seen.add(m)
+                base.append((m, v))
+    if not base:
+        return []
+    if a.mode != "played":
+        base.sort(key=lambda x: x[0])
+    if a.mode == "chord":
+        o = 12 * (step % a.octaves)
+        return [(m + o, v) for m, v in base if m + o <= 127]
+    exp = [(m + 12 * o, v) for o in range(a.octaves) for m, v in base if m + 12 * o <= 127]
+    n = len(exp)
+    if a.mode == "down":
+        i = n - 1 - step % n
+    elif a.mode == "updown":
+        c = 2 * n - 2
+        i = 0 if n == 1 else (step % c if step % c < n else c - step % c)
+    elif a.mode == "random":
+        u = float(hash_uniform(patch.seed, TAG_ARP, 0, count)[0])
+        i = min(n - 1, int((u + 1) / 2 * n))
+    else:  # up, played
+        i = step % n
+    return [exp[i]]
+
+
+def arp_events(patch: Patch, raw: list, bpm: float) -> list[tuple[int, bool, int, float, int]]:
+    """Turn key events into the arpeggiator's notes. The first key down starts the clock (a step right away);
+    every step reads the keys held at that sample (keys pressed at that very sample count, keys released don't);
+    the run stops when the last key goes up. Arp notes get the ordinals."""
+    L = arp_step_samples(patch.arp, bpm)
+    gate = max(1, _round(patch.arp.gate * L))
+    held: dict = {}
+    out = []
+    presses = running = nxt = step = count = j = 0
+    for t, is_on, k, v, _ in raw:
+        while running and nxt < t:
+            for m, vel in _arp_pick(patch, held, step, count):
+                out += [(nxt, True, m, vel, j), (nxt + gate, False, m, 0.0, j)]
+                j += 1
+            step += 1
+            count += 1
+            nxt += L
+        if is_on:
+            if not held:
+                running, nxt, step = True, t, 0
+            presses += 1
+            held[k] = (max(v, 1e-9), presses)
+        else:
+            held.pop(k, None)
+            running = running and bool(held)
+    out.sort(key=lambda e: (e[0], e[1]))
+    return out
 
 
 def _mono_plans(patch: Patch, events: list, tail: int) -> list[VoicePlan]:
@@ -483,9 +562,12 @@ def _mono_plans(patch: Patch, events: list, tail: int) -> list[VoicePlan]:
     return plans
 
 
-def plan_voices(patch: Patch, notes: list[Note]) -> list[VoicePlan]:
+def plan_voices(patch: Patch, notes: list[Note], bpm: float = 120.0) -> list[VoicePlan]:
     tail = _tail_samples(patch.envelopes.amp)
-    events = note_events(notes)
+    if patch.arp:
+        events = arp_events(patch, note_events(notes), bpm)
+    else:
+        events = note_events(notes, patch.voice.chord)
     if patch.voice.mode != "poly":
         return _mono_plans(patch, events, tail)
     offs = {e[4]: e[0] for e in events if not e[1]}
@@ -792,6 +874,8 @@ def render_length(patch: Patch, notes: list[Note], tempo_bpm: float = 120.0) -> 
     """Samples a render of these notes lasts before trimming: the notes, the release, and the effect tails."""
     note_end = max(nt.start + nt.dur for nt in notes)
     tail = 2.0 * patch.envelopes.amp.release_s + fxmod.tail_seconds(patch.effective_fx(), tempo_bpm)
+    if patch.arp:
+        tail += arp_step_samples(patch.arp, tempo_bpm) / SR
     return int(min(note_end + tail + 0.1, MAX_SECONDS) * SR)
 
 
@@ -817,7 +901,7 @@ def render(patch: Patch, notes: list[Note], tempo_bpm: float = 120.0, controller
         else:
             global_lfos.append(lfo_wave(l, total, SR, (patch.seed, li, GLOBAL), rate))
     mix = np.zeros((2, total))
-    for vi, plan in enumerate(plan_voices(patch, notes)):
+    for vi, plan in enumerate(plan_voices(patch, notes, tempo_bpm)):
         s = plan.start
         if s >= total:
             continue

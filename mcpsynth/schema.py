@@ -305,6 +305,23 @@ class Voice(Strict):
     glide_s: float = Field(0.0, ge=0, le=5, description="Portamento time (~99% of the way). Needs mode mono or legato.")
     glide_mode: Literal["legato", "always"] = Field("legato", description="legato = glide only into overlapping notes (acid-style slides); always = glide into every note.")
     bend_range: float = Field(2.0, ge=0, le=24, description="Pitch-bend wheel range in semitones (up and down).")
+    chord: list[int] = Field(default_factory=list, max_length=8,
+                             description="Chord memory: semitone offsets every key plays, e.g. [0, 7, 12] (root, fifth, octave). Empty = off.")
+
+    @model_validator(mode="after")
+    def _chord_range(self):
+        if any(not -36 <= c <= 36 for c in self.chord):
+            raise ValueError("voice.chord offsets must be within -36..36 semitones")
+        return self
+
+
+class Arp(Strict):
+    """Arpeggiator: plays the held keys one after another at a tempo-synced rate."""
+    mode: Literal["up", "down", "updown", "played", "random", "chord"] = Field(
+        "up", description="up/down/updown by pitch; played = in the order the keys went down; random; chord = all held keys together on every step (a rhythmic chord gate).")
+    rate: str = Field("1/16", pattern=SYNC_PATTERN, description="Step length. " + SYNC_HELP)
+    octaves: int = Field(1, ge=1, le=4, description="Repeat the pattern this many octaves up (chord mode: one octave per step).")
+    gate: float = Field(0.5, ge=0.05, le=1, description="Note length as a fraction of a step (1 = legato).")
 
 
 class Master(Strict):
@@ -324,6 +341,7 @@ class Patch(Strict):
     filter_routing: Literal["series", "parallel"] = Field("series", description="parallel: both filters hear the oscillators; their outputs are blended by filter_mix.")
     filter_mix: float = Field(0.5, ge=0, le=1, description="parallel only: 0 = filter1 alone, 0.5 = both equally, 1 = filter2 alone. Modulatable (filter_mix).")
     voice: Voice = Field(default_factory=Voice)
+    arp: Optional[Arp] = Field(None, description="Arpeggiator (absent = off). The first key starts it on the beat of that key.")
     envelopes: Envelopes = Field(default_factory=Envelopes)
     lfos: list[LFO] = Field(default_factory=list, max_length=4)
     macros: list[Macro] = Field(default_factory=list, max_length=4, description="Knobs in the plugin: sources macro1..macro4.")
