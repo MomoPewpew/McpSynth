@@ -64,9 +64,16 @@ const O_INDEX: usize = 5;
 const O_FB: usize = 6;
 const O_XFM: usize = 7;
 const O_RING: usize = 8;
-const OSC_T: usize = 9;
-const T_FILTER: usize = T_OSC + MAX_OSCS * OSC_T; // + filter * 2 + (0 cutoff | 1 resonance)
-const N_TGT: usize = T_FILTER + MAX_FILTERS * 2;
+const O_DET: usize = 9;
+const OSC_T: usize = 10;
+const T_FILTER: usize = T_OSC + MAX_OSCS * OSC_T; // + filter * FILT_T + (0 cutoff | 1 resonance | 2 drive)
+const FILT_T: usize = 3;
+/// envelope times: + envelope (0 amp, 1 env1, 2 env2) * 3 + (0 attack | 1 decay | 2 release)
+const T_ENVT: usize = T_FILTER + MAX_FILTERS * FILT_T;
+const T_LFO_RATE: usize = T_ENVT + 9; // + lfo
+const N_TGT: usize = T_LFO_RATE + MAX_LFOS;
+/// A looping envelope restarts its attack where its decay has gone 99% of the way (Python: ENV_LOOP_LEVEL).
+const ENV_LOOP_LEVEL: f64 = 0.010051835744633586; // exp(-4.6)
 
 // envelopes per voice: amp, env1, env2, then each oscillator's own
 const E_AMP: usize = 0;
@@ -133,7 +140,21 @@ pub(crate) fn sync_beats(s: &str) -> Option<f64> {
 /// multiplication per sample instead of an exp() (same values as the closed form to ~1e-14).
 #[derive(Clone, Copy, Default)]
 struct EnvRun {
-    /// exp(-(t - attack)/tau_d) while decaying
+    /// this segment's times are set (at its first sample)
+    init: bool,
+    /// attack and decay times (seconds), decay time constant, per-sample decay and release multipliers
+    a: f64,
+    d: f64,
+    tau_d: f64,
+    step_d: f64,
+    step_r: f64,
+    /// attack curve exponent
+    p: f64,
+    /// current attack-hold-decay cycle: start (seconds into the segment), start level, attack length
+    cyc: f64,
+    lv: f64,
+    ta: f64,
+    /// exp(-(t - decay start)/tau_d) while decaying
     e: f64,
     /// exp(-(t - off)/tau_r) while releasing, and the level at key-up
     r: f64,
@@ -142,16 +163,23 @@ struct EnvRun {
     releasing: bool,
 }
 
-/// Per-sample multipliers of an envelope's decay and release curves.
-fn env_steps(e: &Envelope, sr: f64) -> (f64, f64) {
-    ((-1.0 / (sr * e.decay_s as f64 / 4.6)).exp(), (-1.0 / (sr * e.release_s as f64 / 4.6)).exp())
-}
-
 /// Next envelope value; must be called for every sample of a segment, in order. `t`, `off` relative to the
 /// segment's key-down; `last` = the value at the previous sample. Matches Python `envelope_segments`.
 #[inline]
-fn env_next(e: &Envelope, steps: (f64, f64), run: &mut EnvRun, t: u64, off: Option<u64>, start: f64, last: f64, sr: f64) -> f64 {
+fn env_next(e: &Envelope, scale: [f64; 3], run: &mut EnvRun, t: u64, off: Option<u64>, start: f64, last: f64, sr: f64) -> f64 {
     const TINY: f64 = 1e-30; // flush to zero: no denormals
+    if !run.init {
+        run.init = true;
+        run.a = e.attack_s as f64 * scale[0];
+        run.d = e.decay_s as f64 * scale[1];
+        run.tau_d = run.d / 4.6;
+        run.step_d = (-1.0 / (sr * run.tau_d)).exp();
+        run.step_r = (-1.0 / (sr * (e.release_s as f64 * scale[2] / 4.6))).exp();
+        run.p = 2f64.powf(-2.0 * e.attack_curve as f64);
+        run.cyc = e.delay_s as f64;
+        run.lv = start;
+        run.ta = run.a * (1.0 - start);
+    }
     if let Some(o) = off {
         if t >= o {
             if !run.releasing {
@@ -159,7 +187,7 @@ fn env_next(e: &Envelope, steps: (f64, f64), run: &mut EnvRun, t: u64, off: Opti
                 run.rel_level = if o > 0 { last } else { start };
                 run.r = 1.0;
             } else {
-                run.r *= steps.1;
+                run.r *= run.step_r;
                 if run.r < TINY {
                     run.r = 0.0;
                 }
@@ -168,20 +196,37 @@ fn env_next(e: &Envelope, steps: (f64, f64), run: &mut EnvRun, t: u64, off: Opti
         }
     }
     let ts = t as f64 / sr;
-    let ta = e.attack_s as f64 * (1.0 - start);
-    if ta > 0.0 && ts < ta {
-        return start + (1.0 - start) * ts / ta;
+    if ts < e.delay_s as f64 {
+        return start;
+    }
+    let s = e.sustain as f64;
+    let h = e.hold_s as f64;
+    let mut u = ts - run.cyc;
+    if e.looping {
+        while u >= run.ta + h + run.d {
+            run.cyc += run.ta + h + run.d;
+            run.lv = s + (1.0 - s) * ENV_LOOP_LEVEL;
+            run.ta = run.a * (1.0 - run.lv);
+            run.decaying = false;
+            u = ts - run.cyc;
+        }
+    }
+    if run.ta > 0.0 && u < run.ta {
+        let x = u / run.ta;
+        return run.lv + (1.0 - run.lv) * if run.p == 1.0 { x } else { x.powf(run.p) };
+    }
+    if u < run.ta + h {
+        return 1.0;
     }
     if !run.decaying {
         run.decaying = true;
-        run.e = (-(ts - ta.max(0.0)) / (e.decay_s as f64 / 4.6)).exp();
+        run.e = (-(u - run.ta - h) / run.tau_d).exp();
     } else {
-        run.e *= steps.0;
+        run.e *= run.step_d;
         if run.e < TINY {
             run.e = 0.0;
         }
     }
-    let s = e.sustain as f64;
     s + (1.0 - s) * run.e
 }
 
@@ -211,6 +256,7 @@ struct CompiledOsc {
     unison: usize,
     /// 2^(detune/12): unison frequency ratios
     ratios: [f64; MAX_UNISON],
+    detune_cents: f64,
     spreads: [f64; MAX_UNISON],
     /// pan gains per unison voice (incl. 1/sqrt(unison)) when the pan isn't modulated
     gains: [(f64, f64); MAX_UNISON],
@@ -249,6 +295,7 @@ struct CompiledFilter {
     cutoff_hz: f64,
     resonance: f64,
     drive: Option<f64>,
+    drive_db: f64,
     key_track: f64,
 }
 
@@ -277,6 +324,19 @@ struct Route {
     tgt: usize,
     amount: f64,
     via: usize,
+    quantize: bool,
+}
+
+impl Route {
+    #[inline]
+    fn value(&self, src: &[f64]) -> f64 {
+        let x = self.amount * src[self.src] * src[self.via];
+        if self.quantize {
+            (x + 0.5).floor()
+        } else {
+            x
+        }
+    }
 }
 
 /// A macro moving an effect parameter.
@@ -304,7 +364,9 @@ pub struct CompiledPatch {
     glide_tau: f64,
     glide_always: bool,
     /// decay/release multipliers per envelope slot (amp, env1, env2, osc envelopes)
-    env_steps: [(f64, f64); N_ENV],
+    /// some route changes this envelope's times (amp, env1, env2) / this LFO's rate
+    env_time_modded: [bool; 3],
+    lfo_rate_modded: [bool; MAX_LFOS],
     env1: Option<Envelope>,
     env2: Option<Envelope>,
     /// effect chain with its buffers (a new patch starts with fresh, silent effects)
@@ -348,6 +410,9 @@ fn pitch_headroom(p: &Patch, osc_index: usize, detune_cents: f32) -> f64 {
         .filter(|m| m.target == "pitch" || m.target == key)
         .map(|m| m.amount.abs() * m.headroom_scale())
         .sum();
+    let det_key = format!("osc{}.detune", osc_index + 1);
+    let det_mods: f32 = p.modulation.iter().filter(|m| m.target == det_key).map(|m| m.amount.abs() * m.headroom_scale()).sum();
+    let detune_cents = detune_cents + det_mods;
     // bends within 2 semitones fold their extra harmonics above ~21 kHz (inaudible): no headroom for those
     (mods + detune_cents / 200.0 + (p.voice.bend_range - 2.0).max(0.0)) as f64
 }
@@ -402,6 +467,7 @@ fn parse_target(t: &str) -> Option<usize> {
             "feedback" => O_FB,
             "fm" => O_XFM,
             "ring" => O_RING,
+            "detune" => O_DET,
             _ => return None,
         };
         return Some(T_OSC + (i - 1) * OSC_T + k);
@@ -414,9 +480,29 @@ fn parse_target(t: &str) -> Option<usize> {
         let k = match param {
             "cutoff" => 0,
             "resonance" => 1,
+            "drive" => 2,
             _ => return None,
         };
-        return Some(T_FILTER + (i - 1) * 2 + k);
+        return Some(T_FILTER + (i - 1) * FILT_T + k);
+    }
+    let env = match head {
+        "amp_env" => Some(0),
+        "env1" => Some(1),
+        "env2" => Some(2),
+        _ => None,
+    };
+    if let Some(e) = env {
+        let k = match param {
+            "attack" => 0,
+            "decay" => 1,
+            "release" => 2,
+            _ => return None,
+        };
+        return Some(T_ENVT + e * 3 + k);
+    }
+    if let (Some(n), "rate") = (head.strip_prefix("lfo"), param) {
+        let i: usize = n.parse().ok()?;
+        return (1..=MAX_LFOS).contains(&i).then(|| T_LFO_RATE + i - 1);
     }
     None
 }
@@ -467,6 +553,7 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
                     fixed_midi: None,
                     unison: 1,
                     ratios: [1.0; MAX_UNISON],
+                    detune_cents: 0.0,
                     spreads: [0.0; MAX_UNISON],
                     gains: [pan_gains(*pan as f64); MAX_UNISON],
                     ugain: 1.0,
@@ -522,6 +609,7 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
             fixed_midi,
             unison: u,
             ratios: std::array::from_fn(|i| 2f64.powf(detunes[i] / 12.0)),
+            detune_cents: common.unison.detune_cents as f64,
             spreads,
             gains: std::array::from_fn(|i| {
                 let (gl, gr) = pan_gains(common.pan as f64 + spreads[i]);
@@ -579,7 +667,8 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
             slope24: f.slope_db != 12,
             cutoff_hz: f.cutoff_hz as f64,
             resonance: f.resonance as f64,
-            drive: (f.drive_db > 0.0).then(|| db(f.drive_db as f64)),
+            drive: (f.drive_db > 0.0).then(|| db((f.drive_db as f64).min(48.0))),
+            drive_db: f.drive_db as f64,
             key_track: f.key_track as f64,
         })
         .collect();
@@ -637,26 +726,12 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
             }
         }
         let Some(tgt) = parse_target(&m.target) else { continue };
-        routes.push(Route { src, tgt, amount: m.amount as f64, via });
+        routes.push(Route { src, tgt, amount: m.amount as f64, via, quantize: m.quantize });
         modded[tgt] = true;
     }
 
     let v = &patch.voice;
     let unsupported = patch.unsupported();
-    let srf = sr as f64;
-    let mut steps = [(0.0, 0.0); N_ENV];
-    steps[E_AMP] = env_steps(&patch.envelopes.amp, srf);
-    if let Some(e) = &patch.envelopes.env1 {
-        steps[1] = env_steps(e, srf);
-    }
-    if let Some(e) = &patch.envelopes.env2 {
-        steps[2] = env_steps(e, srf);
-    }
-    for (oi, o) in oscs.iter().enumerate() {
-        if let Some(e) = &o.amp_env {
-            steps[E_OSC + oi] = env_steps(e, srf);
-        }
-    }
     let mut cp = CompiledPatch {
         oscs,
         filters,
@@ -667,7 +742,8 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
         legato: v.mode == "legato",
         glide_tau: if v.mode != "poly" { v.glide_s as f64 / 4.6 } else { 0.0 },
         glide_always: v.glide_mode == "always",
-        env_steps: steps,
+        env_time_modded: std::array::from_fn(|e| modded[T_ENVT + e * 3..T_ENVT + e * 3 + 3].iter().any(|&m| m)),
+        lfo_rate_modded: std::array::from_fn(|i| modded[T_LFO_RATE + i]),
         env1: patch.envelopes.env1.clone(),
         env2: patch.envelopes.env2.clone(),
         fx: patch.fx.iter().take(8).map(|e| Fx::new(e, sr as f64)).collect(),
@@ -816,6 +892,10 @@ struct Voice {
     env_start: [f64; N_ENV],
     env_last: [f64; N_ENV],
     env_run: [EnvRun; N_ENV],
+    /// envelope time multipliers (attack, decay, release) of amp, env1, env2, read at key-down
+    env_scale: [[f64; 3]; 3],
+    /// phase of rate-modulated retriggered LFOs
+    lfo_ph: [f64; MAX_LFOS],
     /// per oscillator: last (pitch in MIDI, frequency): skips powf while the pitch holds still
     f0_cache: [(f64, f64); MAX_OSCS],
     phase: [[f64; MAX_UNISON]; MAX_OSCS],
@@ -850,6 +930,8 @@ impl Default for Voice {
             env_start: [0.0; N_ENV],
             env_last: [0.0; N_ENV],
             env_run: [EnvRun::default(); N_ENV],
+            env_scale: [[1.0; 3]; 3],
+            lfo_ph: [0.0; MAX_LFOS],
             f0_cache: [(f64::NAN, 0.0); MAX_OSCS],
             phase: [[0.0; MAX_UNISON]; MAX_OSCS],
             mphase: [[0.0; MAX_UNISON]; MAX_OSCS],
@@ -910,6 +992,8 @@ pub struct Synth {
     fade_left: usize,
     fade_len: usize,
     retired: [Option<Box<CompiledPatch>>; 2],
+    /// phase of rate-modulated free LFOs
+    glfo_ph: [f64; MAX_LFOS],
     /// keys physically down, whatever the patch: velocity and press order (0 = up). A preset switch replays them
     /// with the new patch, so a held chord carries over.
     keys_down: [(f64, u64); 128],
@@ -950,6 +1034,7 @@ impl Synth {
             fade_left: 0,
             fade_len: ((0.01 * sr) as usize).max(1),
             retired: [None, None],
+            glfo_ph: [0.0; MAX_LFOS],
             keys_down: [(0.0, 0); 128],
             key_counter: 0,
             macro_target: [0.0; MAX_MACROS],
@@ -1058,6 +1143,9 @@ impl Synth {
         // a new preset starts at its own knob positions (its effects were compiled for them)
         self.macro_target = p.macro_defaults;
         self.macro_cur = p.macro_defaults;
+        for (ph, l) in self.glfo_ph.iter_mut().zip(&p.lfos) {
+            *ph = l.phase + l.rate_hz * self.clock as f64 / self.sr as f64;
+        }
         self.patch.replace(p)
     }
 
@@ -1344,6 +1432,7 @@ impl Synth {
         let beats_per_sample = self.bpm / 60.0 / sr;
         let transport = self.transport;
         let mut glfo = [[0.0f64; CHUNK]; MAX_LFOS];
+        let mut gph = self.glfo_ph;
 
         for c0 in (0..n).step_by(CHUNK) {
         let c1 = (c0 + CHUNK).min(n);
@@ -1369,6 +1458,21 @@ impl Synth {
         let bend = ccur[2] * bend_range;
         for (li, l) in p.lfos.iter().enumerate() {
             if l.retrigger {
+                continue;
+            }
+            if p.lfo_rate_modded[li] {
+                // knobs / wheel set this LFO's speed: integrate its phase (no song lock)
+                let mut gs = [0.0f64; N_SRC + 1];
+                gs[S_ONE] = 1.0;
+                gs[S_MACRO..S_MACRO + MAX_MACROS].copy_from_slice(&mcur);
+                gs[S_WHEEL] = ccur[0];
+                gs[S_AT] = ccur[1];
+                let m: f64 = p.routes.iter().filter(|r| r.tgt == T_LFO_RATE + li).map(|r| r.value(&gs)).sum();
+                let inc = lfo_rates[li] * 2f64.powf(m.clamp(-8.0, 8.0)) / sr;
+                for i in c0..c1 {
+                    glfo[li][i - c0] = lfo_value(l, gph[li], lfo_edges[li], seed, li, GLOBAL);
+                    gph[li] += inc;
+                }
                 continue;
             }
             for i in c0..c1 {
@@ -1410,19 +1514,6 @@ impl Synth {
                 let offrel = v.off.map(|o| o - v.seg_on);
                 let mut src = [0.0f64; N_SRC + 1];
                 src[S_ONE] = 1.0;
-                let a = env_next(amp_env, p.env_steps[E_AMP], &mut v.env_run[E_AMP], trel, offrel, v.env_start[E_AMP], v.env_last[E_AMP], sr);
-                v.env_last[E_AMP] = a;
-                src[S_AMP] = a;
-                if let Some(e) = &p.env1 {
-                    let x = env_next(e, p.env_steps[1], &mut v.env_run[1], trel, offrel, v.env_start[1], v.env_last[1], sr);
-                    v.env_last[1] = x;
-                    src[S_ENV1] = x;
-                }
-                if let Some(e) = &p.env2 {
-                    let x = env_next(e, p.env_steps[2], &mut v.env_run[2], trel, offrel, v.env_start[2], v.env_last[2], sr);
-                    v.env_last[2] = x;
-                    src[S_ENV2] = x;
-                }
                 src[S_VEL] = v.vel;
                 src[S_KEY] = (pitch - 60.0) / 12.0;
                 src[S_RAND] = v.note_rand;
@@ -1431,12 +1522,40 @@ impl Synth {
                 src[S_AT] = ccur[1];
                 for (li, l) in p.lfos.iter().enumerate() {
                     let w = if l.retrigger {
-                        lfo_value(l, l.phase + lfo_rates[li] * trel as f64 / sr, lfo_edges[li], seed, li, v.ord)
+                        if p.lfo_rate_modded[li] {
+                            if trel == 0 {
+                                v.lfo_ph[li] = l.phase;
+                            }
+                            lfo_value(l, v.lfo_ph[li], lfo_edges[li], seed, li, v.ord)
+                        } else {
+                            lfo_value(l, l.phase + lfo_rates[li] * trel as f64 / sr, lfo_edges[li], seed, li, v.ord)
+                        }
                     } else {
                         glfo[li][i - c0]
                     };
                     let fade = if l.fade_in_s > 0.0 { (trel as f64 / sr / l.fade_in_s).clamp(0.0, 1.0) } else { 1.0 };
                     src[li] = w * fade;
+                }
+                // envelope times follow modulation read at key-down (envelopes can't be sources here)
+                if trel == 0 && p.env_time_modded.iter().any(|&m| m) {
+                    let mut m = [0.0f64; 9];
+                    for r in p.routes.iter().filter(|r| (T_ENVT..T_ENVT + 9).contains(&r.tgt)) {
+                        m[r.tgt - T_ENVT] += r.value(&src);
+                    }
+                    v.env_scale = std::array::from_fn(|e| std::array::from_fn(|j| 2f64.powf(m[e * 3 + j].clamp(-8.0, 8.0))));
+                }
+                let a = env_next(amp_env, v.env_scale[0], &mut v.env_run[E_AMP], trel, offrel, v.env_start[E_AMP], v.env_last[E_AMP], sr);
+                v.env_last[E_AMP] = a;
+                src[S_AMP] = a;
+                if let Some(e) = &p.env1 {
+                    let x = env_next(e, v.env_scale[1], &mut v.env_run[1], trel, offrel, v.env_start[1], v.env_last[1], sr);
+                    v.env_last[1] = x;
+                    src[S_ENV1] = x;
+                }
+                if let Some(e) = &p.env2 {
+                    let x = env_next(e, v.env_scale[2], &mut v.env_run[2], trel, offrel, v.env_start[2], v.env_last[2], sr);
+                    v.env_last[2] = x;
+                    src[S_ENV2] = x;
                 }
 
                 // mod matrix (summed in list order, as Python). Targets no route writes stay 0.
@@ -1444,7 +1563,12 @@ impl Synth {
                     tg[r.tgt] = 0.0;
                 }
                 for r in &p.routes {
-                    tg[r.tgt] += r.amount * src[r.src] * src[r.via];
+                    tg[r.tgt] += r.value(&src);
+                }
+                for (li, l) in p.lfos.iter().enumerate() {
+                    if l.retrigger && p.lfo_rate_modded[li] {
+                        v.lfo_ph[li] += lfo_rates[li] * 2f64.powf(tg[T_LFO_RATE + li].clamp(-8.0, 8.0)) / sr;
+                    }
                 }
 
                 // oscillators
@@ -1460,11 +1584,26 @@ impl Synth {
                     let mut oenv = 1.0;
                     if let Some(e) = &osc.amp_env {
                         let k = E_OSC + oi;
-                        let x = env_next(e, p.env_steps[k], &mut v.env_run[k], trel, offrel, v.env_start[k], v.env_last[k], sr);
+                        let x = env_next(e, [1.0; 3], &mut v.env_run[k], trel, offrel, v.env_start[k], v.env_last[k], sr);
                         v.env_last[E_OSC + oi] = x;
                         level *= x;
                         oenv = x;
                     }
+                    // unison detune, per sample when modulated (as np.linspace would place the copies)
+                    let ratios = if osc.unison > 1 && p.modded[to + O_DET] {
+                        let d = (osc.detune_cents + tg[to + O_DET]).clamp(0.0, 100.0) / 2.0;
+                        let un = osc.unison;
+                        std::array::from_fn(|i| {
+                            if i < un {
+                                let fr = i as f64 / (un - 1) as f64;
+                                2f64.powf((-d + fr * (2.0 * d)) / 100.0 / 12.0)
+                            } else {
+                                1.0
+                            }
+                        })
+                    } else {
+                        osc.ratios
+                    };
                     let xph = match osc.fm_from {
                         Some(k) => (osc.fm_amount + tg[to + O_XFM]).clamp(0.0, 40.0) * osig[k],
                         None => 0.0,
@@ -1521,7 +1660,7 @@ impl Synth {
                             if osc.plain {
                                 // no interactions: the original tight loop
                                 for u in 0..osc.unison {
-                                    let f = if u == 0 && osc.unison == 1 { f0 } else { f0 * osc.ratios[u] };
+                                    let f = if u == 0 && osc.unison == 1 { f0 } else { f0 * ratios[u] };
                                     let ph = &mut v.phase[oi][u];
                                     *ph = (*ph + f / sr).fract();
                                     let s = tables::lookup(table, *ph, pos as f32) as f64 * level;
@@ -1539,7 +1678,7 @@ impl Synth {
                             let xoff = xph / TAU;
                             let w = |x: f64| tables::lookup(table, x.rem_euclid(1.0), pos as f32) as f64;
                             for u in 0..osc.unison {
-                                let f = if u == 0 && osc.unison == 1 { f0 } else { f0 * osc.ratios[u] };
+                                let f = if u == 0 && osc.unison == 1 { f0 } else { f0 * ratios[u] };
                                 let inc = f / sr;
                                 let old = v.phase[oi][u];
                                 let mut ph = (old + inc).fract();
@@ -1601,7 +1740,7 @@ impl Synth {
                             };
                             let fbk_k = (feedback + tg[to + O_FB]).clamp(0.0, 1.0) * (FM_FEEDBACK_SCALE * 0.5);
                             for u in 0..osc.unison {
-                                let f = if u == 0 && osc.unison == 1 { f0 } else { f0 * osc.ratios[u] };
+                                let f = if u == 0 && osc.unison == 1 { f0 } else { f0 * ratios[u] };
                                 let inc = f * carrier_ratio / sr;
                                 let old = v.phase[oi][u];
                                 let ph = (old + inc).fract();
@@ -1644,7 +1783,7 @@ impl Synth {
                 for (fi, f) in p.filters.iter().enumerate() {
                     let st = &mut v.filters[fi];
                     if update {
-                        let tf = T_FILTER + fi * 2;
+                        let tf = T_FILTER + fi * FILT_T;
                         let cutoff = (f.cutoff_hz * 2f64.powf(f.key_track * src[S_KEY] + tg[tf])).clamp(20.0, 20000.0);
                         let res = (f.resonance + tg[tf + 1]).clamp(0.0, 1.0);
                         if f.slope24 {
@@ -1655,7 +1794,14 @@ impl Synth {
                         }
                     }
                     let mut x = [l, r];
-                    if let Some(g) = f.drive {
+                    let tf = T_FILTER + fi * FILT_T;
+                    let drive = if p.modded[tf + 2] {
+                        let d = (f.drive_db + tg[tf + 2]).clamp(0.0, 48.0);
+                        (d > 0.0).then(|| db(d))
+                    } else {
+                        f.drive
+                    };
+                    if let Some(g) = drive {
                         let norm = g.tanh();
                         x = [(g * x[0]).tanh() / norm, (g * x[1]).tanh() / norm];
                     }
@@ -1697,6 +1843,7 @@ impl Synth {
         }
         }
         self.rng = rng;
+        self.glfo_ph = gph;
         self.macro_cur = mcur;
         self.ctl_cur = ccur;
         if let Some(p) = self.patch.as_deref_mut() {
@@ -1855,7 +2002,7 @@ mod tests {
 
     #[test]
     fn envelope_recurrence_matches_closed_form() {
-        let e = Envelope { attack_s: 0.01, decay_s: 0.2, sustain: 0.4, release_s: 0.3 };
+        let e = Envelope { attack_s: 0.01, decay_s: 0.2, sustain: 0.4, release_s: 0.3, ..Default::default() };
         let sr = 48000.0;
         let (start, off) = (0.25, 9000u64);
         let closed = |t: u64| -> f64 {
@@ -1871,11 +2018,10 @@ mod tests {
             };
             if t >= off { ads(off - 1) * (-((t - off) as f64 / sr) / (e.release_s as f64 / 4.6)).exp() } else { ads(t) }
         };
-        let steps = env_steps(&e, sr);
         let mut run = EnvRun::default();
         let mut last = start;
         for t in 0..40000u64 {
-            let v = env_next(&e, steps, &mut run, t, Some(off), start, last, sr);
+            let v = env_next(&e, [1.0; 3], &mut run, t, Some(off), start, last, sr);
             assert!((v - closed(t)).abs() < 1e-12, "t={t}: {v} vs {}", closed(t));
             last = v;
         }
@@ -2034,7 +2180,7 @@ mod tests {
     #[test]
     fn targets_parse() {
         assert_eq!(parse_target("osc2.position"), Some(T_OSC + OSC_T + O_POS));
-        assert_eq!(parse_target("filter2.resonance"), Some(T_FILTER + 3));
+        assert_eq!(parse_target("filter2.resonance"), Some(T_FILTER + FILT_T + 1));
         assert_eq!(parse_target("osc5.level"), None);
         assert_eq!(parse_source("lfo4"), Some(3));
         assert_eq!(sync_beats("1/8d"), Some(0.75));

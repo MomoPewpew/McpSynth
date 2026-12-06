@@ -79,3 +79,31 @@ def test_hard_sync_is_band_limited(semitones):
     x = render([{"type": "va", "wave": "sine", "audible": False, "random_phase": False},
                 {"type": "va", "wave": "saw", "semitones": semitones, "sync_to": 1, "random_phase": False}])
     assert off_harmonic_db(x, 220) < -41
+
+
+def test_envelope_shape_and_target_validation():
+    with pytest.raises(ValueError, match="envelopes can't modulate"):
+        Patch.model_validate({"oscillators": [{"type": "va"}], "envelopes": {"env1": {}},
+                              "modulation": [{"source": "env1", "target": "amp_env.attack", "amount": 1}]})
+    with pytest.raises(ValueError, match="LFOs can't modulate LFO rates"):
+        Patch.model_validate({"oscillators": [{"type": "va"}], "lfos": [{}, {"retrigger": True}],
+                              "modulation": [{"source": "lfo1", "target": "lfo2.rate", "amount": 1}]})
+    with pytest.raises(ValueError, match="free-running"):
+        Patch.model_validate({"oscillators": [{"type": "va"}], "lfos": [{}],
+                              "modulation": [{"source": "velocity", "target": "lfo1.rate", "amount": 1}]})
+    with pytest.raises(ValueError, match="env2 is not defined"):
+        Patch.model_validate({"oscillators": [{"type": "va"}],
+                              "modulation": [{"source": "velocity", "target": "env2.decay", "amount": 1}]})
+
+
+def test_envelope_delay_hold_loop():
+    from mcpsynth.schema import Envelope
+    sr = 1000
+    e = Envelope(attack_s=0.1, decay_s=0.2, sustain=0.0, delay_s=0.05, hold_s=0.1, loop=True)
+    x = engine.envelope_segments(e, 2000, [(0, 1500)], sr)
+    assert x[40] == 0 and x[100] == pytest.approx(0.5, abs=0.02)  # delay, then halfway up the attack
+    assert x[160:240].min() == pytest.approx(1.0)  # hold
+    # looping: the attack comes back roughly every attack + hold + decay
+    peaks = np.nonzero((x[1:-1] >= 0.999) & (np.diff(x)[:-1] >= 0))[0]
+    assert len(np.unique(peaks // 100)) >= 3
+    assert x[1600] < x[1499]  # released

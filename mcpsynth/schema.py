@@ -38,6 +38,10 @@ class Envelope(Strict):
     decay_s: float = Field(0.3, ge=0.001, le=30)
     sustain: float = Field(0.8, ge=0, le=1, description="Linear level held while the note is down.")
     release_s: float = Field(0.3, ge=0.001, le=30)
+    delay_s: float = Field(0.0, ge=0, le=10, description="Wait this long after key-down before the attack starts.")
+    hold_s: float = Field(0.0, ge=0, le=10, description="Stay at full level this long after the attack, before the decay.")
+    attack_curve: float = Field(0.0, ge=-1, le=1, description="0 = linear rise; +1 = fast start, rounded top (snappy); -1 = slow start, sharp top (swell).")
+    loop: bool = Field(False, description="While the key is held, repeat attack-hold-decay (each decay lasts decay_s): a rhythmic, per-note pulse.")
 
 
 
@@ -136,6 +140,8 @@ class Macro(Strict):
     value: float = Field(0.5, ge=0, le=1, description="Knob position when the preset loads (and in offline renders).")
 
 
+ENV_NAMES = ("amp_env", "env1", "env2")
+ENV_TIME_PARAMS = ("attack", "decay", "release")
 MOD_SOURCES_STATIC = ("amp_env", "env1", "env2", "velocity", "key", "note_random", "mod_wheel", "aftertouch")
 
 # target -> (unit description, kind)
@@ -150,8 +156,12 @@ TARGET_UNITS = {
     "oscN.feedback": "FM feedback (0..1), fm only",
     "oscN.fm": "cross-FM depth (radians), needs fm_from",
     "oscN.ring": "ring-mod amount (0..1), needs ring_with",
+    "oscN.detune": "unison detune cents (added to unison.detune_cents)",
     "filterN.cutoff": "octaves",
     "filterN.resonance": "resonance units (0..1)",
+    "filterN.drive": "dB (added to drive_db)",
+    "amp_env.attack": "time octaves (+1 = twice as long), read at key-down; also .decay, .release and env1.*, env2.*",
+    "lfoN.rate": "octaves (+1 = twice as fast)",
     "amp.level": "dB",
     "amp.pan": "pan units (-1..1)",
     "fxN.mix": "mix units (0..1), any effect; macro sources only",
@@ -175,6 +185,7 @@ class Mod(Strict):
     source: str = Field(..., description="lfo1..lfo4, macro1..macro4, amp_env, env1, env2, velocity, key, note_random, mod_wheel, aftertouch")
     target: str = Field(..., description="e.g. filter1.cutoff, osc2.position, pitch, amp.level")
     amount: float = Field(..., ge=-96, le=96, description="In the target's mod unit (see TARGET_UNITS).")
+    quantize: bool = Field(False, description="Round this route's contribution to whole target units (e.g. pitch steps in semitones).")
     via: Optional[str] = Field(None, description="Optional second source that scales this route: amount x source x via "
                                "(e.g. lfo1 -> pitch via mod_wheel = vibrato depth on the wheel).")
 
@@ -317,6 +328,21 @@ class Patch(Strict):
             elif m.target.startswith("fx") and not m.source.startswith("macro"):
                 errors.append(f"{where}: effects process the sum of all notes, so only macro sources can modulate "
                               f"'{m.target}'")
+            else:
+                used = [m.source] + ([m.via] if m.via else [])
+                head = m.target.partition(".")[0]
+                if head in ENV_NAMES and any(u in ENV_NAMES for u in used):
+                    errors.append(f"{where}: envelope times are read at key-down; envelopes can't modulate them")
+                if head.startswith("lfo") and head[3:].isdigit():
+                    if any(u.startswith("lfo") for u in used):
+                        errors.append(f"{where}: LFOs can't modulate LFO rates")
+                    else:
+                        li = int(head[3:]) - 1
+                        if li < len(self.lfos) and not self.lfos[li].retrigger and \
+                                not all(u.startswith("macro") or u in ("mod_wheel", "aftertouch") for u in used):
+                            errors.append(f"{where}: {head} is free-running (shared by all notes), so only macros, "
+                                          f"mod_wheel and aftertouch can change its rate; set retrigger true for "
+                                          f"per-note sources")
         if errors:
             raise ValueError("; ".join(errors))
         return self
@@ -325,6 +351,19 @@ class Patch(Strict):
         if t in ("pitch", "amp.level", "amp.pan"):
             return None
         head, _, param = t.partition(".")
+        if head in ENV_NAMES:
+            if head != "amp_env" and getattr(self.envelopes, head) is None:
+                return f"'{t}': envelopes.{head} is not defined"
+            if param not in ENV_TIME_PARAMS:
+                return f"'{t}': envelopes support {list(ENV_TIME_PARAMS)}"
+            return None
+        if head.startswith("lfo") and head[3:].isdigit():
+            n = int(head[3:])
+            if not 1 <= n <= len(self.lfos):
+                return f"'{t}': there are only {len(self.lfos)} LFOs"
+            if param != "rate":
+                return f"'{t}': LFOs support ['rate']"
+            return None
         if head.startswith("osc") and head[3:].isdigit():
             n = int(head[3:])
             if not 1 <= n <= len(self.oscillators):
@@ -332,7 +371,7 @@ class Patch(Strict):
             osc = self.oscillators[n - 1]
             allowed = {"level", "pan"}
             if osc.type != "noise":
-                allowed.add("pitch")
+                allowed |= {"pitch", "detune"}
             if osc.type == "va":
                 allowed.add("pulse_width")
             if osc.type == "wavetable":
@@ -350,8 +389,8 @@ class Patch(Strict):
             n = int(head[6:])
             if not 1 <= n <= len(self.filters):
                 return f"'{t}': there are only {len(self.filters)} filters"
-            if param not in ("cutoff", "resonance"):
-                return f"'{t}': filters support ['cutoff', 'resonance']"
+            if param not in ("cutoff", "resonance", "drive"):
+                return f"'{t}': filters support ['cutoff', 'resonance', 'drive']"
             return None
         if head.startswith("fx") and head[2:].isdigit():
             n = int(head[2:])

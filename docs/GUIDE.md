@@ -149,6 +149,11 @@ and basses often use 2, guitar-like or dramatic dives 7-12. The plugin also hono
 ### Envelopes (`amp` hard-wired to volume; `env1`, `env2` free for modulation)
 `attack_s` (0.005), `decay_s` (0.3), `sustain` 0..1 linear (0.8), `release_s` (0.3).
 Decay and release are exponential; the stated time is when ~99% of the change is done.
+Shape: `delay_s` 0..10 (wait before the attack: e.g. vibrato that arrives after 0.4 s), `hold_s` 0..10 (stay at
+full level before decaying: punchier plucks and drums), `attack_curve` -1..1 (0 linear; +0.5..1 = fast start,
+snappy; -0.5..-1 = slow start, a swell that blooms at the end), `loop` (while held, attack-hold-decay repeats,
+each decay lasting `decay_s`: a per-note pulse or trill on `env1 → cutoff` that starts with every note, unlike an
+LFO). Times can be modulated, read when the key goes down: see the targets.
 
 ### LFOs
 `shape` sine | triangle | saw | square | sample_hold | smooth_random; `rate_hz` 0.01..50 (1);
@@ -177,8 +182,12 @@ Targets and the unit of `amount`:
 | `oscN.feedback` | FM feedback 0..1 (fm) |
 | `oscN.fm` | cross-FM depth, radians (needs `fm_from`) |
 | `oscN.ring` | ring-mod amount 0..1 (needs `ring_with`) |
+| `oscN.detune` | unison detune cents, added to `unison.detune_cents` |
 | `filterN.cutoff` | **octaves** (1.0 = doubles cutoff at full source) |
 | `filterN.resonance` | 0..1 units |
+| `filterN.drive` | dB, added to `drive_db` |
+| `amp_env.attack`, `.decay`, `.release` (and `env1.*`, `env2.*`) | time **octaves**: +1 = twice as long, -1 = half. Read at key-down; not from envelope sources. `velocity → amp_env.attack -2` = hard notes snap, soft ones swell; `key → amp_env.decay -1` = high notes ring shorter, like a piano |
+| `lfoN.rate` | **octaves**: +1 = twice as fast. Retriggered LFOs: any non-LFO source (`env1 → lfo1.rate` = a wobble that speeds up); free LFOs: macros, mod_wheel, aftertouch only (a *Speed* knob) |
 | `amp.level` | dB (tremolo: lfo, -3..-6) |
 | `amp.pan` | pan units (auto-pan) |
 | `fxN.mix` | mix units, any effect but eq (**macro sources only**, as all `fxN` targets) |
@@ -187,7 +196,9 @@ Targets and the unit of `amount`:
 | `fxN.feedback` | feedback units (delay) |
 | `fxN.decay` | seconds (reverb) |
 
-Several mods on one target add up. An envelope with amount 4 on cutoff opens the filter by 4 octaves at its peak.
+Several mods on one target add up. `"quantize": true` rounds a route's contribution to whole units: an
+S&H LFO → `oscN.pitch` 12 quantized = random semitone steps; a macro → pitch 12 quantized = an octave/transpose knob
+in semitone steps. An envelope with amount 4 on cutoff opens the filter by 4 octaves at its peak.
 `via` (optional): a second source that scales the route, amount × source × via. LFO → pitch via `mod_wheel` =
 vibrato depth on the wheel; LFO → cutoff via `macro2` = a *Movement* knob for the LFO's depth; LFO → level via
 `env1` = tremolo that fades with an envelope. Effect targets need macro `source` and (if any) macro `via`.

@@ -36,6 +36,16 @@ pub struct Envelope {
     pub sustain: f32,
     #[serde(default = "env_d")]
     pub release_s: f32,
+    #[serde(default)]
+    pub delay_s: f32,
+    #[serde(default)]
+    pub hold_s: f32,
+    /// 0 = linear attack, +1 = fast start, -1 = slow start
+    #[serde(default)]
+    pub attack_curve: f32,
+    /// repeat attack-hold-decay while the key is held
+    #[serde(default, rename = "loop")]
+    pub looping: bool,
 }
 default_fn!(env_a, f32, 0.005);
 default_fn!(env_d, f32, 0.3);
@@ -43,7 +53,7 @@ default_fn!(env_s, f32, 0.8);
 
 impl Default for Envelope {
     fn default() -> Self {
-        Self { attack_s: 0.005, decay_s: 0.3, sustain: 0.8, release_s: 0.3 }
+        Self { attack_s: 0.005, decay_s: 0.3, sustain: 0.8, release_s: 0.3, delay_s: 0.0, hold_s: 0.0, attack_curve: 0.0, looping: false }
     }
 }
 
@@ -208,6 +218,9 @@ pub struct Mod {
     pub source: String,
     pub target: String,
     pub amount: f32,
+    /// round the route's contribution to whole target units
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quantize: bool,
     /// optional second source scaling the route: amount x source x via
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
