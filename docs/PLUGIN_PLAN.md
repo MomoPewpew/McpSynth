@@ -80,3 +80,8 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
    sources `macro1`..`macro4`, plus effect targets `fxN.mix/drive/feedback/decay` (macro sources only). Host
    parameters Macro 1-4, smoothed over 20 ms; the UI shows the preset's names and sets the knobs when a preset is
    clicked. Effects now run per 64-sample chunk inside the voice loop so knob changes reach them.
+6. **Performance controls (done):** pitch bend (`voice.bend_range`, smoothed 5 ms), mod wheel and aftertouch as
+   sources `mod_wheel` / `aftertouch` (channel or latest poly pressure), sustain pedal (CC64), all-notes-off
+   (CC120/123). Routes can take a `via` source (amount x source x via). Offline renders take fixed `controllers`.
+   `render` / `render_batch` run a knob check (each macro, and routed wheel/aftertouch, at 0 and 1, rendered with
+   the Rust engine) and flag ends that clip, go silent, jump in loudness or turn harsh.

@@ -48,7 +48,8 @@ in a sentence or two how it got there.
   - LFO shapes: sine, triangle, saw, square, sample & hold, smooth random. LFOs can sync to tempo (locked to your
     song's bars), retrigger per note and fade in.
   - A mod matrix routes the sources to pitch, oscillator levels and pans, wavetable position, pulse width, FM index,
-    filter cutoff and resonance, and overall level and pan.
+    filter cutoff and resonance, and overall level and pan. A route can be scaled by a second source
+    (`via`), e.g. an LFO's vibrato depth by the mod wheel.
 - **Macro knobs**: each preset gets up to 4 knobs that the agent names and wires for that sound (*Brightness*,
   *Space*, *Grit*…). One knob can move several settings at once, including effect mix, drive, delay feedback and
   reverb length. They're regular plugin parameters, so you can automate them and map them to a MIDI controller.
