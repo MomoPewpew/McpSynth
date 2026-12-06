@@ -376,6 +376,12 @@ class Tuning(Strict):
         return out
 
 
+class Origin(Strict):
+    """Where a preset came from (set by the plugin when it saves a community preset): lets it spot updates."""
+    path: str = Field(..., description="Path in the community repo, e.g. presets/pads/talking-pad.json.")
+    sha256: str = Field("", description="Hash of the community version that was saved.")
+
+
 class Arp(Strict):
     """Arpeggiator: plays the held keys one after another at a tempo-synced rate."""
     mode: Literal["up", "down", "updown", "played", "random", "chord"] = Field(
@@ -402,6 +408,7 @@ class Patch(Strict):
     filter_routing: Literal["series", "parallel"] = Field("series", description="parallel: both filters hear the oscillators; their outputs are blended by filter_mix.")
     filter_mix: float = Field(0.5, ge=0, le=1, description="parallel only: 0 = filter1 alone, 0.5 = both equally, 1 = filter2 alone. Modulatable (filter_mix).")
     voice: Voice = Field(default_factory=Voice)
+    origin: Optional[Origin] = Field(None, description="Set by the plugin for saved community presets; leave it out.")
     tuning: Optional[Tuning] = Field(None, description="Microtuning (absent = standard 12-tone equal temperament).")
     arp: Optional[Arp] = Field(None, description="Arpeggiator (absent = off). The first key starts it on the beat of that key.")
     envelopes: Envelopes = Field(default_factory=Envelopes)

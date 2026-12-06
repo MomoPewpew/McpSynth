@@ -5,7 +5,7 @@
 //! - Test bin: save (warns if the library root already has that name) / reject.
 //! Icons must exist in egui's bundled fonts (a missing glyph renders as an empty box).
 
-use crate::community::{self, CEntry, Community};
+use crate::community::{self, CEntry, Community, Saved};
 use crate::focus::{KeyboardGrab, ParentTracking};
 use crate::protocol::{self, base_of, parent_of, Entry, Loaded};
 use crate::{Shared, SynthParams};
@@ -773,9 +773,19 @@ fn community_panel(ui: &mut egui::Ui, st: &mut UiState, shared: &Shared, cur: &L
                     act = Some(CAction::Load(e.clone()));
                 }
                 ui.label(egui::RichText::new(&e.category).color(DIM).small());
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if icon_button(ui, ICON_SAVE, "Save to my library") {
-                        act = Some(CAction::Save(e.clone()));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| match st.community.saved(e) {
+                    Saved::No => {
+                        if icon_button(ui, ICON_SAVE, "Save to my library (community folder)") {
+                            act = Some(CAction::Save(e.clone()));
+                        }
+                    }
+                    Saved::Current => {
+                        ui.label(egui::RichText::new("✔").color(DIM)).on_hover_text("In your library (community folder)");
+                    }
+                    Saved::Outdated => {
+                        if ui.small_button("⟳ update").on_hover_text("A newer version was shared: update your copy (keeps your knob positions)").clicked() {
+                            act = Some(CAction::Save(e.clone()));
+                        }
                     }
                 });
             });
@@ -787,10 +797,9 @@ fn community_panel(ui: &mut egui::Ui, st: &mut UiState, shared: &Shared, cur: &L
             Ok((dir, file)) => loaded(st, load(shared, "community", dir, &file, &e.name)),
             Err(err) => st.message = Some(err),
         },
-        Some(CAction::Save(e)) => match community::download(&e).and_then(|(dir, file)| {
-            protocol::import_to_library(&dir.join(&file), &e.name).map_err(|err| err.to_string())
-        }) {
+        Some(CAction::Save(e)) => match community::save(&e) {
             Ok(rel) => {
+                st.community.forget_saved();
                 st.notice = Some(format!("Saved \"{}\" to your library ({rel})", e.name));
                 shared.dirty.store(true, Ordering::Relaxed);
             }

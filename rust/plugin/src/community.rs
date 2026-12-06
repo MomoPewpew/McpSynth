@@ -20,6 +20,60 @@ pub struct CEntry {
     pub tags: Vec<String>,
     #[serde(default)]
     pub author: String,
+    #[serde(default)]
+    pub sha256: String,
+}
+
+/// Is a community preset in the user's library (at its mirrored path), and is that copy the current version?
+#[derive(Clone, Copy, PartialEq)]
+pub enum Saved {
+    No,
+    Current,
+    Outdated,
+}
+
+/// Where a community preset lives in the library: community/<category>/<file>, unique like its repo path.
+pub fn library_rel(e: &CEntry) -> String {
+    format!("community/{}", e.path.trim_start_matches("presets/"))
+}
+
+fn saved_state(e: &CEntry) -> Saved {
+    let Ok(text) = std::fs::read_to_string(protocol::library_dir().join(library_rel(e))) else { return Saved::No };
+    let sha = serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|v| v.get("origin")?.get("sha256")?.as_str().map(String::from))
+        .unwrap_or_default();
+    if sha == e.sha256 {
+        Saved::Current
+    } else {
+        Saved::Outdated
+    }
+}
+
+/// Save (or update) a community preset into the library at its mirrored path. An update keeps the knob positions
+/// the user saved. Returns the library-relative path.
+pub fn save(e: &CEntry) -> Result<String, String> {
+    let rel = library_rel(e);
+    if rel.contains("..") || !rel.chars().all(|c| c.is_ascii_alphanumeric() || "-_/.".contains(c)) {
+        return Err(format!("bad preset path {}", e.path));
+    }
+    let dest = protocol::library_dir().join(&rel);
+    let text = get(&format!("{RAW}{}", e.path))?;
+    mcpsynth_core::Patch::from_json(&text).map_err(|err| format!("{}: {err}", e.name))?;
+    let mut v: serde_json::Value = serde_json::from_str(&text).map_err(|err| err.to_string())?;
+    if let Some(old) = std::fs::read_to_string(&dest).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()) {
+        if let (Some(new_m), Some(old_m)) = (v.get_mut("macros").and_then(|m| m.as_array_mut()), old.get("macros").and_then(|m| m.as_array())) {
+            for (n, o) in new_m.iter_mut().zip(old_m) {
+                if let (Some(val), true) = (o.get("value"), n.get("name") == o.get("name")) {
+                    n["value"] = val.clone();
+                }
+            }
+        }
+    }
+    v["origin"] = serde_json::json!({"path": e.path, "sha256": e.sha256});
+    std::fs::create_dir_all(dest.parent().unwrap()).map_err(|err| err.to_string())?;
+    std::fs::write(&dest, serde_json::to_string_pretty(&v).unwrap_or_default() + "\n").map_err(|err| err.to_string())?;
+    Ok(rel)
 }
 
 #[derive(Deserialize)]
@@ -38,6 +92,8 @@ pub struct Community {
     pub enabled: bool,
     pub search: String,
     pub state: Arc<Mutex<Fetch>>,
+    /// saved-state per repo path, read from the library lazily (cleared on reload and after saving)
+    saved: std::collections::HashMap<String, Saved>,
 }
 
 fn settings_path() -> PathBuf {
@@ -59,7 +115,7 @@ impl Community {
             .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
             .and_then(|v| v.get("community_network").and_then(|b| b.as_bool()))
             .unwrap_or(false);
-        Self { enabled, search: String::new(), state: Arc::new(Mutex::new(Fetch::default())) }
+        Self { enabled, search: String::new(), state: Arc::new(Mutex::new(Fetch::default())), saved: Default::default() }
     }
 
     pub fn set_enabled(&mut self, on: bool) {
@@ -93,7 +149,16 @@ impl Community {
         });
     }
 
-    pub fn refresh(&self) {
+    pub fn saved(&mut self, e: &CEntry) -> Saved {
+        *self.saved.entry(e.path.clone()).or_insert_with(|| saved_state(e))
+    }
+
+    pub fn forget_saved(&mut self) {
+        self.saved.clear();
+    }
+
+    pub fn refresh(&mut self) {
+        self.saved.clear();
         let mut st = self.state.lock().unwrap();
         st.index = None;
         st.error = None;

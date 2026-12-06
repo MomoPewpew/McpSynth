@@ -514,6 +514,9 @@ pub struct Patch {
     pub voice: Voice,
     #[serde(default)]
     pub tuning: Option<Tuning>,
+    /// community preset this was saved from (repo path, hash): the plugin uses it to spot updates
+    #[serde(default)]
+    pub origin: Option<serde_json::Value>,
     #[serde(default)]
     pub arp: Option<Arp>,
     #[serde(default)]
