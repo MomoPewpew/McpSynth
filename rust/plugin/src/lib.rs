@@ -47,8 +47,8 @@ pub struct Snapshot {
     pub test: Vec<Entry>,
     pub unsupported: Vec<String>,
     pub error: Option<String>,
-    /// names of the loaded preset's macro knobs (Macro 1..4 parameters)
-    pub macros: Vec<String>,
+    /// the loaded preset's macro knobs (Macro 1..4 parameters): name and the position it starts at
+    pub macros: Vec<(String, f32)>,
 }
 
 pub struct Shared {
@@ -167,7 +167,7 @@ fn worker_loop(shared: Arc<Shared>, mut patch_tx: rtrb::Producer<PatchBox>, mut 
     let mut last_beat = Instant::now() - Duration::from_secs(10);
     let mut unsupported: Vec<String> = Vec::new();
     let mut error: Option<String> = None;
-    let mut macro_names: Vec<String> = Vec::new();
+    let mut macro_names: Vec<(String, f32)> = Vec::new();
 
     // identity: keep the id/name from the project, or create them
     {
@@ -205,7 +205,7 @@ fn worker_loop(shared: Arc<Shared>, mut patch_tx: rtrb::Producer<PatchBox>, mut 
                     Ok(patch) => {
                         let c = compile(patch, f32::from_bits(sr_bits));
                         unsupported = c.unsupported.clone();
-                        macro_names = c.patch.macros.iter().take(4).map(|m| m.name.clone()).collect();
+                        macro_names = c.patch.macros.iter().take(4).map(|m| (m.name.clone(), m.value)).collect();
                         error = None;
                         if patch_tx.push(Box::new(c)).is_ok() {
                             compiled_key = Some(key);

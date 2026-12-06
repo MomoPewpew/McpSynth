@@ -771,9 +771,17 @@ pub fn create(params: Arc<SynthParams>, shared: Arc<Shared>) -> Option<Box<dyn E
                 if !snap.macros.is_empty() {
                     // the preset's macro knobs (host parameters Macro 1..4, so they automate and MIDI-map)
                     ui.horizontal(|ui| {
-                        for (name, p) in snap.macros.iter().zip(params.macros()) {
-                            ui.label(egui::RichText::new(name).color(ACCENT));
-                            ui.add(nih_plug_egui::widgets::ParamSlider::for_param(p, setter).with_width(100.0));
+                        for ((name, start), p) in snap.macros.iter().zip(params.macros()) {
+                            ui.label(egui::RichText::new(name).color(ACCENT))
+                                .on_hover_text("Double-click or Ctrl+click the slider to return to the preset's setting");
+                            let r = ui.add(nih_plug_egui::widgets::ParamSlider::for_param(p, setter).with_width(100.0));
+                            // the slider resets to the parameter's fixed default (50%); send it to the preset's value
+                            let ctrl_click = r.is_pointer_button_down_on() && ui.input(|i| i.modifiers.command);
+                            if r.double_clicked() || ctrl_click {
+                                setter.begin_set_parameter(p);
+                                setter.set_parameter(p, *start);
+                                setter.end_set_parameter(p);
+                            }
                             ui.add_space(8.0);
                         }
                     });
