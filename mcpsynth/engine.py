@@ -208,13 +208,14 @@ class _Mods:
         total = 0.0
         for m in self.patch.modulation:
             if m.target == target:
-                total = total + m.amount * self.sources[m.source]
+                v = m.amount * self.sources[m.source]
+                total = total + (v * self.sources[m.via] if m.via else v)
         if isinstance(total, np.ndarray) and total.shape[-1] != n:
             total = total[:n]
         return total
 
     def max_abs(self, *targets: str) -> float:
-        return sum(abs(m.amount) for m in self.patch.modulation if m.target in targets)
+        return sum(abs(m.amount) * m.headroom_scale() for m in self.patch.modulation if m.target in targets)
 
 
 def _pan_gains(pan) -> tuple:
@@ -349,7 +350,7 @@ def plan_voices(patch: Patch, notes: list[Note]) -> list[VoicePlan]:
     return plans
 
 
-def render_voice(patch: Patch, plan: VoicePlan, vi: int, global_lfos: list, bpm: float) -> np.ndarray:
+def render_voice(patch: Patch, plan: VoicePlan, vi: int, global_lfos: list, bpm: float, ctl=None) -> np.ndarray:
     n = len(plan.pitch)
     segs = plan.segs
     on_idx = np.zeros(n, dtype=np.int64)  # sample index of the current segment's key-down
@@ -366,6 +367,8 @@ def render_voice(patch: Patch, plan: VoicePlan, vi: int, global_lfos: list, bpm:
         "env1": envelope_segments(patch.envelopes.env1, n, segs) if patch.envelopes.env1 else 0.0,
         "env2": envelope_segments(patch.envelopes.env2, n, segs) if patch.envelopes.env2 else 0.0,
         **patch.macro_values(),
+        "mod_wheel": ctl.mod_wheel if ctl else 0.0,
+        "aftertouch": ctl.aftertouch if ctl else 0.0,
     }
     for li, l in enumerate(patch.lfos):
         if l.retrigger:  # restart at every key-down
@@ -382,6 +385,8 @@ def render_voice(patch: Patch, plan: VoicePlan, vi: int, global_lfos: list, bpm:
 
     mods = _Mods(patch, sources)
     global_pitch = mods.get("pitch", n)
+    if ctl and ctl.pitch_bend:
+        global_pitch = global_pitch + ctl.pitch_bend * patch.voice.bend_range
     out = np.zeros((2, n))
 
     for oi, osc in enumerate(patch.oscillators):
@@ -411,7 +416,8 @@ def render_voice(patch: Patch, plan: VoicePlan, vi: int, global_lfos: list, bpm:
         else:
             detunes, pans = np.zeros(1), np.zeros(1)
         ugain = 1 / np.sqrt(u.voices)
-        headroom = mods.max_abs("pitch", f"{key}.pitch") + u.detune_cents / 200
+        # bends within 2 semitones fold their extra harmonics above ~21 kHz (inaudible): no headroom for those
+        headroom = mods.max_abs("pitch", f"{key}.pitch") + u.detune_cents / 200 + max(0.0, patch.voice.bend_range - 2)
         # Band-limited tables per MIDI note: the voice uses the table of the current pitch rounded up (so glides
         # never alias); fixed-pitch oscillators use one table.
         offset = osc.semitones + osc.cents / 100
@@ -473,13 +479,20 @@ def render_voice(patch: Patch, plan: VoicePlan, vi: int, global_lfos: list, bpm:
 
 # --------------------------------------------------------------------------- patch
 
-def render(patch: Patch, notes: list[Note], tempo_bpm: float = 120.0) -> np.ndarray:
+def render_length(patch: Patch, notes: list[Note], tempo_bpm: float = 120.0) -> int:
+    """Samples a render of these notes lasts before trimming: the notes, the release, and the effect tails."""
+    note_end = max(nt.start + nt.dur for nt in notes)
+    tail = 2.0 * patch.envelopes.amp.release_s + fxmod.tail_seconds(patch.effective_fx(), tempo_bpm)
+    return int(min(note_end + tail + 0.1, MAX_SECONDS) * SR)
+
+
+def render(patch: Patch, notes: list[Note], tempo_bpm: float = 120.0, controllers=None) -> np.ndarray:
+    """controllers: optional schema.Controllers (mod wheel, aftertouch, pitch bend held still for the render)."""
     if not notes:
         raise ValueError("no notes to render")
     note_end = max(nt.start + nt.dur for nt in notes)
     effects = patch.effective_fx()
-    tail = 2.0 * patch.envelopes.amp.release_s + fxmod.tail_seconds(effects, tempo_bpm)
-    total = int(min(note_end + tail + 0.1, MAX_SECONDS) * SR)
+    total = render_length(patch, notes, tempo_bpm)
 
     global_lfos = [lfo_wave(l, total, SR, (patch.seed, li, GLOBAL), lfo_rate(l, tempo_bpm))
                    for li, l in enumerate(patch.lfos)]
@@ -488,7 +501,7 @@ def render(patch: Patch, notes: list[Note], tempo_bpm: float = 120.0) -> np.ndar
         s = plan.start
         if s >= total:
             continue
-        v = render_voice(patch, plan, vi, global_lfos, tempo_bpm)
+        v = render_voice(patch, plan, vi, global_lfos, tempo_bpm, controllers)
         e = min(total, s + v.shape[1])
         mix[:, s:e] += v[:, :e - s]
 

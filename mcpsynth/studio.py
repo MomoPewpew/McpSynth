@@ -18,7 +18,7 @@ from . import engine
 from .analysis import analyze
 from .notes import PREVIEWS, resolve_notes
 from .plot import contact_sheet, spectrogram_png
-from .schema import Patch, format_validation_error
+from .schema import Controllers, Patch, format_validation_error
 
 HOME = Path(os.environ.get("MCPSYNTH_HOME", Path(__file__).resolve().parent.parent))
 RENDERS = HOME / "renders"
@@ -53,18 +53,88 @@ def patch_to_dict(p: Patch) -> dict:
     return p.model_dump(by_alias=True, exclude_none=True)
 
 
+def _controllers(c) -> Controllers | None:
+    if c is None or isinstance(c, Controllers):
+        return c
+    try:
+        return Controllers.model_validate(c)
+    except ValidationError as e:
+        raise PatchError(["controllers: " + m for m in format_validation_error(e)]) from e
+
+
+RUST_RENDER = Path(__file__).resolve().parent.parent / "rust" / "target" / "release" / "mcpsynth-render"
+
+
+def _render_fast(p: Patch, nts: list, tempo_bpm: float, ctl: Controllers | None) -> np.ndarray:
+    """Render with the Rust engine when it's built (about 100x faster, matches this reference to about -100 dB),
+    else with the Python reference. For measurements, not for the WAVs the user hears."""
+    if RUST_RENDER.exists() and tempo_bpm == 120.0:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "p.json").write_text(json.dumps(patch_to_dict(p)))
+            (d / "n.json").write_text(json.dumps([n.model_dump() for n in nts]))
+            (d / "c.json").write_text(json.dumps(ctl.model_dump() if ctl else {}))
+            secs = engine.render_length(p, nts, tempo_bpm) / engine.SR
+            r = subprocess.run([str(RUST_RENDER), str(d / "p.json"), str(d / "n.json"), str(d / "o.wav"), str(secs),
+                                str(engine.SR), str(d / "c.json")], capture_output=True)
+            if r.returncode == 0:
+                return wavfile.read(d / "o.wav")[1].T.astype(np.float64)
+    return engine.render(p, nts, tempo_bpm, ctl)
+
+
+def knob_check(p: Patch, nts: list, tempo_bpm: float, ctl: Controllers | None, base: dict) -> list[str]:
+    """Render with each knob (macros; mod wheel / aftertouch if routed) at 0 and at 1, one at a time, and describe
+    how loudness and brightness move from the designed sound; flag ends that go silent, clip or get harsh."""
+    knobs = [(m.name, i, m.value) for i, m in enumerate(p.macros)]
+    used = {m.source for m in p.modulation}
+    knobs += [(c, c, getattr(ctl, c) if ctl else 0.0) for c in ("mod_wheel", "aftertouch") if c in used]
+    lines = []
+    for name, which, start in knobs:
+        for at in (0.0, 1.0):
+            if abs(at - start) < 1e-9:
+                continue
+            q, c2 = p, ctl
+            if isinstance(which, int):
+                d = p.model_dump(by_alias=True)
+                d["macros"][which]["value"] = at
+                q = Patch.model_validate(d)
+            else:
+                c2 = (ctl or Controllers()).model_copy(update={which: at})
+            a = analyze(_render_fast(q, nts, tempo_bpm, c2), engine.SR, nts)
+            change = a["loudness_lufs"] - base["loudness_lufs"]
+            flags = []
+            if a["peak_dbfs"] > -0.1:
+                flags.append("CLIPS")
+            if a["loudness_lufs"] < -45 or change < -24:
+                flags.append("NEARLY SILENT")
+            elif change < -12:
+                flags.append("much quieter")
+            if change > 6:
+                flags.append("much louder")
+            flags += [w.split(":")[0].rstrip("?") for w in a["warnings"] if w.startswith(("HARSH", "PHASE"))]
+            lines.append(f"{name} at {at:g}: {change:+.1f} dB, centroid {a['spectral_centroid_hz']} Hz "
+                         f"(designed: {base['spectral_centroid_hz']} Hz), peak {a['peak_dbfs']} dBFS"
+                         + (f"  << {', '.join(flags)}" if flags else ""))
+    return lines
+
+
 def render_patch(patch, preview: str | None = None, notes: list | None = None, out_dir: Path | None = None,
-                 image: bool = True, tempo_bpm: float = 120.0) -> dict:
-    """Validate, render, analyze; write WAV (+PNG, +JSON). Returns a result dict."""
+                 image: bool = True, tempo_bpm: float = 120.0, controllers=None, check_knobs: bool = True) -> dict:
+    """Validate, render, analyze; write WAV (+PNG, +JSON). Returns a result dict. With knobs (macros, or routed
+    mod wheel / aftertouch) and check_knobs, also renders each knob at both ends: result['knob_check']."""
     p = parse_patch(patch)
     nts = resolve_notes(preview, notes)
+    ctl = _controllers(controllers)
     t0 = time.perf_counter()
     if not 20 <= tempo_bpm <= 300:
         raise ValueError("tempo_bpm must be between 20 and 300")
-    audio = engine.render(p, nts, tempo_bpm)
+    audio = engine.render(p, nts, tempo_bpm, ctl)
     render_s = time.perf_counter() - t0
 
-    canon = json.dumps({"p": patch_to_dict(p), "n": [n.model_dump() for n in nts], "bpm": tempo_bpm}, sort_keys=True)
+    canon = json.dumps({"p": patch_to_dict(p), "n": [n.model_dump() for n in nts], "bpm": tempo_bpm,
+                        "c": ctl.model_dump() if ctl else None}, sort_keys=True)
     h = hashlib.sha1(canon.encode()).hexdigest()[:8]
     out = Path(out_dir) if out_dir else RENDERS
     out.mkdir(parents=True, exist_ok=True)
@@ -74,6 +144,10 @@ def render_patch(patch, preview: str | None = None, notes: list | None = None, o
 
     a = analyze(audio, engine.SR, nts)
     result = {"name": p.name, "wav": str(wav), "render_seconds": round(render_s, 2), "analysis": a}
+    if check_knobs:
+        kc = knob_check(p, nts, tempo_bpm, ctl, a)
+        if kc:
+            result["knob_check"] = kc
     if image:
         sub = (f"{a['loudness_lufs']} LUFS · peak {a['peak_dbfs']} dBFS · centroid {a.get('spectral_centroid_hz')} Hz"
                f" · {', '.join(a.get('descriptors', []))}")
@@ -83,12 +157,14 @@ def render_patch(patch, preview: str | None = None, notes: list | None = None, o
     return result
 
 
-def render_batch(patches: list, preview: str | None = None, notes: list | None = None, tempo_bpm: float = 120.0) -> dict:
+def render_batch(patches: list, preview: str | None = None, notes: list | None = None, tempo_bpm: float = 120.0,
+                 controllers=None, check_knobs: bool = True) -> dict:
     """Render several patches; returns per-patch results (or errors) and one contact-sheet PNG."""
     results, pngs, labels = [], [], []
     for i, pt in enumerate(patches):
         try:
-            r = render_patch(pt, preview=preview, notes=notes, tempo_bpm=tempo_bpm)
+            r = render_patch(pt, preview=preview, notes=notes, tempo_bpm=tempo_bpm, controllers=controllers,
+                             check_knobs=check_knobs)
             results.append(r)
             pngs.append(r["png"])
             labels.append(f"{i + 1}. {r['name']}")

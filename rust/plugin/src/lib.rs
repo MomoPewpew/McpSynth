@@ -303,7 +303,8 @@ impl Plugin for McpSynth {
         main_output_channels: NonZeroU32::new(2),
         ..AudioIOLayout::const_default()
     }];
-    const MIDI_INPUT: MidiConfig = MidiConfig::Basic;
+    // MidiCCs: pitch bend, mod wheel, sustain pedal, channel pressure
+    const MIDI_INPUT: MidiConfig = MidiConfig::MidiCCs;
     const SAMPLE_ACCURATE_AUTOMATION: bool = true;
 
     type SysExMessage = ();
@@ -374,6 +375,13 @@ impl Plugin for McpSynth {
                 match ev {
                     NoteEvent::NoteOn { note, velocity, .. } => self.synth.note_on(note, velocity),
                     NoteEvent::NoteOff { note, .. } => self.synth.note_off(note),
+                    NoteEvent::MidiPitchBend { value, .. } => self.synth.set_pitch_bend(value * 2.0 - 1.0),
+                    NoteEvent::MidiChannelPressure { pressure, .. } => self.synth.set_aftertouch(pressure),
+                    // no per-note aftertouch in the engine: the latest key pressure drives the shared source
+                    NoteEvent::PolyPressure { pressure, .. } => self.synth.set_aftertouch(pressure),
+                    NoteEvent::MidiCC { cc: 1, value, .. } => self.synth.set_mod_wheel(value),
+                    NoteEvent::MidiCC { cc: 64, value, .. } => self.synth.set_sustain(value >= 0.5),
+                    NoteEvent::MidiCC { cc: 120 | 123, .. } => self.synth.all_notes_off(),
                     _ => {}
                 }
                 next = context.next_event();

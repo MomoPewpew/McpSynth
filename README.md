@@ -52,6 +52,9 @@ in a sentence or two how it got there.
 - **Macro knobs**: each preset gets up to 4 knobs that the agent names and wires for that sound (*Brightness*,
   *Space*, *Grit*…). One knob can move several settings at once, including effect mix, drive, delay feedback and
   reverb length. They're regular plugin parameters, so you can automate them and map them to a MIDI controller.
+- **Plays like an instrument**: pitch-bend wheel (range set per preset), sustain pedal, and the mod wheel and
+  aftertouch as modulation sources the agent wires per sound (vibrato on the wheel for leads, filter swells on
+  pressure for pads…).
 - **Voices**: polyphonic, mono or legato, with glide.
 - **Effects**: EQ; distortion (soft, hard, fold, bitcrush; oversampled); chorus; tempo-synced delay with ping-pong;
   a lush 16-line reverb.

@@ -29,7 +29,23 @@ const S_VEL: usize = 7;
 const S_KEY: usize = 8;
 const S_RAND: usize = 9;
 const S_MACRO: usize = 10; // 10..14 = macro1..macro4
-const N_SRC: usize = S_MACRO + MAX_MACROS;
+const S_WHEEL: usize = S_MACRO + MAX_MACROS;
+const S_AT: usize = S_WHEEL + 1;
+const N_SRC: usize = S_AT + 1;
+/// constant 1: the `via` of routes that have none
+const S_ONE: usize = N_SRC;
+/// Pitch bend glides over this (MIDI sends it in steps); mod wheel and aftertouch use MACRO_SMOOTH_S.
+const BEND_SMOOTH_S: f64 = 0.005;
+
+/// Performance controls held still for an offline render (Python `schema.Controllers`).
+#[derive(Debug, Clone, Copy, Default, serde::Deserialize)]
+#[serde(default)]
+pub struct Controllers {
+    pub mod_wheel: f32,
+    pub aftertouch: f32,
+    /// -1..1 = down/up by voice.bend_range semitones
+    pub pitch_bend: f32,
+}
 pub const MAX_MACROS: usize = 4;
 /// Macro knob movements are smoothed with this time constant (no zipper noise).
 const MACRO_SMOOTH_S: f64 = 0.02;
@@ -243,6 +259,7 @@ struct Route {
     src: usize,
     tgt: usize,
     amount: f64,
+    via: usize,
 }
 
 /// A macro moving an effect parameter.
@@ -252,6 +269,8 @@ struct FxRoute {
     param: usize,
     mac: usize,
     amount: f64,
+    /// scaling macro, if any
+    via: Option<usize>,
 }
 
 pub struct CompiledPatch {
@@ -295,7 +314,7 @@ fn modulate_fx(fx: &mut [Fx], routes: &[FxRoute], macros: &[f64; MAX_MACROS], sr
     }
     let mut d = [[0.0f64; N_FX_PARAMS]; 8];
     for r in routes {
-        d[r.fx][r.param] += r.amount * macros[r.mac];
+        d[r.fx][r.param] += r.amount * macros[r.mac] * r.via.map_or(1.0, |v| macros[v]);
     }
     for (i, f) in fx.iter_mut().enumerate() {
         if routes.iter().any(|r| r.fx == i) {
@@ -306,8 +325,14 @@ fn modulate_fx(fx: &mut [Fx], routes: &[FxRoute], macros: &[f64; MAX_MACROS], sr
 
 fn pitch_headroom(p: &Patch, osc_index: usize, detune_cents: f32) -> f64 {
     let key = format!("osc{}.pitch", osc_index + 1);
-    let mods: f32 = p.modulation.iter().filter(|m| m.target == "pitch" || m.target == key).map(|m| m.amount.abs()).sum();
-    (mods + detune_cents / 200.0) as f64
+    let mods: f32 = p
+        .modulation
+        .iter()
+        .filter(|m| m.target == "pitch" || m.target == key)
+        .map(|m| m.amount.abs() * m.headroom_scale())
+        .sum();
+    // bends within 2 semitones fold their extra harmonics above ~21 kHz (inaudible): no headroom for those
+    (mods + detune_cents / 200.0 + (p.voice.bend_range - 2.0).max(0.0)) as f64
 }
 
 fn parse_source(s: &str) -> Option<usize> {
@@ -318,6 +343,8 @@ fn parse_source(s: &str) -> Option<usize> {
         "velocity" => S_VEL,
         "key" => S_KEY,
         "note_random" => S_RAND,
+        "mod_wheel" => S_WHEEL,
+        "aftertouch" => S_AT,
         _ if s.starts_with("macro") => {
             let n: usize = s.strip_prefix("macro")?.parse().ok()?;
             if !(1..=MAX_MACROS).contains(&n) {
@@ -526,21 +553,33 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
     let n_macros = patch.macros.len().min(MAX_MACROS);
     for m in patch.modulation.iter().take(MAX_ROUTES) {
         let Some(src) = parse_source(&m.source) else { continue };
-        if (src < MAX_LFOS && src >= lfos.len()) || (src >= S_MACRO && src - S_MACRO >= n_macros) {
+        let defined = |s: usize| {
+            !((s < MAX_LFOS && s >= lfos.len()) || ((S_MACRO..S_MACRO + MAX_MACROS).contains(&s) && s - S_MACRO >= n_macros))
+        };
+        let is_macro = (S_MACRO..S_MACRO + MAX_MACROS).contains(&src);
+        let via = match m.via.as_deref() {
+            None => S_ONE,
+            Some(v) => match parse_source(v) {
+                Some(v) if defined(v) => v,
+                _ => continue, // undefined (the validator rejects these)
+            },
+        };
+        if !defined(src) {
             continue; // undefined LFO or macro (the validator rejects these)
         }
         if let Some((head, param)) = m.target.split_once('.') {
             if let Some(i) = head.strip_prefix("fx").and_then(|n| n.parse::<usize>().ok()) {
                 // effects: macro sources only (they act on the sum of all voices)
                 let fxp = patch.fx.get(i.wrapping_sub(1)).and_then(|e| fx_param(e, param));
-                if let (Some(fxp), true) = (fxp, src >= S_MACRO && i <= 8) {
-                    fx_routes.push(FxRoute { fx: i - 1, param: fxp, mac: src - S_MACRO, amount: m.amount as f64 });
+                let via_mac = (S_MACRO..S_MACRO + MAX_MACROS).contains(&via).then(|| via - S_MACRO);
+                if let (Some(fxp), true) = (fxp, is_macro && i <= 8 && (via == S_ONE || via_mac.is_some())) {
+                    fx_routes.push(FxRoute { fx: i - 1, param: fxp, mac: src - S_MACRO, amount: m.amount as f64, via: via_mac });
                 }
                 continue;
             }
         }
         let Some(tgt) = parse_target(&m.target) else { continue };
-        routes.push(Route { src, tgt, amount: m.amount as f64 });
+        routes.push(Route { src, tgt, amount: m.amount as f64, via });
         modded[tgt] = true;
     }
 
@@ -814,6 +853,12 @@ pub struct Synth {
     /// macro knobs: where the host/UI wants them, and the smoothed value the sound follows
     macro_target: [f64; MAX_MACROS],
     macro_cur: [f64; MAX_MACROS],
+    /// mod wheel, aftertouch (0..1), pitch bend (-1..1): target and smoothed
+    ctl_target: [f64; 3],
+    ctl_cur: [f64; 3],
+    /// sustain pedal down, and keys released while it was (they sound until the pedal comes up)
+    sustain: bool,
+    sustained: [bool; 128],
     dc_b0: f32,
     dc_a1: f32,
     dc_x: [f32; 2],
@@ -845,6 +890,10 @@ impl Synth {
             key_counter: 0,
             macro_target: [0.0; MAX_MACROS],
             macro_cur: [0.0; MAX_MACROS],
+            ctl_target: [0.0; 3],
+            ctl_cur: [0.0; 3],
+            sustain: false,
+            sustained: [false; 128],
             dc_b0: 1.0 / (1.0 + k),
             dc_a1: (k - 1.0) / (k + 1.0),
             dc_x: [0.0; 2],
@@ -861,6 +910,48 @@ impl Synth {
         for (t, x) in self.macro_target.iter_mut().zip(v) {
             if x.is_finite() {
                 *t = x.clamp(0.0, 1.0) as f64;
+            }
+        }
+    }
+
+    /// Mod wheel position 0..1 (modulation source `mod_wheel`).
+    pub fn set_mod_wheel(&mut self, v: f32) {
+        if v.is_finite() {
+            self.ctl_target[0] = v.clamp(0.0, 1.0) as f64;
+        }
+    }
+
+    /// Aftertouch (channel or strongest poly pressure) 0..1 (modulation source `aftertouch`).
+    pub fn set_aftertouch(&mut self, v: f32) {
+        if v.is_finite() {
+            self.ctl_target[1] = v.clamp(0.0, 1.0) as f64;
+        }
+    }
+
+    /// Pitch-bend wheel -1..1 (bends all oscillators by voice.bend_range semitones).
+    pub fn set_pitch_bend(&mut self, v: f32) {
+        if v.is_finite() {
+            self.ctl_target[2] = v.clamp(-1.0, 1.0) as f64;
+        }
+    }
+
+    /// Jump the controllers to these positions without gliding (offline renders).
+    pub fn set_controllers_now(&mut self, c: Controllers) {
+        self.ctl_target = [c.mod_wheel.clamp(0.0, 1.0) as f64, c.aftertouch.clamp(0.0, 1.0) as f64, c.pitch_bend.clamp(-1.0, 1.0) as f64];
+        self.ctl_cur = self.ctl_target;
+    }
+
+    /// Sustain pedal: while down, released keys keep sounding until it comes up.
+    pub fn set_sustain(&mut self, down: bool) {
+        if self.sustain == down {
+            return;
+        }
+        self.sustain = down;
+        if !down {
+            for k in 0..128u8 {
+                if std::mem::take(&mut self.sustained[k as usize]) {
+                    self.release_note(k);
+                }
             }
         }
     }
@@ -985,6 +1076,12 @@ impl Synth {
     pub fn note_on(&mut self, note: u8, vel: f32) {
         self.finish_pending();
         let vel = vel as f64;
+        if let Some(s) = self.sustained.get_mut(note as usize) {
+            // re-struck while the pedal held it: release the old one first, so the key ends up with one voice
+            if std::mem::take(s) {
+                self.release_note(note);
+            }
+        }
         if let Some(k) = self.keys_down.get_mut(note as usize) {
             self.key_counter += 1;
             *k = (vel.max(1e-9), self.key_counter);
@@ -1012,6 +1109,16 @@ impl Synth {
         if let Some(k) = self.keys_down.get_mut(note as usize) {
             *k = (0.0, 0);
         }
+        if self.sustain {
+            if let Some(s) = self.sustained.get_mut(note as usize) {
+                *s = true;
+                return;
+            }
+        }
+        self.release_note(note);
+    }
+
+    fn release_note(&mut self, note: u8) {
         let Some(p) = self.patch.as_deref() else { return };
         if p.mono {
             self.mono_off(note);
@@ -1032,6 +1139,8 @@ impl Synth {
             v.active = false;
         }
         self.stack_len = 0;
+        self.sustain = false;
+        self.sustained = [false; 128];
         self.keys_down = [(0.0, 0); 128];
     }
 
@@ -1153,6 +1262,9 @@ impl Synth {
         let bpm = self.bpm;
         let mtarget = self.macro_target;
         let mut mcur = self.macro_cur;
+        let ctarget = self.ctl_target;
+        let mut ccur = self.ctl_cur;
+        let bend_range = p.patch.voice.bend_range as f64;
         let amp_env = &p.patch.envelopes.amp;
         let vel_exp = 2.0 * p.patch.master.velocity_sensitivity as f64;
         let seed = p.patch.seed;
@@ -1183,6 +1295,14 @@ impl Synth {
         if moved {
             modulate_fx(&mut fx, &p.fx_routes, &mcur, sr);
         }
+        for (j, (c, t)) in ccur.iter_mut().zip(ctarget).enumerate() {
+            if *c != t {
+                let tau = if j == 2 { BEND_SMOOTH_S } else { MACRO_SMOOTH_S };
+                let kk = 1.0 - (-((c1 - c0) as f64) / (tau * sr)).exp();
+                *c = if (t - *c).abs() < 1e-5 { t } else { *c + (t - *c) * kk };
+            }
+        }
+        let bend = ccur[2] * bend_range;
         for (li, l) in p.lfos.iter().enumerate() {
             if l.retrigger {
                 continue;
@@ -1223,7 +1343,8 @@ impl Synth {
                 // envelopes, relative to the current key-down segment
                 let trel = v.t - v.seg_on;
                 let offrel = v.off.map(|o| o - v.seg_on);
-                let mut src = [0.0f64; N_SRC];
+                let mut src = [0.0f64; N_SRC + 1];
+                src[S_ONE] = 1.0;
                 let a = env_next(amp_env, p.env_steps[E_AMP], &mut v.env_run[E_AMP], trel, offrel, v.env_start[E_AMP], v.env_last[E_AMP], sr);
                 v.env_last[E_AMP] = a;
                 src[S_AMP] = a;
@@ -1241,6 +1362,8 @@ impl Synth {
                 src[S_KEY] = (pitch - 60.0) / 12.0;
                 src[S_RAND] = v.note_rand;
                 src[S_MACRO..S_MACRO + MAX_MACROS].copy_from_slice(&mcur);
+                src[S_WHEEL] = ccur[0];
+                src[S_AT] = ccur[1];
                 for (li, l) in p.lfos.iter().enumerate() {
                     let w = if l.retrigger {
                         lfo_value(l, l.phase + lfo_rates[li] * trel as f64 / sr, lfo_edges[li], seed, li, v.ord)
@@ -1254,7 +1377,7 @@ impl Synth {
                 // mod matrix (summed in list order, as Python)
                 let mut tg = [0.0f64; N_TGT];
                 for r in &p.routes {
-                    tg[r.tgt] += r.amount * src[r.src];
+                    tg[r.tgt] += r.amount * src[r.src] * src[r.via];
                 }
 
                 // oscillators
@@ -1294,7 +1417,7 @@ impl Synth {
                         }
                         OscKind::Table { position, pw, modulatable_position } => {
                             let base = osc.fixed_midi.unwrap_or(pitch) + osc.offset;
-                            let pm = tg[T_PITCH] + tg[to + O_PITCH];
+                            let pm = tg[T_PITCH] + bend + tg[to + O_PITCH];
                             let t = osc.tables.as_ref().unwrap();
                             let table = if osc.fixed_midi.is_some() {
                                 &t[0]
@@ -1331,7 +1454,7 @@ impl Synth {
                         }
                         OscKind::Fm { carrier_ratio, mod_ratio, mod_fixed_hz, index } => {
                             let base = osc.fixed_midi.unwrap_or(pitch) + osc.offset;
-                            let pm = tg[T_PITCH] + tg[to + O_PITCH];
+                            let pm = tg[T_PITCH] + bend + tg[to + O_PITCH];
                             let idx = (index + tg[to + O_INDEX]).clamp(0.0, 40.0);
                             let key = base + pm;
                             let f0 = if key == v.f0_cache[oi].0 {
@@ -1420,6 +1543,7 @@ impl Synth {
         }
         self.rng = rng;
         self.macro_cur = mcur;
+        self.ctl_cur = ccur;
         if let Some(p) = self.patch.as_deref_mut() {
             p.fx = fx;
         }
@@ -1514,7 +1638,7 @@ pub fn note_number(v: &serde_json::Value) -> Option<u8> {
 
 /// Offline render with the real-time engine (for golden tests against the Python reference).
 /// Events are fed exactly like Python's `note_events`: notes in start order, note-offs first at equal samples.
-pub fn render(patch: Patch, notes: &[Note], sr: f32, seconds: f64) -> (Vec<f32>, Vec<f32>) {
+pub fn render(patch: Patch, notes: &[Note], sr: f32, seconds: f64, controllers: Controllers) -> (Vec<f32>, Vec<f32>) {
     let total = (seconds * sr as f64) as usize;
     let mut sorted: Vec<&Note> = notes.iter().collect();
     sorted.sort_by(|a, b| a.start.partial_cmp(&b.start).unwrap_or(std::cmp::Ordering::Equal));
@@ -1529,6 +1653,7 @@ pub fn render(patch: Patch, notes: &[Note], sr: f32, seconds: f64) -> (Vec<f32>,
     events.sort_by_key(|e| (e.0, e.1)); // offs before ons at the same sample
     let mut synth = Synth::new(sr, 64);
     synth.set_patch(Box::new(compile(patch, sr)));
+    synth.set_controllers_now(controllers);
     let (mut l, mut r) = (vec![0.0f32; total], vec![0.0f32; total]);
     let mut pos = 0;
     let mut ev = events.into_iter().peekable();
@@ -1704,6 +1829,51 @@ mod tests {
         };
         assert!(tail(0.0) < 1e-6, "dry patch should have no tail");
         assert!(tail(1.0) > 1.0, "macro should open the reverb");
+    }
+
+    #[test]
+    fn sustain_pedal_holds_released_keys() {
+        let json = r#"{"oscillators": [{"type": "va", "wave": "saw", "random_phase": false}],
+                       "envelopes": {"amp": {"attack_s": 0.001, "sustain": 1.0, "release_s": 0.05}}}"#;
+        let mut s = synth_with(json);
+        let block = |s: &mut Synth| {
+            let (mut l, mut r) = (vec![0.0f32; 9600], vec![0.0f32; 9600]);
+            s.process(&mut l, &mut r);
+            l[4800..].iter().map(|x| x * x).sum::<f32>()
+        };
+        s.set_sustain(true);
+        s.note_on(57, 1.0);
+        block(&mut s);
+        s.note_off(57);
+        assert!(block(&mut s) > 1.0, "pedal down: the released key keeps sounding");
+        s.set_sustain(false);
+        assert!(block(&mut s) < 1e-6, "pedal up: it releases");
+        // re-striking a held key while the pedal is down doesn't stack voices
+        s.set_sustain(true);
+        s.note_on(57, 1.0);
+        s.note_off(57);
+        s.note_on(57, 1.0);
+        block(&mut s);
+        assert_eq!(s.voices.iter().filter(|v| v.active && v.off.is_none()).count(), 1);
+    }
+
+    #[test]
+    fn pitch_bend_bends_by_range() {
+        // a sine bent fully up with a 12-semitone range plays an octave higher: twice the zero crossings
+        let json = r#"{"oscillators": [{"type": "va", "wave": "sine", "random_phase": false}],
+                       "voice": {"bend_range": 12}, "envelopes": {"amp": {"attack_s": 0.001, "sustain": 1.0}}}"#;
+        let crossings = |bend: f32| {
+            let mut s = synth_with(json);
+            s.set_controllers_now(Controllers { pitch_bend: bend, ..Default::default() });
+            s.note_on(57, 1.0);
+            let (mut l, mut r) = (vec![0.0f32; 48000], vec![0.0f32; 48000]);
+            s.process(&mut l, &mut r);
+            l[4800..].windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count() as f64
+        };
+        let ratio = crossings(1.0) / crossings(0.0);
+        assert!((ratio - 2.0).abs() < 0.01, "ratio {ratio}");
+        let ratio = crossings(-0.5) / crossings(0.0);
+        assert!((ratio - 2f64.powf(-0.5)).abs() < 0.01, "ratio {ratio}");
     }
 
     #[test]

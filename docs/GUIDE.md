@@ -121,6 +121,8 @@ envelopes) · `legato` (one voice; a note that starts before the previous one en
 To make a slide in your own `notes`, let a note's `dur` extend past the next note's `start`.
 Mono/legato keep a stack of held notes: releasing the newest note returns (with glide) to the newest one still held,
 like a classic mono synth played live.
+`bend_range` 0..24 semitones (default 2): how far the pitch-bend wheel bends all oscillators, up and down. Leads
+and basses often use 2, guitar-like or dramatic dives 7-12. The plugin also honours the sustain pedal.
 
 ### Filters
 `type` lowpass | highpass | bandpass | notch; `slope_db` 12 | 24; `cutoff_hz` 20..20000 (2000);
@@ -142,7 +144,8 @@ also makes `smooth_random` differ per note: organic). The jumps of `square`, `sa
 ### Modulation
 Sources: `lfo1`..`lfo4` (bipolar -1..1), `amp_env`, `env1`, `env2` (0..1), `velocity` (0..1),
 `key` (octaves from C4, bipolar), `note_random` (fixed random -1..1 per note: per-note variation),
-`macro1`..`macro4` (the knob positions, 0..1; see Macros).
+`macro1`..`macro4` (the knob positions, 0..1; see Macros), `mod_wheel` and `aftertouch` (the player's keyboard,
+0..1; see Performance controls).
 
 Targets and the unit of `amount`:
 | target | amount unit |
@@ -164,6 +167,9 @@ Targets and the unit of `amount`:
 | `fxN.decay` | seconds (reverb) |
 
 Several mods on one target add up. An envelope with amount 4 on cutoff opens the filter by 4 octaves at its peak.
+`via` (optional): a second source that scales the route, amount × source × via. LFO → pitch via `mod_wheel` =
+vibrato depth on the wheel; LFO → cutoff via `macro2` = a *Movement* knob for the LFO's depth; LFO → level via
+`env1` = tremolo that fades with an envelope. Effect targets need macro `source` and (if any) macro `via`.
 Effect targets are clamped to the effect's range (mix 0..1, drive 0..48 dB, feedback 0..0.95, decay 0.2..30 s).
 
 ### Macros (knobs for the user)
@@ -180,14 +186,25 @@ and automate it in their DAW. Good macros:
   *Movement* = LFO-driven depth via a second route (e.g. macro → `osc1.position` alongside the LFO).
 - Start where the designed sound is (`value` 0.3-0.6 usually), so the knob goes both ways from there; set the
   base parameters so that `value` reproduces exactly the sound you rendered.
-- Stay musical at both ends: render once with each macro at 0 and at 1 if a route is large (big cutoff or
-  drive amounts) to check nothing gets silent, harsh or clipped.
+- Stay musical at both ends. `render` / `render_batch` check this for you: `knob_check` lists each knob at 0
+  and at 1 against the designed sound (loudness change, brightness, peak). Fix every line flagged with `<<`:
+  e.g. a *Grit* knob that gets 8 dB louder needs a compensating route (macro → `amp.level`, negative dB).
 When the user asks for "Space at 80%", set that macro's `value` to 0.8 (and re-render) rather than rewiring it.
 `get_instance` shows the loaded preset's knobs: `macros: [{name, value, preset_value}]`, where `value` is where the
 user has the knob now. "Variations of this, with the knobs where I have them": copy those `value`s into the
 patch's `macros` before varying it. Saving from the test bin (💾) keeps the user's knob positions, and the 💾 on the
 loaded library preset writes them in as its new starting positions.
 The plugin's knobs are host parameters "Macro 1".."Macro 4" (automation lanes keep those generic names).
+
+### Performance controls (mod wheel, aftertouch, pitch bend)
+The player's mod wheel and aftertouch (key pressure) are sources `mod_wheel` and `aftertouch`, 0..1, at rest at 0.
+Wire them to what a player reaches for while playing, so the preset feels alive live. Use `via` to make them
+scale another modulation instead of adding to a target:
+- Leads: vibrato on the wheel: `{"source": "lfo1", "target": "pitch", "amount": 0.3, "via": "mod_wheel"}` with a
+  ~5.5 Hz sine LFO (no vibrato at rest, full at the top); `aftertouch` → `filter1.cutoff` +1 oct for swells.
+- Pads: `mod_wheel` → `filter1.cutoff` +1.5 oct or a wavetable `position`; `aftertouch` → `amp.level` +3 dB.
+- Basses: `mod_wheel` → `filter1.cutoff` +1-2 oct, or LFO → cutoff via `mod_wheel` (wobble on the wheel).
+`render(..., controllers={"mod_wheel": 1})` renders with the wheel up; `knob_check` covers routed wheel/aftertouch.
 
 ### Effects (in list order)
 - `eq`: low_cut_hz (20 = off), high_cut_hz (20000 = off), low_shelf_db @200 Hz, high_shelf_db @5 kHz.

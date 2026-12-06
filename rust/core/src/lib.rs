@@ -4,5 +4,5 @@ pub mod fx;
 pub mod patch;
 pub mod tables;
 
-pub use engine::{compile, render, CompiledPatch, Note, Synth};
+pub use engine::{compile, render, CompiledPatch, Controllers, Note, Synth};
 pub use patch::Patch;

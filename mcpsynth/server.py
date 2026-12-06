@@ -47,7 +47,10 @@ def _compact(r: dict) -> dict:
     a = r["analysis"]
     keys = ("loudness_lufs", "level_hint_db", "peak_dbfs", "brightness_ratio", "spectral_centroid_hz", "attack_ms",
             "tail_s", "stereo_correlation", "brightness_movement", "noisiness", "descriptors", "warnings")
-    return {"name": r["name"], "wav": r["wav"], **{k: a.get(k) for k in keys}}
+    out = {"name": r["name"], "wav": r["wav"], **{k: a.get(k) for k in keys}}
+    if r.get("knob_check"):
+        out["knob_check"] = r["knob_check"]
+    return out
 
 
 @mcp.tool(structured_output=False)
@@ -70,15 +73,19 @@ def validate_patch(patch: dict[str, Any]) -> str:
 
 @mcp.tool(structured_output=False)
 def render(patch: dict[str, Any], preview: str = "chord", notes: Optional[list[dict[str, Any]]] = None,
-           include_image: bool = True, tempo_bpm: float = 120.0) -> list:
+           include_image: bool = True, tempo_bpm: float = 120.0, controllers: Optional[dict[str, float]] = None,
+           check_knobs: bool = True) -> list:
     """Render a patch to WAV and return analysis numbers plus a spectrogram image (top: level in dBFS per
     channel; bottom: log-frequency spectrogram; green lines = note on, red dotted = note off).
     preview: chord | single | low | drone | melody | bassline | slides | plucks. Or pass notes:
     [{"note": "C3" or 48, "start": s, "dur": s, "vel": 0..1}, ...] to play your own phrase (overlapping notes =
-    legato/slides in mono/legato voice modes). tempo_bpm drives synced LFOs and delays (previews are at 120)."""
+    legato/slides in mono/legato voice modes). tempo_bpm drives synced LFOs and delays (previews are at 120).
+    controllers: hold the performance controls still for the render, e.g. {"mod_wheel": 1, "aftertouch": 0.5,
+    "pitch_bend": -1} (default all 0). knob_check (when the patch has macros or routes mod_wheel/aftertouch):
+    each knob rendered at 0 and 1 vs the designed sound; fix any line flagged with <<. check_knobs=false skips it."""
     try:
         r = studio.render_patch(patch, preview=None if notes else preview, notes=notes, image=include_image,
-                                tempo_bpm=tempo_bpm)
+                                tempo_bpm=tempo_bpm, controllers=controllers, check_knobs=check_knobs)
     except (studio.PatchError, ValueError) as e:
         return [_errors(e)]
     out: list = [json.dumps({"ok": True, **{k: v for k, v in r.items() if k != "png"}}, indent=1)]
@@ -89,11 +96,14 @@ def render(patch: dict[str, Any], preview: str = "chord", notes: Optional[list[d
 
 @mcp.tool(structured_output=False)
 def render_batch(patches: list[dict[str, Any]], preview: str = "chord",
-                 notes: Optional[list[dict[str, Any]]] = None, tempo_bpm: float = 120.0) -> list:
+                 notes: Optional[list[dict[str, Any]]] = None, tempo_bpm: float = 120.0,
+                 controllers: Optional[dict[str, float]] = None, check_knobs: bool = True) -> list:
     """Render several patches at once (e.g. a set of variations). Returns compact analysis per patch and ONE
-    contact-sheet image with all spectrograms. Invalid patches report errors without stopping the others."""
+    contact-sheet image with all spectrograms. Invalid patches report errors without stopping the others.
+    controllers and check_knobs as in render (knob_check per patch: fix lines flagged with <<)."""
     try:
-        b = studio.render_batch(patches, preview=None if notes else preview, notes=notes, tempo_bpm=tempo_bpm)
+        b = studio.render_batch(patches, preview=None if notes else preview, notes=notes, tempo_bpm=tempo_bpm,
+                                controllers=controllers, check_knobs=check_knobs)
     except ValueError as e:
         return [_errors(e)]
     summary = [_compact(r) if "analysis" in r else r for r in b["results"]]

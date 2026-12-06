@@ -14,7 +14,7 @@ from scipy.io import wavfile
 
 from mcpsynth import engine
 from mcpsynth.notes import resolve_notes
-from mcpsynth.schema import Patch
+from mcpsynth.schema import Controllers, Patch
 
 BIN = Path(__file__).resolve().parent.parent / "rust" / "target" / "release" / "mcpsynth-render"
 pytestmark = pytest.mark.skipif(not BIN.exists(), reason="build rust/ first: cargo build --release -p mcpsynth-core")
@@ -157,20 +157,46 @@ CASES = {
                                   {"source": "macro2", "target": "fx3.feedback", "amount": 0.5},
                                   {"source": "macro2", "target": "fx4.decay", "amount": 6},
                                   {"source": "macro2", "target": "fx4.mix", "amount": 0.4}]}, "melody"),
+
+    # ---- performance controls (held still for the render): mod wheel, aftertouch, pitch bend
+    "controllers_wheel_at_bend": ({"oscillators": [{"type": "va", "wave": "saw", **FP}],
+                                   "filters": [{"type": "lowpass", "slope_db": 12, "cutoff_hz": 600, "resonance": 0.2}],
+                                   "voice": {"bend_range": 7},
+                                   "lfos": [{"shape": "sine", "rate_hz": 5}],
+                                   "modulation": [{"source": "mod_wheel", "target": "filter1.cutoff", "amount": 2.5},
+                                                  {"source": "aftertouch", "target": "amp.level", "amount": -6},
+                                                  {"source": "mod_wheel", "target": "osc1.pan", "amount": 0.5}]},
+                                  "melody", {"mod_wheel": 0.6, "aftertouch": 0.3, "pitch_bend": -0.5}),
+    "controllers_bend_wavetable": ({"oscillators": [{"type": "wavetable", "table": "harmonic_sweep", "position": 0.9, **FP}],
+                                    "voice": {"bend_range": 12}}, "chord", {"pitch_bend": 0.25}),
+    "via_scaled_routes": ({"oscillators": [{"type": "wavetable", "table": "harmonic_sweep", "position": 0.8, **FP},
+                                           {"type": "va", "wave": "saw", "level_db": -8, **FP}],
+                           "filters": [{"type": "lowpass", "slope_db": 12, "cutoff_hz": 900, "resonance": 0.3}],
+                           "lfos": [{"shape": "sine", "rate_hz": 5.5}, {"shape": "triangle", "rate_hz": 0.8}],
+                           "macros": [{"name": "Movement", "value": 0.7}, {"name": "Space", "value": 0.6}],
+                           "fx": [{"type": "reverb", "decay_s": 2, "mix": 0.1}],
+                           "modulation": [{"source": "lfo1", "target": "pitch", "amount": 0.4, "via": "mod_wheel"},
+                                          {"source": "lfo2", "target": "filter1.cutoff", "amount": 2, "via": "macro1"},
+                                          {"source": "macro2", "target": "fx1.mix", "amount": 0.5, "via": "macro2"},
+                                          {"source": "lfo1", "target": "osc1.pitch", "amount": 0.1, "via": "key"}]},
+                          "melody", {"mod_wheel": 0.8}),
 }
 
 
 @pytest.mark.parametrize("case", list(CASES))
 def test_rust_matches_python(case, tmp_path):
-    patch, preview = CASES[case]
+    patch, preview, *ctl = CASES[case]
+    ctl = Controllers.model_validate(ctl[0]) if ctl else None
     p = Patch.model_validate(patch)
     notes = resolve_notes(preview, None) if isinstance(preview, str) else resolve_notes(None, preview)
-    ref = engine.render(p, notes)
+    ref = engine.render(p, notes, controllers=ctl)
 
     (tmp_path / "p.json").write_text(json.dumps(p.model_dump(by_alias=True, exclude_none=True)))
     (tmp_path / "n.json").write_text(json.dumps([n.model_dump() for n in notes]))
     secs = ref.shape[1] / engine.SR
-    subprocess.run([str(BIN), str(tmp_path / "p.json"), str(tmp_path / "n.json"), str(tmp_path / "o.wav"), str(secs)], check=True)
+    (tmp_path / "c.json").write_text(json.dumps(ctl.model_dump() if ctl else {}))
+    subprocess.run([str(BIN), str(tmp_path / "p.json"), str(tmp_path / "n.json"), str(tmp_path / "o.wav"), str(secs),
+                    str(engine.SR), str(tmp_path / "c.json")], check=True)
     _, out = wavfile.read(tmp_path / "o.wav")
     out = out.T.astype(np.float64)
 

@@ -192,6 +192,20 @@ pub struct Mod {
     pub source: String,
     pub target: String,
     pub amount: f32,
+    /// optional second source scaling the route: amount x source x via
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
+}
+
+impl Mod {
+    /// Largest |via| (key spans about +-5 octaves from C4): pitch headroom for wavetables. Python: same name.
+    pub fn headroom_scale(&self) -> f32 {
+        if self.via.as_deref() == Some("key") {
+            6.0
+        } else {
+            1.0
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -282,13 +296,16 @@ pub struct Voice {
     pub glide_s: f32,
     #[serde(default = "legato")]
     pub glide_mode: String,
+    /// pitch-bend wheel range in semitones
+    #[serde(default = "two")]
+    pub bend_range: f32,
 }
 default_fn!(poly, String, "poly".into());
 default_fn!(legato, String, "legato".into());
 
 impl Default for Voice {
     fn default() -> Self {
-        Self { mode: "poly".into(), glide_s: 0.0, glide_mode: "legato".into() }
+        Self { mode: "poly".into(), glide_s: 0.0, glide_mode: "legato".into(), bend_range: 2.0 }
     }
 }
 

@@ -129,7 +129,7 @@ class Macro(Strict):
     value: float = Field(0.5, ge=0, le=1, description="Knob position when the preset loads (and in offline renders).")
 
 
-MOD_SOURCES_STATIC = ("amp_env", "env1", "env2", "velocity", "key", "note_random")
+MOD_SOURCES_STATIC = ("amp_env", "env1", "env2", "velocity", "key", "note_random", "mod_wheel", "aftertouch")
 
 # target -> (unit description, kind)
 TARGET_UNITS = {
@@ -160,9 +160,15 @@ FX_TARGETS = {
 
 
 class Mod(Strict):
-    source: str = Field(..., description="lfo1..lfo4, macro1..macro4, amp_env, env1, env2, velocity, key, note_random")
+    source: str = Field(..., description="lfo1..lfo4, macro1..macro4, amp_env, env1, env2, velocity, key, note_random, mod_wheel, aftertouch")
     target: str = Field(..., description="e.g. filter1.cutoff, osc2.position, pitch, amp.level")
     amount: float = Field(..., ge=-96, le=96, description="In the target's mod unit (see TARGET_UNITS).")
+    via: Optional[str] = Field(None, description="Optional second source that scales this route: amount x source x via "
+                               "(e.g. lfo1 -> pitch via mod_wheel = vibrato depth on the wheel).")
+
+    def headroom_scale(self) -> float:
+        """Largest |via| (key spans about +-5 octaves from C4): pitch headroom for wavetables."""
+        return 1.0 if self.via is None else 6.0 if self.via == "key" else 1.0
 
 
 # --------------------------------------------------------------------------- effects
@@ -222,6 +228,7 @@ class Voice(Strict):
     mode: Literal["poly", "mono", "legato"] = Field("poly", description="poly = every note is its own voice. mono = one voice, each note retriggers the envelopes. legato = one voice, overlapping notes do NOT retrigger (slides).")
     glide_s: float = Field(0.0, ge=0, le=5, description="Portamento time (~99% of the way). Needs mode mono or legato.")
     glide_mode: Literal["legato", "always"] = Field("legato", description="legato = glide only into overlapping notes (acid-style slides); always = glide into every note.")
+    bend_range: float = Field(2.0, ge=0, le=24, description="Pitch-bend wheel range in semitones (up and down).")
 
 
 class Master(Strict):
@@ -270,6 +277,13 @@ class Patch(Strict):
                 errors.append(f"{where}.source: unknown source '{m.source}'{hint}; available: {sorted(sources)}")
             if m.source in ("env1", "env2") and getattr(self.envelopes, m.source) is None:
                 errors.append(f"{where}.source: '{m.source}' is used but envelopes.{m.source} is not defined")
+            if m.via is not None:
+                if m.via not in sources:
+                    errors.append(f"{where}.via: unknown source '{m.via}'; available: {sorted(sources)}")
+                elif m.via in ("env1", "env2") and getattr(self.envelopes, m.via) is None:
+                    errors.append(f"{where}.via: '{m.via}' is used but envelopes.{m.via} is not defined")
+                elif m.target.startswith("fx") and not m.via.startswith("macro"):
+                    errors.append(f"{where}.via: effect targets can only be scaled by macros")
             err = self._check_target(m.target)
             if err:
                 errors.append(f"{where}.target: {err}")
@@ -331,7 +345,8 @@ class Patch(Strict):
             for param, (field, types, lo, hi) in FX_TARGETS.items():
                 if e.type not in types:
                     continue
-                d = sum(m.amount * vals[m.source] for m in self.modulation if m.target == f"fx{i + 1}.{param}")
+                d = sum(m.amount * vals[m.source] * (vals[m.via] if m.via else 1.0)
+                        for m in self.modulation if m.target == f"fx{i + 1}.{param}")
                 if d:
                     upd[field] = min(max(getattr(e, field) + d, lo), hi)
             out.append(e.model_copy(update=upd) if upd else e)
@@ -339,6 +354,13 @@ class Patch(Strict):
 
 
 # --------------------------------------------------------------------------- render request
+
+class Controllers(Strict):
+    """Performance controls held at fixed positions for an offline render (the plugin follows the real ones)."""
+    mod_wheel: float = Field(0.0, ge=0, le=1)
+    aftertouch: float = Field(0.0, ge=0, le=1)
+    pitch_bend: float = Field(0.0, ge=-1, le=1, description="-1..1 = down/up by voice.bend_range semitones.")
+
 
 class Note(Strict):
     note: Union[int, str] = Field(..., description="MIDI number (60 = C4) or name like 'C4', 'F#2', 'Bb3'.")
