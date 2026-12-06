@@ -1362,6 +1362,14 @@ impl Synth {
         }
     }
 
+    /// Delay the loaded patch adds (distortion oversampling: OS_LATENCY samples per distortion effect).
+    pub fn latency_samples(&self) -> u32 {
+        self.patch.as_deref().map_or(0, |p| {
+            p.patch.fx.iter().filter(|e| matches!(e, crate::patch::Effect::Distortion { .. })).count() as u32
+                * crate::fx::OS_LATENCY as u32
+        })
+    }
+
     /// Patches replaced during `process`, to drop off the audio thread.
     pub fn take_retired(&mut self) -> Option<Box<CompiledPatch>> {
         self.retired.iter_mut().find_map(|r| r.take())
@@ -2672,6 +2680,14 @@ mod tests {
         let pitch = |s: &Synth, k: u8| s.voices.iter().find(|v| v.active && v.note == k).map(|v| v.pitch + v.expr_tune);
         assert_eq!(pitch(&s, 69), Some(68.5), "a quarter tone down");
         assert_eq!(pitch(&s, 72), Some(72.0), "the other key untouched");
+    }
+
+    #[test]
+    fn latency_counts_distortions() {
+        let clean = synth_with(r#"{"oscillators": [{"type": "va"}], "fx": [{"type": "reverb"}]}"#);
+        assert_eq!(clean.latency_samples(), 0);
+        let two = synth_with(r#"{"oscillators": [{"type": "va"}], "fx": [{"type": "distortion"}, {"type": "distortion", "mode": "fold"}]}"#);
+        assert_eq!(two.latency_samples(), 64);
     }
 
     #[test]

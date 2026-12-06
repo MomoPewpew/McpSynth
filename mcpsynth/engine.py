@@ -7,6 +7,7 @@ real-time plugin must later match.
 from __future__ import annotations
 
 import math
+import os
 import zlib
 
 import numpy as np
@@ -18,7 +19,8 @@ from .rand import GLOBAL, TAG_LFO, TAG_NOTE_RANDOM, hash_uniform
 from .notes import hz_to_midi, midi_to_hz, to_midi
 from .schema import Envelope, FMOsc, LFO, NoiseOsc, Note, Patch, VAOsc, WavetableOsc, sync_seconds
 
-SR = 48000
+SR = int(os.environ.get("MCPSYNTH_SR", "48000"))
+"""Sample rate of the reference renders. MCPSYNTH_SR (read at import) lets the golden tests check other rates."""
 MAX_SECONDS = 60.0
 INTERNAL_GAIN = 1.0  # a default single note (osc -6 dB, master -6 dB) peaks around -12 dBFS
 FILTER_BLOCK = 64  # filter coefficients follow modulation every 64 samples, on a grid aligned to absolute time

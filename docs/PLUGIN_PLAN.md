@@ -100,3 +100,6 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
 9. **Microtuning (done):** `tuning` per patch (EDO or Scala-style steps in cents or ratios, root key and frequency)
    maps keys to fractional pitches in both engines (golden-tested); the plugin also applies the host's per-note
    tuning (nih-plug `PolyTuning`: CLAP / VST3 note expressions) on top.
+10. **Robustness (done):** golden tests also run at 44.1 and 96 kHz (every case, reference rendered at that rate);
+    the plugin reports its latency to the host (32 samples per distortion effect, from the oversampling filter) and
+    updates it when a preset with a different count loads.

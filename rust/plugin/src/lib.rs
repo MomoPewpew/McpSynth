@@ -132,6 +132,8 @@ pub struct McpSynth {
     trash_tx: rtrb::Producer<PatchBox>,
     worker_ends: Option<(rtrb::Producer<PatchBox>, rtrb::Consumer<PatchBox>)>,
     worker: Option<JoinHandle<()>>,
+    /// latency last reported to the host (samples)
+    latency: u32,
 }
 
 impl Default for McpSynth {
@@ -155,6 +157,7 @@ impl Default for McpSynth {
             trash_tx,
             worker_ends: Some((patch_tx, trash_rx)),
             worker: None,
+            latency: 0,
         }
     }
 }
@@ -390,6 +393,12 @@ impl Plugin for McpSynth {
             let end = next.map(|e| (e.timing() as usize).min(len)).unwrap_or(len).max(pos + 1);
             self.synth.process(&mut l[pos..end], &mut r[pos..end]);
             pos = end;
+        }
+        // distortion's oversampling delays the sound: tell the host, so it can line the track up
+        let lat = self.synth.latency_samples();
+        if lat != self.latency {
+            self.latency = lat;
+            context.set_latency_samples(lat);
         }
         // patches replaced during this buffer (after a preset-switch fade) go to the worker to be dropped
         while let Some(old) = self.synth.take_retired() {

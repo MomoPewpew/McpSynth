@@ -5,7 +5,9 @@ Requires `cargo build --release -p mcpsynth-core` in rust/ (skipped otherwise). 
 randomness (note_random, random LFO shapes) is shared bit-for-bit (mcpsynth/rand.py), so it is tested.
 """
 import json
+import os
 import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -343,3 +345,58 @@ def test_rust_matches_python(case, tmp_path):
     sig = np.sqrt(np.mean(ref[:, :n] ** 2))
     err_db = 20 * np.log10(err / sig + 1e-20)
     assert err_db < -60, f"{case}: Rust differs from Python by {err_db:.1f} dB (relative RMS error)"
+
+
+# ---- other sample rates: the reference renders in a subprocess (its rate is fixed at import), all cases at once
+
+RATES = (44100, 96000)
+
+
+@pytest.fixture(scope="module")
+def refs_at(tmp_path_factory):
+    cache = {}
+
+    def get(sr):
+        if sr not in cache:
+            d = tmp_path_factory.mktemp(f"ref{sr}")
+            subprocess.run([sys.executable, "-c", REF_SCRIPT, str(d)], check=True, env={**os.environ, "MCPSYNTH_SR": str(sr)},
+                           cwd=Path(__file__).resolve().parent.parent)
+            cache[sr] = d
+        return cache[sr]
+    return get
+
+
+REF_SCRIPT = """
+import json, sys
+from pathlib import Path
+import numpy as np
+sys.path.insert(0, "tests")
+from test_golden import CASES
+from mcpsynth import engine
+from mcpsynth.notes import resolve_notes
+from mcpsynth.schema import Controllers, Patch
+d = Path(sys.argv[1])
+for case, (patch, preview, *ctl) in CASES.items():
+    ctl = Controllers.model_validate(ctl[0]) if ctl else None
+    p = Patch.model_validate(patch)
+    notes = resolve_notes(preview, None) if isinstance(preview, str) else resolve_notes(None, preview)
+    np.save(d / f"{case}.npy", engine.render(p, notes, controllers=ctl))
+    (d / f"{case}.json").write_text(json.dumps({"p": p.model_dump(by_alias=True, exclude_none=True),
+        "n": [n.model_dump() for n in notes], "c": ctl.model_dump() if ctl else {}}))
+"""
+
+
+@pytest.mark.parametrize("sr", RATES)
+@pytest.mark.parametrize("case", list(CASES))
+def test_rust_matches_python_at_other_rates(case, sr, refs_at, tmp_path):
+    d = refs_at(sr)
+    ref = np.load(d / f"{case}.npy").astype(np.float64)
+    spec = json.loads((d / f"{case}.json").read_text())
+    for k, f in (("p", "p.json"), ("n", "n.json"), ("c", "c.json")):
+        (tmp_path / f).write_text(json.dumps(spec[k]))
+    subprocess.run([str(BIN), str(tmp_path / "p.json"), str(tmp_path / "n.json"), str(tmp_path / "o.wav"),
+                    str(ref.shape[1] / sr), str(sr), str(tmp_path / "c.json")], check=True)
+    out = wavfile.read(tmp_path / "o.wav")[1].T.astype(np.float64)
+    n = min(ref.shape[1], out.shape[1])
+    err_db = 20 * np.log10(np.sqrt(np.mean((ref[:, :n] - out[:, :n]) ** 2)) / np.sqrt(np.mean(ref[:, :n] ** 2)) + 1e-20)
+    assert err_db < -60, f"{case} at {sr} Hz: Rust differs from Python by {err_db:.1f} dB"
