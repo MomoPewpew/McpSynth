@@ -388,12 +388,15 @@ def render_voice(patch: Patch, plan: VoicePlan, vi: int, global_lfos: list, bpm:
     if ctl and ctl.pitch_bend:
         global_pitch = global_pitch + ctl.pitch_bend * patch.voice.bend_range
     out = np.zeros((2, n))
+    raw: dict = {}  # oscillator -> first unison voice's waveform x its own envelope (what cross FM / ring mod use)
+    cycle_t: dict = {}  # oscillator -> per sample: where in the sample its first unison voice began a cycle (sync)
 
     for oi, osc in enumerate(patch.oscillators):
         key = f"osc{oi + 1}"
         level = db(osc.level_db + mods.get(f"{key}.level", n))
-        if osc.amp_env is not None:
-            level = level * envelope_segments(osc.amp_env, n, segs)
+        oenv = envelope_segments(osc.amp_env, n, segs) if osc.amp_env is not None else None
+        if oenv is not None:
+            level = level * oenv
         pan = osc.pan + mods.get(f"{key}.pan", n)
 
         if isinstance(osc, NoiseOsc):
@@ -442,6 +445,30 @@ def render_voice(patch: Patch, plan: VoicePlan, vi: int, global_lfos: list, bpm:
             position = np.broadcast_to(np.asarray(position, dtype=np.float64), (n,))
             runs = [(k, table_note == k) for k in np.unique(table_note)]
 
+            frames_k = {k: tables.build_frames(tname, round(float(table_f(k)), 3), SR, headroom) for k, _ in runs}
+            # hard sync restarts 1/harmonics of a cycle in: past the ripple of a jump the table may have at phase 0
+            sync_skip = np.zeros(n)
+            for k, mask in runs:
+                sync_skip[mask] = 1.0 / tables.harmonic_count(round(float(table_f(k)), 3), SR, headroom)
+
+            def look(ph, sel=slice(None)):
+                """Table value at phases `ph` for samples `sel` (each sample uses its own pitch's table)."""
+                tn, pos = table_note[sel], position[sel]
+                w = np.empty(len(tn))
+                for k in np.unique(tn):
+                    m = tn == k
+                    w[m] = tables.lookup(frames_k[k], ph[m], pos[m])
+                return w
+
+        # phase offset from cross FM (radians), and the ring-mod gain
+        xph = 0.0
+        if osc.fm_from:
+            xph = np.clip(osc.fm_amount + mods.get(f"{key}.fm", n), 0, 40) * raw[osc.fm_from - 1]
+        ring = None
+        if osc.ring_with:
+            ra = np.clip(osc.ring_amount + mods.get(f"{key}.ring", n), 0, 1)
+            ring = 1 - ra + ra * raw[osc.ring_with - 1]
+
         rng = _rng(patch.seed, "phase", vi, oi)
         for ui in range(u.voices):
             freq = np.broadcast_to(midi_to_hz(base_pitch + detunes[ui] + pitch_mod), (n,))
@@ -451,12 +478,28 @@ def render_voice(patch: Patch, plan: VoicePlan, vi: int, global_lfos: list, bpm:
                 index = np.clip(osc.index + mods.get(f"{key}.index", n), 0, 40)
                 mod_freq = freq * osc.mod_ratio + osc.mod_fixed_hz
                 mphase = np.cumsum(mod_freq) / SR
-                wave = np.sin(2 * np.pi * phase * osc.carrier_ratio + index * np.sin(2 * np.pi * mphase))
+                arg = 2 * np.pi * phase * osc.carrier_ratio + index * np.sin(2 * np.pi * mphase) + xph
+                fb = np.broadcast_to(np.clip(osc.feedback + mods.get(f"{key}.feedback", n), 0, 1), (n,))
+                wave = fm_feedback(arg, fb) if fb.any() else np.sin(arg)
+                cyc, cinc = phase * osc.carrier_ratio, freq * osc.carrier_ratio / SR
+                cyc0 = ph0 * osc.carrier_ratio
+            elif osc.sync_to:
+                wave = synced_wave(look, freq / SR, ph0, cycle_t[osc.sync_to - 1], np.broadcast_to(xph / TAU, (n,)),
+                                   sync_skip)
             else:
-                wave = np.empty(n)
-                for k, mask in runs:
-                    frames = tables.build_frames(tname, round(float(table_f(k)), 3), SR, headroom)
-                    wave[mask] = tables.lookup(frames, phase[mask], position[mask])
+                wave = look(phase + xph / TAU) if osc.fm_from else look(phase)
+                cyc, cinc, cyc0 = phase, freq / SR, ph0
+            if ring is not None:
+                wave = wave * ring
+            if ui == 0:
+                raw[oi] = wave * oenv if oenv is not None else wave
+                if not osc.sync_to:
+                    # a cycle starts where the phase passes a whole number; t = how far into the sample it did
+                    fl = np.floor(cyc)
+                    started = fl > np.concatenate(([np.floor(cyc0)], fl[:-1]))
+                    cycle_t[oi] = np.where(started, (cyc - fl) / cinc, np.nan)
+            if not osc.audible:
+                continue
             gl, gr = _pan_gains(pan + pans[ui])
             sig = wave * level * ugain
             out[0] += sig * gl
@@ -474,6 +517,62 @@ def render_voice(patch: Patch, plan: VoicePlan, vi: int, global_lfos: list, bpm:
     gl, gr = _pan_gains(mods.get("amp.pan", n))
     out[0] *= amp * gl
     out[1] *= amp * gr
+    return out
+
+
+# --------------------------------------------------------------------------- cross modulation
+
+TAU = 2 * np.pi
+FM_FEEDBACK_SCALE = 2.5
+"""Self-modulation depth (radians) at feedback 1. The carrier hears the average of its last two outputs, which
+keeps high feedback from flipping between two states (the DX7 trick)."""
+
+
+def fm_feedback(arg: np.ndarray, fb: np.ndarray) -> np.ndarray:
+    """sin(arg + feedback x the carrier's own recent output), one sample at a time (it depends on itself)."""
+    import math
+
+    out = np.empty(len(arg))
+    k = (fb * (FM_FEEDBACK_SCALE * 0.5)).tolist()
+    y1 = y2 = 0.0
+    for i, a in enumerate(arg.tolist()):
+        y = math.sin(a + k[i] * (y1 + y2))
+        y2, y1 = y1, y
+        out[i] = y
+    return out
+
+
+def synced_wave(look, inc: np.ndarray, ph0: float, cycle_t: np.ndarray, xoff: np.ndarray,
+                skip: np.ndarray) -> np.ndarray:
+    """Hard sync: the phase restarts where the source starts a cycle (cycle_t = fraction of the sample since then).
+    Each restart's jump is smoothed with a 2-sample polyBLEP, which needs the next sample: the output is one
+    sample late. xoff: phase offset in cycles (cross FM). skip: where in the cycle a restart lands (1/harmonics:
+    a saw's band-limited jump at phase 0 would otherwise play half, un-smoothed; about 12 dB less aliasing)."""
+    n = len(inc)
+    phs = np.empty(n)
+    ev, ev_t, ev_pa = [], [], []
+    ph = ph0
+    incl, ctl, skl = inc.tolist(), cycle_t.tolist(), skip.tolist()
+    for i in range(n):
+        ph = (ph + incl[i]) % 1.0
+        t = ctl[i]
+        if t == t:  # not nan
+            ev.append(i)
+            ev_t.append(t)
+            ev_pa.append((ph - t * incl[i]) % 1.0)
+            ph = (skl[i] + t * incl[i]) % 1.0
+        phs[i] = ph
+    cur = look(phs + xoff)
+    out = np.empty(n)
+    if ev:
+        ev = np.array(ev)
+        t = np.array(ev_t)
+        j = look(skip[ev] + xoff[ev], ev) - look(np.array(ev_pa) + xoff[ev], ev)  # value after the restart - before it
+        cur[ev] -= j / 2 * (1 - t) ** 2
+    out[0] = 0.0
+    out[1:] = cur[:-1]
+    if len(ev):
+        out[ev] += j / 2 * t ** 2
     return out
 
 

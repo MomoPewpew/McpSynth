@@ -85,3 +85,8 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
    (CC120/123). Routes can take a `via` source (amount x source x via). Offline renders take fixed `controllers`.
    `render` / `render_batch` run a knob check (each macro, and routed wheel/aftertouch, at 0 and 1, rendered with
    the Rust engine) and flag ends that clip, go silent, jump in loudness or turn harsh.
+7. **Oscillator interactions (done):** FM feedback (carrier self-modulation, averaged over two samples), cross FM
+   (`fm_from`), ring mod (`ring_with`), hard sync (`sync_to`) from an earlier oscillator, which can be silent
+   (`audible: false`). Sync restarts with a 2-sample polyBLEP (the synced oscillator is one sample late) and lands
+   1/harmonics of a cycle in, past the ripple of the table's own jump at phase 0: about 10 dB less aliasing than
+   naive restarts. New targets `oscN.feedback/fm/ring`. Oscillators without interactions keep the old inner loop.

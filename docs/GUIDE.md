@@ -111,7 +111,24 @@ Use `synth_guide(section="schema")` for the exact JSON Schema.
   Integer mod_ratio = harmonic (1 → saw-ish, 2 → square-ish/hollow). Non-integer (1.41, 3.5, 7.13) =
   inharmonic: bells, metal, glass. index = brightness; >6 gets harsh fast. The classic recipe is
   index driven by a decaying envelope (`env1 → oscN.index`), so the sound starts bright and mellows.
+  `feedback` 0..1 (0): the carrier modulates itself. 0.3 = warm, 0.5-0.8 = saw-like (index 0 + feedback 0.6 is a
+  cheap, clean saw), above ~0.9 = gritty noise. Target `oscN.feedback`: an envelope on it = a growl that settles.
 - **noise**: `color` white | pink | brown; `stereo` bool. Through a resonant bandpass = wind, breath, ocean.
+
+### Oscillator interactions (va, wavetable, fm)
+One oscillator can shape another. The source is always an EARLIER oscillator (by number, from 1), never noise.
+`"audible": false` makes the source silent, so it only modulates (the classic setup).
+- **Hard sync** `sync_to: N` (va/wavetable only; the source must not be synced itself): this oscillator restarts its
+  cycle whenever oscillator N starts one, so the pitch you hear is N's. Tune this one higher (+5..+24 st) and SWEEP
+  its pitch (`env1 → oscM.pitch` +12..+24, or an LFO, or a macro): the classic tearing sync lead. A fixed interval
+  gives a formant-like, vocal or brassy tone. Band-limited, but sweeps of high notes still alias a little.
+- **Ring mod** `ring_with: N`, `ring_amount` 0..1 (1): multiplies by oscillator N. You hear the sum and difference
+  of the two frequencies instead of either: a sine source at a non-integer interval (2.71, 3.5 ×) = bells, metal,
+  robot voices; at an integer interval = hollow but harmonic. Target `oscM.ring` (0.3-0.6 = a metallic edge).
+- **Cross FM** `fm_from: N`, `fm_amount` 0..20 radians (1): oscillator N phase-modulates this one, like an FM index
+  but for any wave (saw, wavetable). Sine sources keep it musical; saw sources get harsh fast. Target `oscM.fm`:
+  an envelope on it = the bright attack of FM, on a wavetable's tone.
+The source's own `amp_env` scales what it sends (a decaying modulator = a decaying effect), its `level_db` doesn't.
 
 ### Voice
 `mode`: `poly` (default; every note is its own voice) · `mono` (one voice, last note wins, every note retriggers the
@@ -157,6 +174,9 @@ Targets and the unit of `amount`:
 | `oscN.pulse_width` | 0..1 (va pulse) |
 | `oscN.position` | 0..1 (wavetable) |
 | `oscN.index` | FM index (fm) |
+| `oscN.feedback` | FM feedback 0..1 (fm) |
+| `oscN.fm` | cross-FM depth, radians (needs `fm_from`) |
+| `oscN.ring` | ring-mod amount 0..1 (needs `ring_with`) |
 | `filterN.cutoff` | **octaves** (1.0 = doubles cutoff at full source) |
 | `filterN.resonance` | 0..1 units |
 | `amp.level` | dB (tremolo: lfo, -3..-6) |
@@ -273,6 +293,13 @@ The top panel shows level per channel; L and R lines that differ a lot = wide st
   soft distortion so it's audible on small speakers.
 - **Wobble bass**: lfo with `sync` "1/8" or "1/16" (retrigger) → filter cutoff +1.5-2 oct and/or FM index; resonance 0.5;
   fold distortion. Sync makes it follow the song tempo.
+- **Sync lead**: osc1 va saw (the pitch you hear, `audible` false or -12 dB under), osc2 va saw +7..+12 st with
+  `sync_to: 1`; env1 (A 0, D 0.3-0.6, S 0.2) → osc2.pitch +12..+19, or a macro *Tear* → osc2.pitch +24; lowpass
+  ~4 kHz, mono/legato with a little glide; delay. The pitch sweep IS the sound: don't leave osc2's pitch still.
+- **Ring bells / robot**: osc1 va sine `audible` false at `semitones` 15.9 (a non-integer interval), osc2 va sine or
+  triangle `ring_with: 1`; amp D 2 s, S 0; reverb. Vocal robot: osc2 = wavetable formant, osc1 at +7 st.
+- **FM growl bass**: fm index 0.5, `feedback` 0.3, env1 (D 0.2, S 0.3) → osc1.feedback +0.4 and → index +2; a sine
+  sub -12 st; lowpass 800 Hz; soft distortion.
 - **Kick**: va sine, `fixed_hz` 50-60 (so every key gives the same kick), env1 (A 0, D 0.04-0.08) → pitch +24-36;
   amp D 0.3-0.5, S 0; soft clip. velocity_sensitivity 0 for a drum machine feel.
 - **Snare**: triangle `fixed_hz` 180-200 with `amp_env` D 0.06-0.1 S 0, plus white noise; highpass 200-300 Hz on the
@@ -285,6 +312,7 @@ The top panel shows level per channel; L and R lines that differ a lot = wide st
 - `drive_db` and high resonance raise loudness and harshness.
 - Unison detune above ~40 cents sounds out of tune unless that's the point.
 - Lots of reverb on a dark pad = mud. Add an `eq` low_cut 80-150 Hz before or after the reverb.
-- FM index > 8 or the `digital` table → harsh highs. Check presence/air %.
+- FM index > 8 or the `digital` table → harsh highs. Check presence/air %. Same for feedback > 0.85, cross FM from
+  a saw, and ring mod of two bright waves (use a sine on one side).
 - Short notes (plucks preview) never reach the sustain of slow-attack patches: they will be quiet. That's expected.
 - Same patch + same seed = identical audio. Change `seed` for a different random variant.

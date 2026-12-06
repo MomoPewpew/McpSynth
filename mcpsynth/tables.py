@@ -105,14 +105,19 @@ def _frame_spectrum(table: str, pos: float, k: np.ndarray, f0: float) -> np.ndar
 
 
 @lru_cache(maxsize=256)
+def harmonic_count(f0: float, sr: int, headroom_semitones: float = 0.0) -> int:
+    """Harmonics a table for base frequency f0 holds (all below 0.45 sr even with the pitch modulated up)."""
+    f_top = f0 * 2 ** (max(headroom_semitones, 0) / 12)
+    return int(max(1, min(TABLE_LEN // 2 - 1, (0.45 * sr) // max(f_top, 1e-3))))
+
+
 def build_frames(table: str, f0: float, sr: int, headroom_semitones: float = 0.0, pw_frames: bool = False) -> np.ndarray:
     """Return array (FRAMES, TABLE_LEN) normalized to peak 1.
 
     headroom_semitones: expected upward pitch modulation; fewer harmonics are
     used so that modulated pitch still stays below Nyquist.
     """
-    f_top = f0 * 2 ** (max(headroom_semitones, 0) / 12)
-    n = int(max(1, min(TABLE_LEN // 2 - 1, (0.45 * sr) // max(f_top, 1e-3))))
+    n = harmonic_count(f0, sr, headroom_semitones)
     k = _harmonics(n)
     frames = np.zeros((FRAMES, TABLE_LEN))
     for fi in range(FRAMES):

@@ -56,6 +56,12 @@ class OscBase(Strict):
     random_phase: bool = Field(True, description="Random start phase per note (more natural); false = phase 0 (punchier).")
     fixed_hz: Optional[float] = Field(None, ge=1, le=20000, description="If set, ignore the played note and sound at this frequency (drum bodies, fixed tones). semitones/cents/pitch mods still apply.")
     amp_env: Optional[Envelope] = Field(None, description="Own envelope for this oscillator's level (on top of envelopes.amp). E.g. a short body under a longer noise tail.")
+    audible: bool = Field(True, description="false = silent: the oscillator only modulates others (fm_from, ring_with, sync_to).")
+    fm_from: Optional[int] = Field(None, ge=1, le=4, description="Cross FM: an EARLIER oscillator (number) phase-modulates this one.")
+    fm_amount: float = Field(1.0, ge=0, le=20, description="Cross-FM depth (radians, like an FM index). Modulatable (oscN.fm).")
+    ring_with: Optional[int] = Field(None, ge=1, le=4, description="Ring mod: multiply this oscillator by an EARLIER oscillator (number).")
+    ring_amount: float = Field(1.0, ge=0, le=1, description="0 = dry, 1 = full ring modulation. Modulatable (oscN.ring).")
+    sync_to: Optional[int] = Field(None, ge=1, le=4, description="Hard sync (va/wavetable): restart this oscillator's cycle whenever the EARLIER oscillator (number) starts one. Tune this one higher and sweep its pitch.")
 
 
 class VAOsc(OscBase):
@@ -82,6 +88,7 @@ class FMOsc(OscBase):
     mod_ratio: float = Field(2.0, ge=0.125, le=32, description="Modulator frequency = note * mod_ratio. Non-integer ratios = inharmonic/metallic.")
     mod_fixed_hz: float = Field(0.0, ge=0, le=5000, description="Added to modulator frequency (fixed-frequency component, for clangorous tones).")
     index: float = Field(1.0, ge=0, le=20, description="Modulation index (brightness). 0 = pure sine. Modulatable; usually driven by an envelope.")
+    feedback: float = Field(0.0, ge=0, le=1, description="The carrier modulates itself: 0 = clean sine-based, 0.3 = warm, 0.5-0.8 = saw-like, above ~0.9 = gritty noise. Modulatable (oscN.feedback).")
 
 
 class NoiseOsc(Strict):
@@ -140,6 +147,9 @@ TARGET_UNITS = {
     "oscN.pulse_width": "pulse width (0..1), va pulse only",
     "oscN.position": "table position (0..1), wavetable only",
     "oscN.index": "FM index, fm only",
+    "oscN.feedback": "FM feedback (0..1), fm only",
+    "oscN.fm": "cross-FM depth (radians), needs fm_from",
+    "oscN.ring": "ring-mod amount (0..1), needs ring_with",
     "filterN.cutoff": "octaves",
     "filterN.resonance": "resonance units (0..1)",
     "amp.level": "dB",
@@ -271,6 +281,21 @@ class Patch(Strict):
         errors = []
         if self.voice.glide_s > 0 and self.voice.mode == "poly":
             errors.append("voice.glide_s: glide needs voice.mode 'mono' or 'legato'")
+        for oi, osc in enumerate(self.oscillators):
+            for field in ("fm_from", "ring_with", "sync_to"):
+                k = getattr(osc, field, None)
+                if k is None:
+                    continue
+                where = f"oscillators.{oi}.{field}"
+                if not 1 <= k <= oi:
+                    errors.append(f"{where}: must name an earlier oscillator (1..{oi})" if oi else
+                                  f"{where}: the first oscillator has no earlier oscillator to follow; put the source first")
+                elif self.oscillators[k - 1].type == "noise":
+                    errors.append(f"{where}: osc{k} is noise; use a va, wavetable or fm oscillator as the source")
+                elif field == "sync_to" and osc.type == "fm":
+                    errors.append(f"{where}: sync works on va and wavetable oscillators")
+                elif field == "sync_to" and getattr(self.oscillators[k - 1], "sync_to", None):
+                    errors.append(f"{where}: osc{k} is itself synced; sync to an unsynced oscillator")
         for i, m in enumerate(self.modulation):
             where = f"modulation.{i}"
             if m.source not in sources:
@@ -313,7 +338,11 @@ class Patch(Strict):
             if osc.type == "wavetable":
                 allowed.add("position")
             if osc.type == "fm":
-                allowed.add("index")
+                allowed |= {"index", "feedback"}
+            if getattr(osc, "fm_from", None):
+                allowed.add("fm")
+            if getattr(osc, "ring_with", None):
+                allowed.add("ring")
             if param not in allowed:
                 return f"'{t}': {osc.type} oscillator supports {sorted(allowed)}"
             return None

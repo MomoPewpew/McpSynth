@@ -181,6 +181,30 @@ CASES = {
                                           {"source": "macro2", "target": "fx1.mix", "amount": 0.5, "via": "macro2"},
                                           {"source": "lfo1", "target": "osc1.pitch", "amount": 0.1, "via": "key"}]},
                           "melody", {"mod_wheel": 0.8}),
+
+    # ---- oscillator interactions
+    "fm_feedback": ({"oscillators": [{"type": "fm", "index": 0.5, "feedback": 0.4, "unison": {"voices": 2, "detune_cents": 8}, **FP}],
+                     "envelopes": {"env1": {"attack_s": 0.01, "decay_s": 0.4, "sustain": 0.2}},
+                     "modulation": [{"source": "env1", "target": "osc1.feedback", "amount": 0.3}]}, "melody"),
+    "cross_fm": ({"oscillators": [{"type": "va", "wave": "sine", "semitones": 12, "audible": False, **FP,
+                                   "amp_env": {"attack_s": 0.001, "decay_s": 0.3, "sustain": 0.3}},
+                                  {"type": "wavetable", "table": "formant", "position": 0.4, "fm_from": 1, "fm_amount": 1.5, **FP},
+                                  {"type": "fm", "index": 1, "fm_from": 1, "fm_amount": 0.5, "level_db": -10, **FP}],
+                  "lfos": [{"shape": "triangle", "rate_hz": 0.7}],
+                  "modulation": [{"source": "lfo1", "target": "osc2.fm", "amount": 1.0}]}, "chord"),
+    "ring_mod": ({"oscillators": [{"type": "fm", "index": 0, "carrier_ratio": 2.71, "audible": False, **FP},
+                                  {"type": "va", "wave": "saw", "ring_with": 1, "ring_amount": 0.8, **FP}],
+                  "modulation": [{"source": "velocity", "target": "osc2.ring", "amount": -0.5}]}, "melody"),
+    "hard_sync_sweep": ({"oscillators": [{"type": "va", "wave": "saw", "level_db": -12, **FP},
+                                         {"type": "va", "wave": "saw", "semitones": 7, "sync_to": 1, "unison": {"voices": 2, "detune_cents": 10}, **FP},
+                                         {"type": "wavetable", "table": "harmonic_sweep", "position": 0.5, "sync_to": 1, "level_db": -14, **FP}],
+                         "envelopes": {"env1": {"attack_s": 0.001, "decay_s": 0.6, "sustain": 0.1}},
+                         "modulation": [{"source": "env1", "target": "osc2.pitch", "amount": 19},
+                                        {"source": "env1", "target": "osc3.pitch", "amount": 12}]}, "melody"),
+    "sync_mono_glide": ({"oscillators": [{"type": "fm", "index": 0.3, "audible": False, **FP},
+                                         {"type": "va", "wave": "square", "semitones": 5.5, "sync_to": 1, "ring_with": 1, "ring_amount": 0.3,
+                                          "fm_from": 1, "fm_amount": 0.6, **FP}],
+                         "voice": {"mode": "legato", "glide_s": 0.1}}, "bassline"),
 }
 
 

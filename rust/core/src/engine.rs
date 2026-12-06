@@ -54,14 +54,18 @@ const MACRO_SMOOTH_S: f64 = 0.02;
 const T_PITCH: usize = 0;
 const T_AMP_LEVEL: usize = 1;
 const T_AMP_PAN: usize = 2;
-const T_OSC: usize = 3; // + osc * 6 + one of the O_* below
+const T_OSC: usize = 3; // + osc * OSC_T + one of the O_* below
 const O_PITCH: usize = 0;
 const O_LEVEL: usize = 1;
 const O_PAN: usize = 2;
 const O_PW: usize = 3;
 const O_POS: usize = 4;
 const O_INDEX: usize = 5;
-const T_FILTER: usize = T_OSC + MAX_OSCS * 6; // + filter * 2 + (0 cutoff | 1 resonance)
+const O_FB: usize = 6;
+const O_XFM: usize = 7;
+const O_RING: usize = 8;
+const OSC_T: usize = 9;
+const T_FILTER: usize = T_OSC + MAX_OSCS * OSC_T; // + filter * 2 + (0 cutoff | 1 resonance)
 const N_TGT: usize = T_FILTER + MAX_FILTERS * 2;
 
 // envelopes per voice: amp, env1, env2, then each oscillator's own
@@ -186,7 +190,7 @@ fn env_next(e: &Envelope, steps: (f64, f64), run: &mut EnvRun, t: u64, off: Opti
 enum OscKind {
     /// `pw`: Some(pulse width) for va pulse (position follows pulse-width modulation)
     Table { position: f64, pw: Option<f64>, modulatable_position: bool },
-    Fm { carrier_ratio: f64, mod_ratio: f64, mod_fixed_hz: f64, index: f64 },
+    Fm { carrier_ratio: f64, mod_ratio: f64, mod_fixed_hz: f64, index: f64, feedback: f64 },
     Noise { color: NoiseColor, stereo: bool },
 }
 
@@ -216,7 +220,20 @@ struct CompiledOsc {
     amp_env: Option<Envelope>,
     /// per MIDI note (or a single entry for fixed pitch)
     tables: Option<NoteTables>,
+    audible: bool,
+    /// earlier oscillators (0-based) for cross FM, ring mod and hard sync
+    fm_from: Option<usize>,
+    fm_amount: f64,
+    ring_with: Option<usize>,
+    ring_amount: f64,
+    sync_to: Option<usize>,
+    /// a later oscillator cross-modulates, ring-modulates or syncs to this one
+    is_source: bool,    /// audible, and neither modulated by nor a source for another oscillator
+    plain: bool,
 }
+
+/// Self-modulation depth (radians) at FM feedback 1 (Python: FM_FEEDBACK_SCALE).
+const FM_FEEDBACK_SCALE: f64 = 2.5;
 
 #[derive(Clone, Copy, PartialEq)]
 enum FilterKind {
@@ -382,9 +399,12 @@ fn parse_target(t: &str) -> Option<usize> {
             "pulse_width" => O_PW,
             "position" => O_POS,
             "index" => O_INDEX,
+            "feedback" => O_FB,
+            "fm" => O_XFM,
+            "ring" => O_RING,
             _ => return None,
         };
-        return Some(T_OSC + (i - 1) * 6 + k);
+        return Some(T_OSC + (i - 1) * OSC_T + k);
     }
     if let Some(n) = head.strip_prefix("filter") {
         let i: usize = n.parse().ok()?;
@@ -422,13 +442,14 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
                 OscKind::Table { position: *position as f64, pw: None, modulatable_position: true },
                 Some((table.clone(), tables::all_positions())),
             ),
-            Oscillator::Fm { common, carrier_ratio, mod_ratio, mod_fixed_hz, index } => (
+            Oscillator::Fm { common, carrier_ratio, mod_ratio, mod_fixed_hz, index, feedback } => (
                 common,
                 OscKind::Fm {
                     carrier_ratio: *carrier_ratio as f64,
                     mod_ratio: *mod_ratio as f64,
                     mod_fixed_hz: *mod_fixed_hz as f64,
                     index: *index as f64,
+                    feedback: *feedback as f64,
                 },
                 None,
             ),
@@ -453,6 +474,14 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
                     random_phase: false,
                     amp_env: amp_env.clone(),
                     tables: None,
+                    audible: true,
+                    fm_from: None,
+                    fm_amount: 0.0,
+                    ring_with: None,
+                    ring_amount: 0.0,
+                    sync_to: None,
+                    is_source: false,
+                    plain: true,
                 });
                 continue;
             }
@@ -504,7 +533,36 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
             random_phase: common.random_phase,
             amp_env: common.amp_env.clone(),
             tables,
+            audible: common.audible,
+            // sources must be earlier oscillators (the validator says so); anything else is ignored
+            fm_from: common.fm_from.filter(|&k| (1..=oi).contains(&k)).map(|k| k - 1),
+            fm_amount: common.fm_amount as f64,
+            ring_with: common.ring_with.filter(|&k| (1..=oi).contains(&k)).map(|k| k - 1),
+            ring_amount: common.ring_amount as f64,
+            sync_to: common.sync_to.filter(|&k| (1..=oi).contains(&k)).map(|k| k - 1),
+            is_source: false,
+            plain: true,
         });
+    }
+    // sync needs a table destination and an unsynced source
+    for i in 0..oscs.len() {
+        if let Some(k) = oscs[i].sync_to {
+            if !matches!(oscs[i].kind, OscKind::Table { .. }) || oscs[k].sync_to.is_some() || matches!(oscs[k].kind, OscKind::Noise { .. }) {
+                oscs[i].sync_to = None;
+            }
+        }
+        for src in [oscs[i].fm_from, oscs[i].ring_with].into_iter().flatten() {
+            if matches!(oscs[src].kind, OscKind::Noise { .. }) {
+                oscs[i].fm_from = oscs[i].fm_from.filter(|&k| k != src);
+                oscs[i].ring_with = oscs[i].ring_with.filter(|&k| k != src);
+            }
+        }
+        for src in [oscs[i].fm_from, oscs[i].ring_with, oscs[i].sync_to].into_iter().flatten() {
+            oscs[src].is_source = true;
+        }
+    }
+    for o in oscs.iter_mut() {
+        o.plain = o.audible && !o.is_source && o.fm_from.is_none() && o.ring_with.is_none() && o.sync_to.is_none();
     }
 
     let filters = patch
@@ -762,6 +820,10 @@ struct Voice {
     f0_cache: [(f64, f64); MAX_OSCS],
     phase: [[f64; MAX_UNISON]; MAX_OSCS],
     mphase: [[f64; MAX_UNISON]; MAX_OSCS],
+    /// hard sync: the previous sample, held back one sample for its polyBLEP correction
+    held: [[f64; MAX_UNISON]; MAX_OSCS],
+    /// FM feedback: the carrier's last two outputs
+    fbk: [[[f64; 2]; MAX_UNISON]; MAX_OSCS],
     pink: [[Pink; 2]; MAX_OSCS],
     brown: [[f32; 2]; MAX_OSCS],
     filters: [FilterState; MAX_FILTERS],
@@ -791,6 +853,8 @@ impl Default for Voice {
             f0_cache: [(f64::NAN, 0.0); MAX_OSCS],
             phase: [[0.0; MAX_UNISON]; MAX_OSCS],
             mphase: [[0.0; MAX_UNISON]; MAX_OSCS],
+            held: [[0.0; MAX_UNISON]; MAX_OSCS],
+            fbk: [[[0.0; 2]; MAX_UNISON]; MAX_OSCS],
             pink: [[Pink::default(); 2]; MAX_OSCS],
             brown: [[0.0; 2]; MAX_OSCS],
             filters: [FilterState::default(); MAX_FILTERS],
@@ -1319,6 +1383,7 @@ impl Synth {
         }
         for v in self.voices.iter_mut().filter(|v| v.active) {
             let vel_gain = v.vel.max(1e-6).powf(vel_exp);
+            let mut tg = [0.0f64; N_TGT];
             for i in c0..c1 {
                 if let Some(k) = v.kill_at {
                     if v.t >= k {
@@ -1374,24 +1439,40 @@ impl Synth {
                     src[li] = w * fade;
                 }
 
-                // mod matrix (summed in list order, as Python)
-                let mut tg = [0.0f64; N_TGT];
+                // mod matrix (summed in list order, as Python). Targets no route writes stay 0.
+                for r in &p.routes {
+                    tg[r.tgt] = 0.0;
+                }
                 for r in &p.routes {
                     tg[r.tgt] += r.amount * src[r.src] * src[r.via];
                 }
 
                 // oscillators
                 let (mut l, mut r) = (0.0f64, 0.0f64);
+                // per oscillator, first unison voice: waveform x own envelope (cross FM, ring mod), and where in
+                // this sample it began a cycle (hard sync)
+                let mut osig = [0.0f64; MAX_OSCS];
+                let mut ocyc = [f64::NAN; MAX_OSCS];
                 for (oi, osc) in p.oscs.iter().enumerate() {
-                    let to = T_OSC + oi * 6;
+                    let to = T_OSC + oi * OSC_T;
                     let mut level = if p.modded[to + O_LEVEL] { db(osc.level_db + tg[to + O_LEVEL]) } else { osc.level };
                     let pan_modded = p.modded[to + O_PAN];
+                    let mut oenv = 1.0;
                     if let Some(e) = &osc.amp_env {
                         let k = E_OSC + oi;
                         let x = env_next(e, p.env_steps[k], &mut v.env_run[k], trel, offrel, v.env_start[k], v.env_last[k], sr);
                         v.env_last[E_OSC + oi] = x;
                         level *= x;
+                        oenv = x;
                     }
+                    let xph = match osc.fm_from {
+                        Some(k) => (osc.fm_amount + tg[to + O_XFM]).clamp(0.0, 40.0) * osig[k],
+                        None => 0.0,
+                    };
+                    let ring = osc.ring_with.map(|k| {
+                        let ra = (osc.ring_amount + tg[to + O_RING]).clamp(0.0, 1.0);
+                        1.0 - ra + ra * osig[k]
+                    });
                     let pan = osc.pan + tg[to + O_PAN];
                     match &osc.kind {
                         OscKind::Noise { color, stereo } => {
@@ -1437,11 +1518,65 @@ impl Synth {
                                 v.f0_cache[oi] = (key, f);
                                 f
                             };
+                            if osc.plain {
+                                // no interactions: the original tight loop
+                                for u in 0..osc.unison {
+                                    let f = if u == 0 && osc.unison == 1 { f0 } else { f0 * osc.ratios[u] };
+                                    let ph = &mut v.phase[oi][u];
+                                    *ph = (*ph + f / sr).fract();
+                                    let s = tables::lookup(table, *ph, pos as f32) as f64 * level;
+                                    let (gl, gr) = if pan_modded {
+                                        let (gl, gr) = pan_gains(pan + osc.spreads[u]);
+                                        (gl * osc.ugain, gr * osc.ugain)
+                                    } else {
+                                        osc.gains[u]
+                                    };
+                                    l += s * gl;
+                                    r += s * gr;
+                                }
+                                continue;
+                            }
+                            let xoff = xph / TAU;
+                            let w = |x: f64| tables::lookup(table, x.rem_euclid(1.0), pos as f32) as f64;
                             for u in 0..osc.unison {
                                 let f = if u == 0 && osc.unison == 1 { f0 } else { f0 * osc.ratios[u] };
-                                let ph = &mut v.phase[oi][u];
-                                *ph = (*ph + f / sr).fract();
-                                let s = tables::lookup(table, *ph, pos as f32) as f64 * level;
+                                let inc = f / sr;
+                                let old = v.phase[oi][u];
+                                let mut ph = (old + inc).fract();
+                                let mut s = if let Some(k) = osc.sync_to {
+                                    // restart where the source began a cycle; polyBLEP over this and the held sample
+                                    let t = ocyc[k];
+                                    let held = &mut v.held[oi][u];
+                                    let cur = if t.is_nan() {
+                                        w(ph + xoff)
+                                    } else {
+                                        let pa = (ph - t * inc).rem_euclid(1.0);
+                                        let skip = 1.0 / table.harmonics as f64;
+                                        ph = (skip + t * inc).fract();
+                                        let j = w(skip + xoff) - w(pa + xoff);
+                                        *held += j / 2.0 * (t * t);
+                                        w(ph + xoff) - j / 2.0 * ((1.0 - t) * (1.0 - t))
+                                    };
+                                    std::mem::replace(held, cur)
+                                } else if osc.fm_from.is_some() {
+                                    w(ph + xoff)
+                                } else {
+                                    tables::lookup(table, ph, pos as f32) as f64
+                                };
+                                v.phase[oi][u] = ph;
+                                if let Some(g) = ring {
+                                    s *= g;
+                                }
+                                if u == 0 && osc.is_source {
+                                    osig[oi] = s * oenv;
+                                    if osc.sync_to.is_none() && ph < old {
+                                        ocyc[oi] = ph / inc;
+                                    }
+                                }
+                                if !osc.audible {
+                                    continue;
+                                }
+                                let s = s * level;
                                 let (gl, gr) = if pan_modded {
                                     let (gl, gr) = pan_gains(pan + osc.spreads[u]);
                                     (gl * osc.ugain, gr * osc.ugain)
@@ -1452,7 +1587,7 @@ impl Synth {
                                 r += s * gr;
                             }
                         }
-                        OscKind::Fm { carrier_ratio, mod_ratio, mod_fixed_hz, index } => {
+                        OscKind::Fm { carrier_ratio, mod_ratio, mod_fixed_hz, index, feedback } => {
                             let base = osc.fixed_midi.unwrap_or(pitch) + osc.offset;
                             let pm = tg[T_PITCH] + bend + tg[to + O_PITCH];
                             let idx = (index + tg[to + O_INDEX]).clamp(0.0, 40.0);
@@ -1464,13 +1599,33 @@ impl Synth {
                                 v.f0_cache[oi] = (key, f);
                                 f
                             };
+                            let fbk_k = (feedback + tg[to + O_FB]).clamp(0.0, 1.0) * (FM_FEEDBACK_SCALE * 0.5);
                             for u in 0..osc.unison {
                                 let f = if u == 0 && osc.unison == 1 { f0 } else { f0 * osc.ratios[u] };
-                                let ph = &mut v.phase[oi][u];
-                                *ph = (*ph + f * carrier_ratio / sr).fract();
+                                let inc = f * carrier_ratio / sr;
+                                let old = v.phase[oi][u];
+                                let ph = (old + inc).fract();
+                                v.phase[oi][u] = ph;
                                 let mp = &mut v.mphase[oi][u];
                                 *mp = (*mp + (f * mod_ratio + mod_fixed_hz) / sr).fract();
-                                let s = ((TAU * *ph) + idx * (TAU * *mp).sin()).sin() * level;
+                                let arg = (TAU * ph) + idx * (TAU * *mp).sin() + xph;
+                                let fb = &mut v.fbk[oi][u];
+                                let mut s = (arg + fbk_k * (fb[0] + fb[1])).sin();
+                                fb[1] = fb[0];
+                                fb[0] = s;
+                                if let Some(g) = ring {
+                                    s *= g;
+                                }
+                                if u == 0 && osc.is_source {
+                                    osig[oi] = s * oenv;
+                                    if ph < old {
+                                        ocyc[oi] = ph / inc;
+                                    }
+                                }
+                                if !osc.audible {
+                                    continue;
+                                }
+                                let s = s * level;
                                 let (gl, gr) = if pan_modded {
                                     let (gl, gr) = pan_gains(pan + osc.spreads[u]);
                                     (gl * osc.ugain, gr * osc.ugain)
@@ -1878,7 +2033,7 @@ mod tests {
 
     #[test]
     fn targets_parse() {
-        assert_eq!(parse_target("osc2.position"), Some(T_OSC + 6 + O_POS));
+        assert_eq!(parse_target("osc2.position"), Some(T_OSC + OSC_T + O_POS));
         assert_eq!(parse_target("filter2.resonance"), Some(T_FILTER + 3));
         assert_eq!(parse_target("osc5.level"), None);
         assert_eq!(parse_source("lfo4"), Some(3));

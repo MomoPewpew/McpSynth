@@ -81,6 +81,20 @@ pub struct OscCommon {
     pub fixed_hz: Option<f32>,
     #[serde(default)]
     pub amp_env: Option<Envelope>,
+    /// false = only modulates other oscillators
+    #[serde(default = "t")]
+    pub audible: bool,
+    /// cross FM / ring mod / hard sync source: an earlier oscillator, numbered from 1
+    #[serde(default)]
+    pub fm_from: Option<usize>,
+    #[serde(default = "one")]
+    pub fm_amount: f32,
+    #[serde(default)]
+    pub ring_with: Option<usize>,
+    #[serde(default = "one")]
+    pub ring_amount: f32,
+    #[serde(default)]
+    pub sync_to: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -113,6 +127,8 @@ pub enum Oscillator {
         mod_fixed_hz: f32,
         #[serde(default = "one")]
         index: f32,
+        #[serde(default)]
+        feedback: f32,
     },
     Noise {
         #[serde(default = "white")]

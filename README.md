@@ -36,11 +36,11 @@ in a sentence or two how it got there.
 - **Oscillators** (up to 4):
   - Virtual analog: saw, square, pulse with PWM, triangle, sine.
   - Wavetables: basic shapes, pulse width, harmonic sweep, formant vowels, odd/even, digital.
-  - 2-operator FM.
+  - 2-operator FM, with feedback.
   - White, pink or brown noise.
 
   Each has unison (detune, stereo spread), its own pitch and pan, and optionally a fixed frequency and its own
-  envelope.
+  envelope. Oscillators can interact: hard sync (band-limited), ring modulation and cross FM.
 - **Filters**: up to 2 in series. Lowpass, highpass, bandpass or notch, at 12 or 24 dB, with resonance, drive and
   key tracking.
 - **Modulation**:
@@ -185,8 +185,7 @@ Actions builds and tests all three platforms on every push, and a `v*` tag publi
 
 ## Known limitations
 
-- The synth has no cross-oscillator FM, FM feedback, oscillator sync or ring modulation yet, and no sampler,
-  granular or physical-modeling engines.
+- The synth has no sampler, granular or physical-modeling engines.
 - Beyond its macro knobs, the plugin has no controls: for deeper changes, ask the agent or edit the JSON.
 - Automation lanes show the macros as "Macro 1" to "Macro 4"; only the plugin's own UI shows their names.
 - During glides and pitch modulation, wavetables switch at semitone boundaries, so formant vowels follow in steps.

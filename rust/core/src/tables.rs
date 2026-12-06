@@ -15,6 +15,8 @@ pub const FRAMES: usize = 16;
 pub struct NoteTable {
     pub frames: usize,
     pub data: Vec<f32>,
+    /// harmonics in each frame (hard sync restarts 1/harmonics of a cycle in, past the table's own ripple)
+    pub harmonics: usize,
 }
 
 /// Seeded random spectra for the 'digital' table (fixed seed, like the Python version's).
@@ -142,7 +144,7 @@ pub fn build(table: &str, positions: &[f64], f0: f64, sr: f64, headroom_semitone
         let peak = out.iter().fold(0.0f64, |m, v| m.max(v.abs())).max(1e-9);
         data.extend(out.iter().map(|v| (v / peak) as f32)); // peak-normalized, so the FFT scale cancels
     }
-    NoteTable { frames: positions.len(), data }
+    NoteTable { frames: positions.len(), data, harmonics: n }
 }
 
 pub fn all_positions() -> Vec<f64> {
@@ -150,7 +152,7 @@ pub fn all_positions() -> Vec<f64> {
 }
 
 /// Read a table: `phase` in cycles [0,1), `position` 0..1 across frames. Linear in both, like Python.
-#[inline]
+#[inline(always)]
 pub fn lookup(t: &NoteTable, phase: f64, position: f32) -> f32 {
     let ph = phase * TABLE_LEN as f64;
     let i0 = ph as usize % TABLE_LEN;
