@@ -66,7 +66,8 @@ in a sentence or two how it got there.
 - **Microtuning**: any equal division or Scala-style scale (cents or ratios) per preset, plus per-note tuning from
   the host (CLAP / VST3 note expressions).
 - **Effects**: EQ; distortion (soft, hard, fold, bitcrush; oversampled); chorus; phaser; flanger; tempo-synced
-  delay with ping-pong; a lush 16-line reverb; compressor/limiter; stereo widener.
+  delay with ping-pong; a lush 16-line reverb; compressor/limiter; stereo widener. Effect parameters move with
+  macro knobs or tempo-synced LFOs.
 - **Lightweight**: a typical voice uses about 0.3% of one CPU core.
 
 Patches are plain JSON in physical units (Hz, seconds, dB, semitones). The full format is the agent's manual,

@@ -414,12 +414,14 @@ impl Route {
     }
 }
 
-/// A macro moving an effect parameter.
+/// A macro or a free-running LFO moving an effect parameter.
 #[derive(Clone, Copy)]
 struct FxRoute {
     fx: usize,
     param: usize,
     mac: usize,
+    /// free LFO source (then `mac` is unused)
+    lfo: Option<usize>,
     amount: f64,
     /// scaling macro, if any
     via: Option<usize>,
@@ -459,6 +461,8 @@ pub struct CompiledPatch {
     /// effect chain with its buffers (a new patch starts with fresh, silent effects)
     fx: Vec<Fx>,
     fx_routes: Vec<FxRoute>,
+    /// an LFO moves an effect parameter: effects update on the FX_GRID instead of when knobs move
+    fx_lfo: bool,
     /// macro knob positions when the preset loads
     pub macro_defaults: [f64; MAX_MACROS],
 }
@@ -470,17 +474,21 @@ impl CompiledPatch {
 
     /// Set the effects' modulated parameters for these macro values.
     fn modulate_fx(&mut self, macros: &[f64; MAX_MACROS], sr: f64) {
-        modulate_fx(&mut self.fx, &self.fx_routes, macros, sr);
+        modulate_fx(&mut self.fx, &self.fx_routes, macros, &[0.0; MAX_LFOS], sr);
     }
 }
 
-fn modulate_fx(fx: &mut [Fx], routes: &[FxRoute], macros: &[f64; MAX_MACROS], sr: f64) {
+/// Effect parameters moved by LFOs update on this absolute sample grid (Python `FX_GRID`).
+const FX_GRID: u64 = 64;
+
+fn modulate_fx(fx: &mut [Fx], routes: &[FxRoute], macros: &[f64; MAX_MACROS], lfo: &[f64; MAX_LFOS], sr: f64) {
     if routes.is_empty() {
         return;
     }
     let mut d = [[0.0f64; N_FX_PARAMS]; 8];
     for r in routes {
-        d[r.fx][r.param] += r.amount * macros[r.mac] * r.via.map_or(1.0, |v| macros[v]);
+        let src = r.lfo.map_or(macros[r.mac], |l| lfo[l]);
+        d[r.fx][r.param] += r.amount * src * r.via.map_or(1.0, |v| macros[v]);
     }
     for (i, f) in fx.iter_mut().enumerate() {
         if routes.iter().any(|r| r.fx == i) {
@@ -826,11 +834,13 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
         }
         if let Some((head, param)) = m.target.split_once('.') {
             if let Some(i) = head.strip_prefix("fx").and_then(|n| n.parse::<usize>().ok()) {
-                // effects: macro sources only (they act on the sum of all voices)
+                // effects act on the sum of all voices: macros and free-running LFOs only
                 let fxp = patch.fx.get(i.wrapping_sub(1)).and_then(|e| fx_param(e, param));
                 let via_mac = (S_MACRO..S_MACRO + MAX_MACROS).contains(&via).then(|| via - S_MACRO);
-                if let (Some(fxp), true) = (fxp, is_macro && i <= 8 && (via == S_ONE || via_mac.is_some())) {
-                    fx_routes.push(FxRoute { fx: i - 1, param: fxp, mac: src - S_MACRO, amount: m.amount as f64, via: via_mac });
+                let free_lfo = (src < MAX_LFOS && !lfos[src].retrigger).then_some(src);
+                if let (Some(fxp), true) = (fxp, (is_macro || free_lfo.is_some()) && i <= 8 && (via == S_ONE || via_mac.is_some())) {
+                    let mac = if is_macro { src - S_MACRO } else { 0 };
+                    fx_routes.push(FxRoute { fx: i - 1, param: fxp, mac, lfo: free_lfo, amount: m.amount as f64, via: via_mac });
                 }
                 continue;
             }
@@ -885,6 +895,7 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
         env1: patch.envelopes.env1.clone(),
         env2: patch.envelopes.env2.clone(),
         fx: patch.fx.iter().take(8).map(|e| Fx::new(e, sr as f64)).collect(),
+        fx_lfo: fx_routes.iter().any(|r| r.lfo.is_some()),
         fx_routes,
         macro_defaults: std::array::from_fn(|i| patch.macros.get(i).map_or(0.0, |m| m.value as f64)),
         unsupported,
@@ -1840,8 +1851,8 @@ impl Synth {
                 moved = true;
             }
         }
-        if moved {
-            modulate_fx(&mut fx, &p.fx_routes, &mcur, sr);
+        if moved && !p.fx_lfo {
+            modulate_fx(&mut fx, &p.fx_routes, &mcur, &[0.0; MAX_LFOS], sr);
         }
         for (j, (c, t)) in ccur.iter_mut().zip(ctarget).enumerate() {
             if *c != t {
@@ -2311,6 +2322,10 @@ impl Synth {
         // effects in list order, on the sum of all voices
         if !fx.is_empty() {
             for i in c0..c1 {
+                if p.fx_lfo && (clock + i as u64) % FX_GRID == 0 {
+                    let lv: [f64; MAX_LFOS] = std::array::from_fn(|li| glfo[li][i - c0]);
+                    modulate_fx(&mut fx, &p.fx_routes, &mcur, &lv, sr);
+                }
                 let mut x = [out_l[i] as f64, out_r[i] as f64];
                 for f in fx.iter_mut() {
                     x = f.process(x, clock + i as u64, sr, bpm);

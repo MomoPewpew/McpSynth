@@ -925,8 +925,9 @@ def render(patch: Patch, notes: list[Note], tempo_bpm: float = 120.0, controller
         mix[:, s:e] += v[:, :e - s]
 
     mix *= INTERNAL_GAIN
-    for effect in effects:
-        mix = fxmod.apply(effect, mix, SR, patch.seed, tempo_bpm)
+    tracks = fx_lfo_tracks(patch, global_lfos, total)
+    for i, effect in enumerate(effects):
+        mix = fxmod.apply(effect, mix, SR, patch.seed, tempo_bpm, tracks.get(i))
 
     # DC blocker (5 Hz highpass), as on any real synth output: asymmetric waveshaping (fold, drive) shifts the average
     b, a = signal.butter(1, 5, "highpass", fs=SR)
@@ -939,6 +940,33 @@ def render(patch: Patch, notes: list[Note], tempo_bpm: float = 120.0, controller
     mix *= db(patch.master.level_db)
 
     return trim_tail(mix, notes).astype(np.float32)
+
+
+FX_GRID = 64
+"""Effect parameters moved by LFOs update on this absolute sample grid (the plugin does the same)."""
+
+
+def fx_lfo_tracks(patch: Patch, global_lfos: list, total: int) -> dict[int, dict[str, np.ndarray]]:
+    """Per effect, the parameters free LFOs move: {fx index: {field: per-sample array}}. Each value = patch value +
+    macro routes + LFO routes (LFO read at the grid point), clamped, held for FX_GRID samples."""
+    from .schema import FX_TARGETS
+    vals = patch.macro_values()
+    grid = np.arange(0, total, FX_GRID)
+    out: dict = {}
+    for i, e in enumerate(patch.fx):
+        for param, (field, types) in FX_TARGETS.items():
+            if e.type not in types:
+                continue
+            routes = [m for m in patch.modulation if m.target == f"fx{i + 1}.{param}"]
+            if not any(m.source.startswith("lfo") for m in routes):
+                continue
+            d = np.zeros(len(grid))
+            for m in routes:
+                scale = m.amount * (vals[m.via] if m.via else 1.0)
+                d += scale * (global_lfos[int(m.source[3:]) - 1][grid] if m.source.startswith("lfo") else vals[m.source])
+            lo, hi = types[e.type]
+            out.setdefault(i, {})[field] = np.repeat(np.clip(getattr(e, field) + d, lo, hi), FX_GRID)[:total]
+    return out
 
 
 def trim_tail(mix: np.ndarray, notes: list[Note]) -> np.ndarray:

@@ -238,13 +238,19 @@ Targets and the unit of `amount`:
 | `lfoN.rate` | **octaves**: +1 = twice as fast. Retriggered LFOs: any non-LFO source (`env1 → lfo1.rate` = a wobble that speeds up); free LFOs: macros, mod_wheel, aftertouch only (a *Speed* knob) |
 | `amp.level` | dB (tremolo: lfo, -3..-6) |
 | `amp.pan` | pan units (auto-pan) |
-| `fxN.mix` | mix units, any effect but eq (**macro sources only**, as all `fxN` targets) |
+| `fxN.mix` | mix units, any effect but eq (all `fxN` targets: **macros and free-running LFOs** only, `via` a macro; LFO moves update every 64 samples) |
 | `fxN.drive` | dB (distortion) |
 | `fxN.output` | dB (distortion output level: pair with drive so a *Grit* knob doesn't get louder) |
 | `fxN.feedback` | feedback units (delay, phaser, flanger) |
 | `fxN.decay` | seconds (reverb) |
 | `fxN.width` | stereo width (widener, 0..2) |
 | `fxN.threshold` | dB (compressor: a *Squash* knob; pair with `fxN.mix` or makeup for level) |
+
+Effects with motion (free LFOs, `retrigger` false; synced ones lock to the song): synced sine → `fxN.feedback`
+±0.3 on a delay = echoes that swell and fade each bar; square 1/8 → delay or reverb `mix` = gated sends (dub
+throws); slow triangle → `fxN.decay` ±2 s = a space that breathes; sine → `fxN.drive` +8..12 with `fxN.output`
+-4..-6 = grit that pulses without jumping in level; slow sine → widener `width` ±0.6 = a mix that opens and closes.
+Sidechain-style pumping is a synced 1/4 saw LFO on `amp.level` (6-10 dB; render and check the dip lands on the beat), not an effect.
 
 Several mods on one target add up. `"quantize": true` rounds a route's contribution to whole units: an
 S&H LFO → `oscN.pitch` 12 quantized = random semitone steps; a macro → pitch 12 quantized = an octave/transpose knob

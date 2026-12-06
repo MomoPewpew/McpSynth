@@ -171,13 +171,13 @@ TARGET_UNITS = {
     "lfoN.rate": "octaves (+1 = twice as fast)",
     "amp.level": "dB",
     "amp.pan": "pan units (-1..1)",
-    "fxN.mix": "mix units (0..1), any effect; macro sources only",
-    "fxN.drive": "dB, distortion only; macro sources only",
-    "fxN.output": "dB, distortion output level (compensate drive); macro sources only",
-    "fxN.feedback": "feedback units (0..0.95), delay only; macro sources only",
-    "fxN.decay": "seconds, reverb only; macro sources only",
-    "fxN.width": "stereo width (0..2), widener only; macro sources only",
-    "fxN.threshold": "dB, compressor only; macro sources only",
+    "fxN.mix": "mix units (0..1), any effect; macros or free LFOs",
+    "fxN.drive": "dB, distortion only; macros or free LFOs",
+    "fxN.output": "dB, distortion output level (compensate drive); macros or free LFOs",
+    "fxN.feedback": "feedback units (0..0.95), delay only; macros or free LFOs",
+    "fxN.decay": "seconds, reverb only; macros or free LFOs",
+    "fxN.width": "stereo width (0..2), widener only; macros or free LFOs",
+    "fxN.threshold": "dB, compressor only; macros or free LFOs",
 }
 
 # fx target param -> (effect field, effect types that have it, lowest, highest)
@@ -476,9 +476,9 @@ class Patch(Strict):
             err = self._check_target(m.target)
             if err:
                 errors.append(f"{where}.target: {err}")
-            elif m.target.startswith("fx") and not m.source.startswith("macro"):
-                errors.append(f"{where}: effects process the sum of all notes, so only macro sources can modulate "
-                              f"'{m.target}'")
+            elif m.target.startswith("fx") and not (m.source.startswith("macro") or self._free_lfo(m.source)):
+                errors.append(f"{where}: effects process the sum of all notes, so only macros and free-running LFOs "
+                              f"(retrigger false) can modulate '{m.target}'")
             else:
                 used = [m.source] + ([m.via] if m.via else [])
                 head = m.target.partition(".")[0]
@@ -497,6 +497,13 @@ class Patch(Strict):
         if errors:
             raise ValueError("; ".join(errors))
         return self
+
+    def _free_lfo(self, src: str) -> bool:
+        """A free-running LFO (shared by all notes): the only non-macro source effects accept."""
+        if not (src.startswith("lfo") and src[3:].isdigit()):
+            return False
+        i = int(src[3:]) - 1
+        return i < len(self.lfos) and not self.lfos[i].retrigger
 
     def _check_target(self, t: str) -> Optional[str]:
         if t in ("pitch", "amp.level", "amp.pan"):
@@ -574,7 +581,7 @@ class Patch(Strict):
                     continue
                 lo, hi = types[e.type]
                 d = sum(m.amount * vals[m.source] * (vals[m.via] if m.via else 1.0)
-                        for m in self.modulation if m.target == f"fx{i + 1}.{param}")
+                        for m in self.modulation if m.target == f"fx{i + 1}.{param}" and m.source in vals)
                 if d:
                     upd[field] = min(max(getattr(e, field) + d, lo), hi)
             out.append(e.model_copy(update=upd) if upd else e)

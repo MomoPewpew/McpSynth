@@ -30,25 +30,27 @@ def tail_seconds(effects, bpm: float = 120.0) -> float:
     return min(t, 30.0)
 
 
-def apply(e, x: np.ndarray, sr: int, seed: int, bpm: float = 120.0) -> np.ndarray:
+def apply(e, x: np.ndarray, sr: int, seed: int, bpm: float = 120.0, tracks: dict | None = None) -> np.ndarray:
+    """tracks: {field: per-sample array} for parameters an LFO moves (stepped on the 64-sample grid)."""
+    t = tracks or {}
     if isinstance(e, EQ):
         return eq(e, x, sr)
     if isinstance(e, Distortion):
-        return distortion(e, x)
+        return distortion(e, x, t)
     if isinstance(e, Chorus):
-        return chorus(e, x, sr)
+        return chorus(e, x, sr, t)
     if isinstance(e, Delay):
-        return delay(e, x, sr, bpm)
+        return delay(e, x, sr, bpm, t)
     if isinstance(e, Reverb):
-        return reverb(e, x, sr)
+        return reverb(e, x, sr, t)
     if isinstance(e, Phaser):
-        return phaser(e, x, sr, bpm)
+        return phaser(e, x, sr, bpm, t)
     if isinstance(e, Flanger):
-        return flanger(e, x, sr, bpm)
+        return flanger(e, x, sr, bpm, t)
     if isinstance(e, Compressor):
-        return compressor(e, x, sr)
+        return compressor(e, x, sr, t)
     if isinstance(e, Widener):
-        return widener(e, x, sr)
+        return widener(e, x, sr, t)
     raise ValueError(f"unknown effect {e}")
 
 
@@ -105,8 +107,17 @@ def oversampling_taps() -> np.ndarray:
     return h / h.sum()
 
 
-def distortion(e: Distortion, x):
-    g = 10 ** (e.drive_db / 20)
+def _p(e, field: str, t: dict | None):
+    """A parameter: its LFO track (per-sample array) if it has one, else the patch value."""
+    return t[field] if t and field in t else getattr(e, field)
+
+
+def _list(v, n: int) -> list:
+    return np.broadcast_to(np.asarray(v, dtype=np.float64), (n,)).tolist()
+
+
+def distortion(e: Distortion, x, tr=None):
+    g = 10 ** (np.asarray(_p(e, "drive_db", tr)) / 20)
     if e.mode == "bitcrush":
         q = 2 ** (e.bits - 1)
         wet = np.round(np.clip(x * g, -1, 1) * q) / q  # np.round: halves to even
@@ -115,6 +126,8 @@ def distortion(e: Distortion, x):
         n = x.shape[-1]
         h = oversampling_taps()
         up = signal.upfirdn(h, x * OS_FACTOR, up=OS_FACTOR, axis=-1)[..., :n * OS_FACTOR]
+        if g.ndim:
+            g = np.repeat(g, OS_FACTOR)  # an input sample's drive holds for its 4 oversampled outputs
         if e.mode == "soft":
             w = np.tanh(up * g)
         elif e.mode == "hard":
@@ -123,13 +136,14 @@ def distortion(e: Distortion, x):
             w = np.sin(up * g * np.pi / 2)
         wet = signal.upfirdn(h, w, down=OS_FACTOR, axis=-1)[..., :n]
         dry = np.pad(x, ((0, 0), (OS_LATENCY, 0)))[..., :n]
-    out = (1 - e.mix) * dry + e.mix * wet
-    return out * 10 ** (e.output_db / 20)
+    mix = _p(e, "mix", tr)
+    out = (1 - mix) * dry + mix * wet
+    return out * 10 ** (np.asarray(_p(e, "output_db", tr)) / 20)
 
 
 # --------------------------------------------------------------------------- chorus
 
-def chorus(e: Chorus, x, sr):
+def chorus(e: Chorus, x, sr, tr=None):
     n = x.shape[-1]
     idx = np.arange(n, dtype=np.float64)
     t = idx / sr
@@ -140,7 +154,8 @@ def chorus(e: Chorus, x, sr):
             d = (e.delay_ms + e.depth_ms * 0.5 * (1 + np.sin(2 * np.pi * (e.rate_hz * t + phase)))) * sr / 1000
             wet[ch] += np.interp(idx - d, idx, x[ch], left=0.0)
     wet /= e.voices
-    return (1 - e.mix * 0.5) * x + e.mix * wet
+    mix = _p(e, "mix", tr)
+    return (1 - mix * 0.5) * x + mix * wet
 
 
 # --------------------------------------------------------------------------- delay
@@ -150,7 +165,7 @@ def _onepole(fc, sr):
     return np.array([1 - p]), np.array([1, -p])
 
 
-def delay(e: Delay, x, sr, bpm: float = 120.0):
+def delay(e: Delay, x, sr, bpm: float = 120.0, tr=None):
     n = x.shape[-1]
     D = max(1, int(delay_time(e, bpm) * sr + 0.5))
     b, a = _onepole(e.tone_hz, sr)
@@ -161,12 +176,14 @@ def delay(e: Delay, x, sr, bpm: float = 120.0):
         e_ = min(s + D, n)
         prev = w[:, s:e_]  # delay output for this block (already computed)
         fb, zi = signal.lfilter(b, a, prev, axis=-1, zi=zi)
-        fb *= e.feedback
+        feedback = _p(e, "feedback", tr)
+        fb *= feedback[s:e_] if np.ndim(feedback) else feedback  # the feedback at write time
         if e.ping_pong:
             fb = fb[::-1]
         w[:, s + D:e_ + D] = inp[:, s:e_] + fb
     wet = w[:, :n]
-    return (1 - e.mix) * x + e.mix * wet
+    mix = _p(e, "mix", tr)
+    return (1 - mix) * x + mix * wet
 
 
 # --------------------------------------------------------------------------- reverb (FDN)
@@ -194,7 +211,7 @@ def _hadamard(k: int) -> np.ndarray:
     return h / np.sqrt(k)
 
 
-def reverb(e: Reverb, x, sr):
+def reverb(e: Reverb, x, sr, tr=None):
     n = x.shape[-1]
     pre = int(e.predelay_ms * sr / 1000 + 0.5)
     src = np.pad(x, ((0, 0), (pre, 0)))[:, :n]
@@ -204,7 +221,8 @@ def reverb(e: Reverb, x, sr):
     lengths = np.round(_FDN_MS * (0.35 + 1.1 * e.size) * sr / 1000).astype(int)
     B = int(lengths.min())
     k = len(lengths)
-    g = 10 ** (-3 * lengths / (sr * e.decay_s))
+    decay = np.asarray(_p(e, "decay_s", tr), dtype=np.float64)
+    g = 10 ** (-3 * lengths[:, None] / (sr * np.broadcast_to(decay, (n,))[None, :]))  # (lines, samples)
     H = _hadamard(k)
     inj = np.zeros((k, n))
     inj[: k // 2] = src[0] / np.sqrt(k / 2)
@@ -229,7 +247,7 @@ def reverb(e: Reverb, x, sr):
             fr = pos - i0
             y[i, n0:n1] = s[i, i0] * (1 - fr) + s[i, i0 + 1] * fr
         damped, zi = signal.lfilter(b, a, y[:, n0:n1], axis=-1, zi=zi)
-        s[:, L + n0:L + n1] = inj[:, n0:n1] + H @ (g[:, None] * damped)
+        s[:, L + n0:L + n1] = inj[:, n0:n1] + H @ (g[:, n0:n1] * damped)
 
     signs_l = np.tile([1, -1], k // 2)
     signs_r = np.tile([1, 1, -1, -1], k // 4)
@@ -237,7 +255,8 @@ def reverb(e: Reverb, x, sr):
     wr = signs_r @ y / np.sqrt(k)
     mid, side = (wl + wr) / 2, (wl - wr) / 2 * e.width
     wet = np.stack([mid + side, mid - side]) * 0.9
-    return (1 - e.mix) * x + e.mix * wet
+    mix = _p(e, "mix", tr)
+    return (1 - mix) * x + mix * wet
 
 
 # --------------------------------------------------------------------------- phaser, flanger
@@ -246,7 +265,7 @@ def _sweep_rate(e, bpm: float) -> float:
     return 1.0 / sync_seconds(e.sync, bpm) if e.sync else e.rate_hz
 
 
-def phaser(e: Phaser, x, sr, bpm: float = 120.0):
+def phaser(e: Phaser, x, sr, bpm: float = 120.0, tr=None):
     """First-order all-pass stages swept by a sine (right channel a quarter cycle later), with feedback."""
     n = x.shape[-1]
     t = np.arange(n) / sr
@@ -261,9 +280,9 @@ def phaser(e: Phaser, x, sr, bpm: float = 120.0):
         zy = [0.0] * e.stages
         last = 0.0
         out = [0.0] * n
-        fb = e.feedback
+        fb = _list(_p(e, "feedback", tr), n)
         for i in range(n):
-            u = xs[i] + fb * last
+            u = xs[i] + fb[i] * last
             ai = a[i]
             for s in range(e.stages):
                 y = ai * u + zx[s] - ai * zy[s]
@@ -273,10 +292,11 @@ def phaser(e: Phaser, x, sr, bpm: float = 120.0):
             last = u
             out[i] = u
         wet[ch] = out
-    return x * (1 - e.mix / 2) + wet * (e.mix / 2)
+    mix = _p(e, "mix", tr)
+    return x * (1 - mix / 2) + wet * (mix / 2)
 
 
-def flanger(e: Flanger, x, sr, bpm: float = 120.0):
+def flanger(e: Flanger, x, sr, bpm: float = 120.0, tr=None):
     """Swept short delay (right channel a quarter cycle later) with feedback, read with linear interpolation."""
     n = x.shape[-1]
     t = np.arange(n) / sr
@@ -287,7 +307,7 @@ def flanger(e: Flanger, x, sr, bpm: float = 120.0):
         xs = x[ch].tolist()
         w = [0.0] * n
         out = [0.0] * n
-        fb = e.feedback
+        fb = _list(_p(e, "feedback", tr), n)
         for i in range(n):
             p = i - d[i]
             j = math.floor(p)
@@ -295,27 +315,28 @@ def flanger(e: Flanger, x, sr, bpm: float = 120.0):
             a = w[j] if j >= 0 else 0.0
             b = w[j + 1] if j + 1 >= 0 else 0.0
             y = a + (b - a) * fr
-            w[i] = xs[i] + fb * y
+            w[i] = xs[i] + fb[i] * y
             out[i] = y
         wet[ch] = out
-    return x * (1 - e.mix / 2) + wet * (e.mix / 2)
+    mix = _p(e, "mix", tr)
+    return x * (1 - mix / 2) + wet * (mix / 2)
 
 
 # --------------------------------------------------------------------------- dynamics, width
 
-def compressor(e: Compressor, x, sr):
+def compressor(e: Compressor, x, sr, tr=None):
     """Feed-forward, stereo-linked peak compressor: gain computed in dB with a soft knee, smoothed with separate
     attack and release."""
     n = x.shape[-1]
     att = math.exp(-1 / (e.attack_ms / 1000 * sr))
     rel = math.exp(-1 / (e.release_ms / 1000 * sr))
     slope = -1.0 if e.mode == "limiter" else 1 / e.ratio - 1
-    thr, knee, mk = e.threshold_db, e.knee_db, e.makeup_db
+    thr_, knee, mk = _list(_p(e, "threshold_db", tr), n), e.knee_db, e.makeup_db
     peak = np.maximum(np.abs(x[0]), np.abs(x[1])).tolist()
     gain = [0.0] * n
     g = 0.0
     for i in range(n):
-        over = 20 * math.log10(max(peak[i], 1e-9)) - thr
+        over = 20 * math.log10(max(peak[i], 1e-9)) - thr_[i]
         if 2 * over < -knee:
             gr = 0.0
         elif knee > 0 and 2 * abs(over) <= knee:
@@ -324,13 +345,14 @@ def compressor(e: Compressor, x, sr):
             gr = slope * over
         g = att * g + (1 - att) * gr if gr < g else rel * g + (1 - rel) * gr
         gain[i] = 10 ** ((g + mk) / 20)
-    return x * (1 - e.mix) + x * np.asarray(gain) * e.mix
+    mix = _p(e, "mix", tr)
+    return x * (1 - mix) + x * np.asarray(gain) * mix
 
 
-def widener(e: Widener, x, sr):
+def widener(e: Widener, x, sr, tr=None):
     mid, side = (x[0] + x[1]) / 2, (x[0] - x[1]) / 2
     if e.mono_below_hz > 0:
         b, a = _onepole(e.mono_below_hz, sr)
         side = side - signal.lfilter(b, a, side)
-    side = side * e.width
+    side = side * _p(e, "width", tr)
     return np.stack([mid + side, mid - side])
