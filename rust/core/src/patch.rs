@@ -158,6 +158,12 @@ pub enum Oscillator {
         position: f32,
         #[serde(default = "f06")]
         hardness: f32,
+        #[serde(default = "none_s")]
+        body: String,
+        #[serde(default = "one")]
+        body_size: f32,
+        #[serde(default = "f08")]
+        body_mix: f32,
     },
     Noise {
         #[serde(default = "white")]
@@ -180,6 +186,8 @@ default_fn!(pluck, String, "pluck".into());
 default_fn!(marimba, String, "marimba".into());
 default_fn!(f06, f32, 0.6);
 default_fn!(f02, f32, 0.2);
+default_fn!(f08, f32, 0.8);
+default_fn!(none_s, String, "none".into());
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Filter {

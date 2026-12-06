@@ -136,7 +136,12 @@ Use `synth_guide(section="schema")` for the exact JSON Schema.
   - `position` 0..1 (0.2): where it is plucked/struck. Near 0 = at the end: thin, twangy (koto at 0.08 is thin;
     0.14 is fuller). 0.5 = the middle: round, hollow (odd partials); on a membrane, the centre = boomy.
   - `hardness` 0..1 (0.6): the exciter's brightness. 0.2-0.4 = finger, felt, soft bow; 0.8+ = pick, metal hammer.
-    It is the "pluck noise" knob: lower it for less hiss at the attack.
+    It is the "pluck noise" knob: lower it for less hiss at the attack (0.3 takes the click off a guitar pluck).
+  - `body` none | guitar | violin | cello | zither | box (none): the instrument body, fixed resonances that don't
+    follow the note (guitar: air 100 Hz, top 205 Hz, plates 400-950 Hz, presence ~2.2 kHz; violin: 275/460/540 Hz
+    and a bridge hill ~2.5 kHz; cello: 100/175/220 Hz; zither: 150/290/470/760 Hz; box: a plain wooden box).
+    `body_size` 0.5..2 (1): 2 = twice as big, resonances an octave lower. `body_mix` 0..1 (0.8): how much
+    comes through the body. Use the body instead of faking one with filters; keep filters for tone.
   - Targets: `oscN.brightness`, `oscN.decay` (time octaves), `oscN.position`, plus pitch/level/pan/ring. Unison
     must be 1 (layer a second physical osc ±4 cents for a doubled string). No fm_from or sync, but `ring_with`
     works. Modulation is followed every 16 samples.
@@ -410,13 +415,13 @@ The top panel shows level per channel; L and R lines that differ a lot = wide st
   whole voice; env (D 0.02) → pitch +5-7 for the snap; amp D 0.2-0.3, S 0; a little small reverb.
 - **Physical: what we learned by ear.** A physical model is the instrument's core; the rest of the instrument
   (body, room, the player's attack) still comes from the patch:
-  - **Nylon guitar**: string, pluck, decay 3, brightness 0.6, position 0.15, hardness 0.5; a BODY: filters in
-    parallel (lowpass 6 kHz 12 dB + bandpass 220 Hz 12 dB res 0.45, `filter_mix` 0.35); amp S 0, D 8, R 2.5. Sounds
-    right around C3-E4. Without the body (or with brightness ≤0.2 and a long ring) it reads as a kalimba.
-  - **Koto / steel**: string, pluck, decay 5, brightness 0.8, position 0.14, hardness 0.85; body bandpass ~180 Hz
-    (as above, lowpass 9 kHz); a light reverb only: delays turn the tail into a train of quiet re-plucks.
+  - **Nylon guitar**: string, pluck, decay 3, brightness 0.6, position 0.15, hardness 0.3, body guitar (mix 0.8);
+    amp S 0, D 8, R 2.5. Sounds right around C3-E4. Without a body (or with brightness ≤0.2 and a long ring) it
+    reads as a kalimba.
+  - **Koto / steel**: string, pluck, decay 5, brightness 0.8, position 0.14, hardness 0.85, body zither (mix 0.8);
+    a light reverb only: delays turn the tail into a train of quiet re-plucks.
   - **Bowed string**: string, bow, decay ~10 (long rings are smooth; short ones grainy), hardness 0.2, position
-    0.12; the bow's BITE: amp A ~0.12 and env1 (A 5 ms, D 0.3, S 0) → osc.brightness +0.35, plus a short pink noise
+    0.12, body violin with mix 0.6 (fuller than 0.8: more of the string's fundamental); the bow's BITE: amp A ~0.12 and env1 (A 5 ms, D 0.3, S 0) → osc.brightness +0.35, plus a short pink noise
     layer (amp_env D 0.12, S 0, -24 dB) for the scratch; delayed vibrato (lfo 4.8 Hz, fade_in 0.5 s, retrigger);
     lowpass 4 kHz. A plain slow attack sounds like a synth swell, not a bow.
   - **Marimba**: modal marimba, strike, decay 1.8, hardness 0.3, position 0.25 (a soft mallet + a long fundamental

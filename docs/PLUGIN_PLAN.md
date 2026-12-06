@@ -116,12 +116,13 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     (marimba, vibraphone, bar, bell, glass, membrane, plate), excited by pluck, strike or noise bow (hash noise, so
     both engines match). Coefficients follow modulation on a 16-sample voice grid; per-voice delay lines are
     preallocated (no allocation on the audio thread). Tuned by ear against seven reference instruments.
+    Then a built-in body resonator (`body` guitar | violin | cello | zither | box, `body_size`, `body_mix`): a
+    fixed parallel bank of resonant bandpasses per voice, replacing the parallel-filter trick on guitar and koto.
 
 ## Next (todo)
 
 - **Physical modeling, round two:** a stick-slip friction bow (the real rasp of a bow, past noise bowing), tubes
-  and breath (flute, clarinet, brass), string stiffness (piano-like inharmonicity) and a built-in body resonator
-  (guitar, koto and marimba bodies are now faked with a parallel bandpass).
+  and breath (flute, clarinet, brass), string stiffness (piano-like inharmonicity).
 - **Granular engine:** grains of audio resprayed into clouds and textures; needs audio input or samples.
 - **Sampler:** playing recorded audio. Presets would no longer be pure JSON: decide how samples travel with
   shared presets first.

@@ -97,6 +97,7 @@ class FMOsc(OscBase):
 
 
 MATERIALS = ("marimba", "vibraphone", "bar", "bell", "glass", "membrane", "plate")
+BODIES = ("none", "guitar", "violin", "cello", "zither", "box")
 
 
 class PhysicalOsc(OscBase):
@@ -112,6 +113,10 @@ class PhysicalOsc(OscBase):
     brightness: float = Field(0.6, ge=0, le=1, description="How long the high partials ring relative to the fundamental: 0 = dull (nylon, felt), 1 = bright (steel, glass). Modulatable.")
     position: float = Field(0.2, ge=0, le=1, description="Where it's plucked or struck: near 0 = at the end (thin, bright), 0.5 = the middle (round, odd partials). Modulatable.")
     hardness: float = Field(0.6, ge=0, le=1, description="Exciter: 0 = soft (finger, felt mallet), 1 = hard (pick, metal beater).")
+    body: Literal[BODIES] = Field(
+        "none", description="The instrument body the vibration radiates through: fixed resonances that don't follow the note (guitar: air ~100 Hz, top ~200 Hz).")
+    body_size: float = Field(1.0, ge=0.5, le=2, description="Scales the body: 2 = twice as big (resonances an octave lower), 0.5 = half.")
+    body_mix: float = Field(0.8, ge=0, le=1, description="How much of the sound comes through the body (0 = the bare string).")
 
 
 class NoiseOsc(Strict):

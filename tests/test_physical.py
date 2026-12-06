@@ -103,3 +103,19 @@ def test_valid_targets():
                               "modulation": [{"source": "lfo1", "target": f"osc2.{t}", "amount": 0.1}
                                              for t in ("brightness", "decay", "position", "pitch", "ring")]})
     assert p.oscillators[1].type == "physical"
+
+
+def test_body_mix_zero_is_the_bare_string():
+    bare = render({"decay_s": 2}, dur=0.5)
+    assert np.array_equal(bare, render({"decay_s": 2, "body": "guitar", "body_mix": 0}, dur=0.5))
+
+
+def test_body_resonances_are_fixed_and_scale_with_size():
+    # a high note's fundamental is far above the guitar's air (100 Hz) and top (205 Hz) resonances: the body
+    # rings them anyway, and a body twice as big rings an octave lower
+    def ratio(size, f):
+        x = render({"decay_s": 2, "body": "guitar", "body_size": size, "body_mix": 1}, note=81, dur=1)
+        bare = render({"decay_s": 2}, note=81, dur=1)
+        return band_db(x, 0.0, f, 9600) - band_db(bare, 0.0, f, 9600)
+    assert ratio(1.0, 205) > ratio(1.0, 140) + 3
+    assert ratio(2.0, 102.5) > ratio(2.0, 140) + 3

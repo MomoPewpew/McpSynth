@@ -300,6 +300,9 @@ const TAG_PHYS: u64 = 24; // + oscillator index: exciter noise
 /// String delay line per voice and physical oscillator (power of two): down to ~12 Hz at 96 kHz.
 const PHYS_BUF: usize = 8192;
 const MAX_MODES: usize = 8;
+const MAX_BODY: usize = 6;
+/// The body's output level (Python: BODY_GAIN).
+const BODY_GAIN: f64 = 2.0;
 /// Physical models follow modulation every 16 voice samples (Python: PHYS_GRID).
 const PHYS_GRID: u64 = 16;
 const BOW_GAIN: f64 = 2.0;
@@ -325,6 +328,21 @@ struct PhysSpec {
     hardness: f64,
     /// exciter level (Python: EXC_GAIN, over the modes' rms amplitude for modal)
     gain: f64,
+    /// instrument body: (b0, a1, a2, gain) per resonance (bandpass b = [b0, 0, -b0]), and the blend
+    body: Vec<[f64; 4]>,
+    body_mix: f64,
+}
+
+/// Instrument bodies (Python: BODIES): (frequency Hz, Q, gain) per resonance.
+fn body_modes(body: &str) -> &'static [(f64, f64, f64)] {
+    match body {
+        "guitar" => &[(100.0, 10.0, 1.0), (205.0, 14.0, 0.9), (400.0, 10.0, 0.55), (580.0, 10.0, 0.4), (950.0, 6.0, 0.35), (2200.0, 1.5, 0.35)],
+        "violin" => &[(275.0, 14.0, 0.8), (460.0, 16.0, 1.0), (540.0, 16.0, 0.9), (1000.0, 4.0, 0.4), (2500.0, 1.5, 0.6)],
+        "cello" => &[(100.0, 12.0, 0.8), (175.0, 14.0, 1.0), (220.0, 14.0, 0.9), (450.0, 6.0, 0.4), (1200.0, 1.5, 0.4)],
+        "zither" => &[(150.0, 10.0, 0.9), (290.0, 12.0, 0.8), (470.0, 10.0, 0.6), (760.0, 8.0, 0.45), (2000.0, 1.5, 0.35)],
+        "box" => &[(180.0, 8.0, 1.0), (360.0, 8.0, 0.7), (720.0, 6.0, 0.5), (1400.0, 3.0, 0.35)],
+        _ => &[],
+    }
 }
 
 fn phys_modes(material: &str) -> Vec<(f64, f64, f64)> {
@@ -467,6 +485,8 @@ struct PhysState {
     co: [[f64; 3]; MAX_MODES],
     y1: [f64; MAX_MODES],
     y2: [f64; MAX_MODES],
+    /// body resonances: transposed direct form II state (as scipy's lfilter)
+    bz: [[f64; 2]; MAX_BODY],
     bursts: [Burst; 2],
 }
 
@@ -483,6 +503,7 @@ impl Default for PhysState {
             co: [[0.0; 3]; MAX_MODES],
             y1: [0.0; MAX_MODES],
             y2: [0.0; MAX_MODES],
+            bz: [[0.0; 2]; MAX_BODY],
             bursts: [Burst::default(); 2],
         }
     }
@@ -838,7 +859,23 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
                 },
                 None,
             ),
-            Oscillator::Physical { common, model, exciter, material, decay_s, brightness, position, hardness } => {
+            Oscillator::Physical { common, model, exciter, material, decay_s, brightness, position, hardness, body, body_size, body_mix } => {
+                let srf = sr as f64;
+                let body: Vec<[f64; 4]> = if *body_mix > 0.0 {
+                    body_modes(body)
+                        .iter()
+                        .map(|&(f, q, g)| (f / *body_size as f64, q, g))
+                        .filter(|&(f, _, _)| f < 0.45 * srf)
+                        .map(|(f, q, g)| {
+                            let w = TAU * f / srf;
+                            let alpha = w.sin() / (2.0 * q);
+                            let a0 = 1.0 + alpha;
+                            [alpha / a0, -2.0 * w.cos() / a0, (1.0 - alpha) / a0, g]
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 let string = model != "modal";
                 let exciter = match exciter.as_str() {
                     "strike" => Exciter::Strike,
@@ -866,6 +903,8 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
                     position: *position as f64,
                     hardness: *hardness as f64,
                     gain,
+                    body_mix: if body.is_empty() { 0.0 } else { *body_mix as f64 },
+                    body,
                 };
                 (common, OscKind::Phys(spec), None)
             }
@@ -2446,6 +2485,17 @@ impl Synth {
                                     st.y1[mi] = y;
                                     s += y;
                                 }
+                            }
+                            if !ps.body.is_empty() {
+                                let mut y = 0.0;
+                                for (k, &[b0, a1, a2, g]) in ps.body.iter().enumerate().take(MAX_BODY) {
+                                    let z = &mut st.bz[k];
+                                    let o = b0 * s + z[0];
+                                    z[0] = -a1 * o + z[1];
+                                    z[1] = -b0 * s - a2 * o;
+                                    y += g * o;
+                                }
+                                s = (1.0 - ps.body_mix) * s + ps.body_mix * BODY_GAIN * y;
                             }
                             if let Some(g) = ring {
                                 s *= g;

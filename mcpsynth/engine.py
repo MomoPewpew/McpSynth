@@ -908,6 +908,34 @@ MODES = {
 }
 
 
+# instrument bodies: (frequency Hz, Q, gain) per resonance; the last, broad one keeps the presence
+BODIES = {
+    "guitar": [(100, 10, 1.0), (205, 14, 0.9), (400, 10, 0.55), (580, 10, 0.4), (950, 6, 0.35), (2200, 1.5, 0.35)],
+    "violin": [(275, 14, 0.8), (460, 16, 1.0), (540, 16, 0.9), (1000, 4, 0.4), (2500, 1.5, 0.6)],
+    "cello": [(100, 12, 0.8), (175, 14, 1.0), (220, 14, 0.9), (450, 6, 0.4), (1200, 1.5, 0.4)],
+    "zither": [(150, 10, 0.9), (290, 12, 0.8), (470, 10, 0.6), (760, 8, 0.45), (2000, 1.5, 0.35)],
+    "box": [(180, 8, 1.0), (360, 8, 0.7), (720, 6, 0.5), (1400, 3, 0.35)],
+}
+BODY_GAIN = 2.0
+"""The body's output level (its resonances pass only parts of the spectrum)."""
+
+
+def body_filter(osc: PhysicalOsc, x: np.ndarray) -> np.ndarray:
+    """The instrument body: a parallel bank of resonant bandpasses (RBJ, 0 dB peak), blended with the bare sound."""
+    if osc.body == "none" or osc.body_mix == 0:
+        return x
+    y = np.zeros_like(x)
+    for f, q, g in BODIES[osc.body]:
+        f = f / osc.body_size
+        if f >= 0.45 * SR:
+            continue
+        w = TAU * f / SR
+        alpha = math.sin(w) / (2 * q)
+        a0 = 1 + alpha
+        y += g * signal.lfilter([alpha / a0, 0.0, -alpha / a0], [1.0, -2 * math.cos(w) / a0, (1 - alpha) / a0], x)
+    return (1 - osc.body_mix) * x + osc.body_mix * BODY_GAIN * y
+
+
 def _exciter(osc: PhysicalOsc, n: int, segs: list, ords, seed: int, oi: int, freq, pos) -> np.ndarray:
     """The excitation: at each key-down a noise burst (pluck) or mallet pulse (strike); or noise while held (bow)."""
     exc = np.zeros(n)
@@ -968,7 +996,7 @@ def physical_wave(osc: PhysicalOsc, freq, segs: list, ords, seed: int, oi: int, 
             s = exc[i] + lp
             buf[i & mask] = s
             out[i] = s
-        return np.asarray(out)
+        return body_filter(osc, np.asarray(out))
     modes = MODES[osc.material]
     nm = len(modes)
     y1, y2 = [0.0] * nm, [0.0] * nm
@@ -997,7 +1025,7 @@ def physical_wave(osc: PhysicalOsc, freq, segs: list, ords, seed: int, oi: int, 
             y1[mi] = y
             s += y
         out[i] = s
-    return np.asarray(out)
+    return body_filter(osc, np.asarray(out))
 
 
 def fm_feedback(arg: np.ndarray, fb: np.ndarray) -> np.ndarray:
