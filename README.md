@@ -49,6 +49,9 @@ in a sentence or two how it got there.
     song's bars), retrigger per note and fade in.
   - A mod matrix routes the sources to pitch, oscillator levels and pans, wavetable position, pulse width, FM index,
     filter cutoff and resonance, and overall level and pan.
+- **Macro knobs**: each preset gets up to 4 knobs that the agent names and wires for that sound (*Brightness*,
+  *Space*, *Grit*…). One knob can move several settings at once, including effect mix, drive, delay feedback and
+  reverb length. They're regular plugin parameters, so you can automate them and map them to a MIDI controller.
 - **Voices**: polyphonic, mono or legato, with glide.
 - **Effects**: EQ; distortion (soft, hard, fold, bitcrush; oversampled); chorus; tempo-synced delay with ping-pong;
   a lush 16-line reverb.
@@ -180,7 +183,8 @@ Actions builds and tests all three platforms on every push, and a `v*` tag publi
 
 - The synth has no cross-oscillator FM, FM feedback, oscillator sync or ring modulation yet, and no sampler,
   granular or physical-modeling engines.
-- The plugin has no knobs. To change a sound, ask the agent or edit the JSON.
+- Beyond its macro knobs, the plugin has no controls: for deeper changes, ask the agent or edit the JSON.
+- Automation lanes show the macros as "Macro 1" to "Macro 4"; only the plugin's own UI shows their names.
 - During glides and pitch modulation, wavetables switch at semitone boundaries, so formant vowels follow in steps.
 - The analysis judges shape and obvious failures (too quiet, clipping, harsh, muddy), not beauty. Your ears are
   the final judge.

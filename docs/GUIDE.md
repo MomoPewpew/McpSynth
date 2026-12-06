@@ -45,8 +45,8 @@ Each instance has a **test bin** (right side) and shows the shared **library** (
   `list_presets` paths may look like `library/pads/dark-pad.json`. The user can also rename presets in the
   plugin (test bin too), so match by `get_instance` index, not by the name you gave.
 - **The plugin plays everything, live, exactly as in your renders** (oscillators, filters, envelopes, LFOs, mod
-  matrix, voice modes, effects). Effects run on the plugin's whole output, after all voices. Delays and synced
-  LFOs follow the song tempo in the DAW. `unsupported_in_plugin` would list anything the plugin can't play.
+  matrix, voice modes, effects, macros). Effects run on the plugin's whole output, after all voices. Delays and synced
+  LFOs follow the song tempo in the DAW. Clicking a preset sets its macro knobs to their `value`s. `unsupported_in_plugin` would list anything the plugin can't play.
 
 ### Making N variations that belong together
 
@@ -67,6 +67,7 @@ Tie the set together with shared choices: the same reverb character, a similar t
   "filters":     [ {…}, … ],        // 0-2, in series, per note
   "envelopes":   {"amp": {…}, "env1": {…}, "env2": {…}},
   "lfos":        [ {…}, … ],        // 0-4, named lfo1..lfo4 by position
+  "macros":      [ {"name": "Space", "value": 0.4}, … ],   // 0-4 knobs in the plugin: sources macro1..macro4
   "modulation":  [ {"source": "lfo1", "target": "filter1.cutoff", "amount": 1.0}, … ],
   "fx":          [ {…}, … ],        // applied in order to the summed output
   "master":      {"level_db": -6, "velocity_sensitivity": 0.5, "width": 1.0}
@@ -140,7 +141,8 @@ also makes `smooth_random` differ per note: organic). The jumps of `square`, `sa
 
 ### Modulation
 Sources: `lfo1`..`lfo4` (bipolar -1..1), `amp_env`, `env1`, `env2` (0..1), `velocity` (0..1),
-`key` (octaves from C4, bipolar), `note_random` (fixed random -1..1 per note: per-note variation).
+`key` (octaves from C4, bipolar), `note_random` (fixed random -1..1 per note: per-note variation),
+`macro1`..`macro4` (the knob positions, 0..1; see Macros).
 
 Targets and the unit of `amount`:
 | target | amount unit |
@@ -156,8 +158,32 @@ Targets and the unit of `amount`:
 | `filterN.resonance` | 0..1 units |
 | `amp.level` | dB (tremolo: lfo, -3..-6) |
 | `amp.pan` | pan units (auto-pan) |
+| `fxN.mix` | mix units, any effect but eq (**macro sources only**, as all `fxN` targets) |
+| `fxN.drive` | dB (distortion) |
+| `fxN.feedback` | feedback units (delay) |
+| `fxN.decay` | seconds (reverb) |
 
 Several mods on one target add up. An envelope with amount 4 on cutoff opens the filter by 4 octaves at its peak.
+Effect targets are clamped to the effect's range (mix 0..1, drive 0..48 dB, feedback 0..0.95, decay 0.2..30 s).
+
+### Macros (knobs for the user)
+Up to 4 `macros`, each `{"name": "Space", "value": 0.4}`: a knob in the plugin, labelled with `name` (max 16
+characters), starting at `value` (0..1) when the preset loads. Wire each with ordinary `modulation` routes from
+`macroN`, as many as it needs; the knob adds `amount × position` to each target. Offline renders use `value`.
+
+Give **every preset you send to the plugin 2-4 macros**: they let the user shape the sound without asking you,
+and automate it in their DAW. Good macros:
+- Are named for what the user hears, in their words: *Brightness*, *Space*, *Grit*, *Movement*, *Wobble*,
+  *Air*, *Body*, *Bite*. Not parameter names ("Cutoff").
+- Move several parameters together so the whole range sounds good: *Space* = reverb mix +0.4 and decay +6 s;
+  *Brightness* = cutoff +2 oct and a little resonance; *Grit* = drive +18 dB and distortion mix +0.5;
+  *Movement* = LFO-driven depth via a second route (e.g. macro → `osc1.position` alongside the LFO).
+- Start where the designed sound is (`value` 0.3-0.6 usually), so the knob goes both ways from there; set the
+  base parameters so that `value` reproduces exactly the sound you rendered.
+- Stay musical at both ends: render once with each macro at 0 and at 1 if a route is large (big cutoff or
+  drive amounts) to check nothing gets silent, harsh or clipped.
+When the user asks for "Space at 80%", set that macro's `value` to 0.8 (and re-render) rather than rewiring it.
+The plugin's knobs are host parameters "Macro 1".."Macro 4" (automation lanes keep those generic names).
 
 ### Effects (in list order)
 - `eq`: low_cut_hz (20 = off), high_cut_hz (20000 = off), low_shelf_db @200 Hz, high_shelf_db @5 kHz.

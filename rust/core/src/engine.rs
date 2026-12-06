@@ -7,7 +7,7 @@
 //! Per voice and sample: pitch (with glide) -> envelopes -> modulation sources -> mod matrix -> oscillators
 //! -> filters (coefficients updated every 64 samples on an absolute grid) -> amp envelope, velocity, amp mods.
 
-use crate::fx::Fx;
+use crate::fx::{fx_param, Fx, N_FX_PARAMS};
 use crate::patch::{Envelope, Oscillator, Patch};
 use crate::tables::{self, NoteTable, NoteTables};
 use std::f64::consts::{PI, TAU};
@@ -28,7 +28,11 @@ const S_ENV2: usize = 6;
 const S_VEL: usize = 7;
 const S_KEY: usize = 8;
 const S_RAND: usize = 9;
-const N_SRC: usize = 10;
+const S_MACRO: usize = 10; // 10..14 = macro1..macro4
+const N_SRC: usize = S_MACRO + MAX_MACROS;
+pub const MAX_MACROS: usize = 4;
+/// Macro knob movements are smoothed with this time constant (no zipper noise).
+const MACRO_SMOOTH_S: f64 = 0.02;
 
 // modulation targets
 const T_PITCH: usize = 0;
@@ -241,6 +245,15 @@ struct Route {
     amount: f64,
 }
 
+/// A macro moving an effect parameter.
+#[derive(Clone, Copy)]
+struct FxRoute {
+    fx: usize,
+    param: usize,
+    mac: usize,
+    amount: f64,
+}
+
 pub struct CompiledPatch {
     pub patch: Patch,
     pub unsupported: Vec<String>,
@@ -260,11 +273,34 @@ pub struct CompiledPatch {
     env2: Option<Envelope>,
     /// effect chain with its buffers (a new patch starts with fresh, silent effects)
     fx: Vec<Fx>,
+    fx_routes: Vec<FxRoute>,
+    /// macro knob positions when the preset loads
+    pub macro_defaults: [f64; MAX_MACROS],
 }
 
 impl CompiledPatch {
     pub fn name(&self) -> &str {
         &self.patch.name
+    }
+
+    /// Set the effects' modulated parameters for these macro values.
+    fn modulate_fx(&mut self, macros: &[f64; MAX_MACROS], sr: f64) {
+        modulate_fx(&mut self.fx, &self.fx_routes, macros, sr);
+    }
+}
+
+fn modulate_fx(fx: &mut [Fx], routes: &[FxRoute], macros: &[f64; MAX_MACROS], sr: f64) {
+    if routes.is_empty() {
+        return;
+    }
+    let mut d = [[0.0f64; N_FX_PARAMS]; 8];
+    for r in routes {
+        d[r.fx][r.param] += r.amount * macros[r.mac];
+    }
+    for (i, f) in fx.iter_mut().enumerate() {
+        if routes.iter().any(|r| r.fx == i) {
+            f.modulate(d[i], sr);
+        }
     }
 }
 
@@ -282,6 +318,13 @@ fn parse_source(s: &str) -> Option<usize> {
         "velocity" => S_VEL,
         "key" => S_KEY,
         "note_random" => S_RAND,
+        _ if s.starts_with("macro") => {
+            let n: usize = s.strip_prefix("macro")?.parse().ok()?;
+            if !(1..=MAX_MACROS).contains(&n) {
+                return None;
+            }
+            S_MACRO + n - 1
+        }
         _ => {
             let n: usize = s.strip_prefix("lfo")?.parse().ok()?;
             if !(1..=MAX_LFOS).contains(&n) {
@@ -478,12 +521,25 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
         .collect::<Vec<_>>();
 
     let mut routes = Vec::new();
+    let mut fx_routes = Vec::new();
     let mut modded = [false; N_TGT];
+    let n_macros = patch.macros.len().min(MAX_MACROS);
     for m in patch.modulation.iter().take(MAX_ROUTES) {
-        let (Some(src), Some(tgt)) = (parse_source(&m.source), parse_target(&m.target)) else { continue };
-        if src < MAX_LFOS && src >= lfos.len() {
-            continue; // undefined LFO (the validator rejects these)
+        let Some(src) = parse_source(&m.source) else { continue };
+        if (src < MAX_LFOS && src >= lfos.len()) || (src >= S_MACRO && src - S_MACRO >= n_macros) {
+            continue; // undefined LFO or macro (the validator rejects these)
         }
+        if let Some((head, param)) = m.target.split_once('.') {
+            if let Some(i) = head.strip_prefix("fx").and_then(|n| n.parse::<usize>().ok()) {
+                // effects: macro sources only (they act on the sum of all voices)
+                let fxp = patch.fx.get(i.wrapping_sub(1)).and_then(|e| fx_param(e, param));
+                if let (Some(fxp), true) = (fxp, src >= S_MACRO && i <= 8) {
+                    fx_routes.push(FxRoute { fx: i - 1, param: fxp, mac: src - S_MACRO, amount: m.amount as f64 });
+                }
+                continue;
+            }
+        }
+        let Some(tgt) = parse_target(&m.target) else { continue };
         routes.push(Route { src, tgt, amount: m.amount as f64 });
         modded[tgt] = true;
     }
@@ -504,7 +560,7 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
             steps[E_OSC + oi] = env_steps(e, srf);
         }
     }
-    CompiledPatch {
+    let mut cp = CompiledPatch {
         oscs,
         filters,
         lfos,
@@ -517,10 +573,15 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
         env_steps: steps,
         env1: patch.envelopes.env1.clone(),
         env2: patch.envelopes.env2.clone(),
-        fx: patch.fx.iter().map(|e| Fx::new(e, sr as f64)).collect(),
+        fx: patch.fx.iter().take(8).map(|e| Fx::new(e, sr as f64)).collect(),
+        fx_routes,
+        macro_defaults: std::array::from_fn(|i| patch.macros.get(i).map_or(0.0, |m| m.value as f64)),
         unsupported,
         patch,
-    }
+    };
+    let defaults = cp.macro_defaults;
+    cp.modulate_fx(&defaults, sr as f64);
+    cp
 }
 
 #[inline]
@@ -750,6 +811,9 @@ pub struct Synth {
     /// with the new patch, so a held chord carries over.
     keys_down: [(f64, u64); 128],
     key_counter: u64,
+    /// macro knobs: where the host/UI wants them, and the smoothed value the sound follows
+    macro_target: [f64; MAX_MACROS],
+    macro_cur: [f64; MAX_MACROS],
     dc_b0: f32,
     dc_a1: f32,
     dc_x: [f32; 2],
@@ -779,6 +843,8 @@ impl Synth {
             retired: [None, None],
             keys_down: [(0.0, 0); 128],
             key_counter: 0,
+            macro_target: [0.0; MAX_MACROS],
+            macro_cur: [0.0; MAX_MACROS],
             dc_b0: 1.0 / (1.0 + k),
             dc_a1: (k - 1.0) / (k + 1.0),
             dc_x: [0.0; 2],
@@ -788,6 +854,15 @@ impl Synth {
 
     pub fn sample_rate(&self) -> f32 {
         self.sr
+    }
+
+    /// Macro knob positions (0..1) from the host or UI; the sound glides there over ~20 ms.
+    pub fn set_macros(&mut self, v: [f32; MAX_MACROS]) {
+        for (t, x) in self.macro_target.iter_mut().zip(v) {
+            if x.is_finite() {
+                *t = x.clamp(0.0, 1.0) as f64;
+            }
+        }
     }
 
     /// Song tempo for synced LFOs.
@@ -825,6 +900,9 @@ impl Synth {
         self.stack_len = 0;
         self.mono_used = false;
         self.note_counter = 0;
+        // a new preset starts at its own knob positions (its effects were compiled for them)
+        self.macro_target = p.macro_defaults;
+        self.macro_cur = p.macro_defaults;
         self.patch.replace(p)
     }
 
@@ -1061,11 +1139,20 @@ impl Synth {
         out_l.fill(0.0);
         out_r.fill(0.0);
         let n = out_l.len();
+        // the effects run inside the chunk loop below, while `p` is borrowed: take them out of the patch meanwhile
+        // (std::mem::take leaves an empty Vec: no allocation)
+        let mut fx = match self.patch.as_deref_mut() {
+            Some(p) => std::mem::take(&mut p.fx),
+            None => Vec::new(),
+        };
         let Some(p) = self.patch.as_deref() else {
             self.clock += n as u64;
             return;
         };
         let sr = self.sr as f64;
+        let bpm = self.bpm;
+        let mtarget = self.macro_target;
+        let mut mcur = self.macro_cur;
         let amp_env = &p.patch.envelopes.amp;
         let vel_exp = 2.0 * p.patch.master.velocity_sensitivity as f64;
         let seed = p.patch.seed;
@@ -1084,6 +1171,18 @@ impl Synth {
 
         for c0 in (0..n).step_by(CHUNK) {
         let c1 = (c0 + CHUNK).min(n);
+        // macro knobs glide toward their targets, one step per chunk
+        let k = 1.0 - (-((c1 - c0) as f64) / (MACRO_SMOOTH_S * sr)).exp();
+        let mut moved = false;
+        for (c, t) in mcur.iter_mut().zip(mtarget) {
+            if *c != t {
+                *c = if (t - *c).abs() < 1e-5 { t } else { *c + (t - *c) * k };
+                moved = true;
+            }
+        }
+        if moved {
+            modulate_fx(&mut fx, &p.fx_routes, &mcur, sr);
+        }
         for (li, l) in p.lfos.iter().enumerate() {
             if l.retrigger {
                 continue;
@@ -1141,6 +1240,7 @@ impl Synth {
                 src[S_VEL] = v.vel;
                 src[S_KEY] = (pitch - 60.0) / 12.0;
                 src[S_RAND] = v.note_rand;
+                src[S_MACRO..S_MACRO + MAX_MACROS].copy_from_slice(&mcur);
                 for (li, l) in p.lfos.iter().enumerate() {
                     let w = if l.retrigger {
                         lfo_value(l, l.phase + lfo_rates[li] * trel as f64 / sr, lfo_edges[li], seed, li, v.ord)
@@ -1306,22 +1406,24 @@ impl Synth {
                 v.t += 1;
             }
         }
-        }
-        self.rng = rng;
-
         // effects in list order, on the sum of all voices
-        let bpm = self.bpm;
-        let p = self.patch.as_deref_mut().unwrap();
-        if !p.fx.is_empty() {
-            for i in 0..n {
+        if !fx.is_empty() {
+            for i in c0..c1 {
                 let mut x = [out_l[i] as f64, out_r[i] as f64];
-                for f in p.fx.iter_mut() {
+                for f in fx.iter_mut() {
                     x = f.process(x, clock + i as u64, sr, bpm);
                 }
                 out_l[i] = x[0] as f32;
                 out_r[i] = x[1] as f32;
             }
         }
+        }
+        self.rng = rng;
+        self.macro_cur = mcur;
+        if let Some(p) = self.patch.as_deref_mut() {
+            p.fx = fx;
+        }
+
         self.clock += n as u64;
 
         // preset switch in progress: fade the old patch out here, before the DC blocker (fading after it would
@@ -1557,6 +1659,51 @@ mod tests {
         assert!(r > 1000.0 * l, "expected right: l={l} r={r}");
         let (l, r) = side(16.5); // middle of a beat: left
         assert!(l > 1000.0 * r, "expected left: l={l} r={r}");
+    }
+
+    #[test]
+    fn macro_knob_glides() {
+        // macro1 turns the level down 24 dB; turning the knob from 0 to 1 must glide (~20 ms), not jump
+        let json = r#"{"oscillators": [{"type": "va", "wave": "sine", "random_phase": false}],
+                       "envelopes": {"amp": {"attack_s": 0.001, "sustain": 1.0}},
+                       "macros": [{"name": "Down", "value": 0}],
+                       "modulation": [{"source": "macro1", "target": "amp.level", "amount": -24}]}"#;
+        let mut s = synth_with(json);
+        s.note_on(69, 1.0);
+        let rms = |x: &[f32]| (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt();
+        let (mut l, mut r) = (vec![0.0f32; 4800], vec![0.0f32; 4800]);
+        s.process(&mut l, &mut r);
+        let before = rms(&l[2400..]);
+        s.set_macros([1.0, 0.0, 0.0, 0.0]);
+        let (mut l, mut r) = (vec![0.0f32; 9600], vec![0.0f32; 9600]);
+        s.process(&mut l, &mut r);
+        let early = rms(&l[0..240]); // first 5 ms: still mostly loud
+        let after = rms(&l[7200..]); // after 150 ms: settled
+        assert!(early > before * 0.5, "jumped: {early} vs {before}");
+        let db = 20.0 * (after / before).log10();
+        assert!((db + 24.0).abs() < 0.2, "settled at {db} dB");
+    }
+
+    #[test]
+    fn macro_moves_effects() {
+        // macro1 opens the reverb mix from 0: with the knob at 0 the tail after note-off is silent, at 1 it rings
+        let json = |v: f32| format!(r#"{{"oscillators": [{{"type": "va", "wave": "saw", "random_phase": false}}],
+                       "envelopes": {{"amp": {{"attack_s": 0.001, "release_s": 0.01}}}},
+                       "macros": [{{"name": "Space", "value": {v}}}],
+                       "fx": [{{"type": "reverb", "decay_s": 3, "mix": 0}}],
+                       "modulation": [{{"source": "macro1", "target": "fx1.mix", "amount": 0.8}}]}}"#);
+        let tail = |v: f32| {
+            let mut s = synth_with(&json(v));
+            s.note_on(57, 1.0);
+            let (mut l, mut r) = (vec![0.0f32; 4800], vec![0.0f32; 4800]);
+            s.process(&mut l, &mut r);
+            s.note_off(57);
+            let (mut l, mut r) = (vec![0.0f32; 24000], vec![0.0f32; 24000]);
+            s.process(&mut l, &mut r);
+            l[4800..].iter().map(|x| x * x).sum::<f32>()
+        };
+        assert!(tail(0.0) < 1e-6, "dry patch should have no tail");
+        assert!(tail(1.0) > 1.0, "macro should open the reverb");
     }
 
     #[test]

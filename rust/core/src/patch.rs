@@ -161,6 +161,15 @@ pub struct Envelopes {
     pub env2: Option<Envelope>,
 }
 
+/// A knob in the plugin; modulation source `macroN`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Macro {
+    pub name: String,
+    /// knob position when the preset loads, 0..1
+    #[serde(default = "half")]
+    pub value: f32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Lfo {
     #[serde(default = "sine")]
@@ -320,6 +329,8 @@ pub struct Patch {
     pub envelopes: Envelopes,
     #[serde(default)]
     pub lfos: Vec<Lfo>,
+    #[serde(default)]
+    pub macros: Vec<Macro>,
     #[serde(default)]
     pub modulation: Vec<Mod>,
     #[serde(default)]

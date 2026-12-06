@@ -76,3 +76,7 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
    instead of an exp(), oscillator frequency cached while pitch holds still (about 1.6x faster on typical
    patches: 0.3% of a core per voice). Windows/macOS builds: GitHub Actions builds and tests all three platforms (macOS as a universal arm64/x86_64
    bundle, unsigned) and publishes releases on `v*` tags.
+5. **Macros (done):** up to 4 knobs per preset (`macros`: name + start value), wired through the mod matrix as
+   sources `macro1`..`macro4`, plus effect targets `fxN.mix/drive/feedback/decay` (macro sources only). Host
+   parameters Macro 1-4, smoothed over 20 ms; the UI shows the preset's names and sets the knobs when a preset is
+   clicked. Effects now run per 64-sample chunk inside the voice loop so knob changes reach them.

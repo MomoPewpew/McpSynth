@@ -47,6 +47,8 @@ pub struct Snapshot {
     pub test: Vec<Entry>,
     pub unsupported: Vec<String>,
     pub error: Option<String>,
+    /// names of the loaded preset's macro knobs (Macro 1..4 parameters)
+    pub macros: Vec<String>,
 }
 
 pub struct Shared {
@@ -66,6 +68,28 @@ pub struct SynthParams {
     pub state: Arc<RwLock<PersistState>>,
     #[id = "volume"]
     pub volume: FloatParam,
+    // macro knobs: each preset names and wires its own (patch "macros"); the host sees generic names
+    #[id = "macro1"]
+    pub macro1: FloatParam,
+    #[id = "macro2"]
+    pub macro2: FloatParam,
+    #[id = "macro3"]
+    pub macro3: FloatParam,
+    #[id = "macro4"]
+    pub macro4: FloatParam,
+}
+
+impl SynthParams {
+    pub fn macros(&self) -> [&FloatParam; 4] {
+        [&self.macro1, &self.macro2, &self.macro3, &self.macro4]
+    }
+}
+
+fn macro_param(name: &str) -> FloatParam {
+    FloatParam::new(name, 0.5, FloatRange::Linear { min: 0.0, max: 1.0 })
+        .with_unit(" %")
+        .with_value_to_string(formatters::v2s_f32_percentage(0))
+        .with_string_to_value(formatters::s2v_f32_percentage())
 }
 
 impl Default for SynthParams {
@@ -82,6 +106,10 @@ impl Default for SynthParams {
             .with_unit(" dB")
             .with_value_to_string(formatters::v2s_f32_gain_to_db(1))
             .with_string_to_value(formatters::s2v_f32_gain_to_db()),
+            macro1: macro_param("Macro 1"),
+            macro2: macro_param("Macro 2"),
+            macro3: macro_param("Macro 3"),
+            macro4: macro_param("Macro 4"),
         }
     }
 }
@@ -139,6 +167,7 @@ fn worker_loop(shared: Arc<Shared>, mut patch_tx: rtrb::Producer<PatchBox>, mut 
     let mut last_beat = Instant::now() - Duration::from_secs(10);
     let mut unsupported: Vec<String> = Vec::new();
     let mut error: Option<String> = None;
+    let mut macro_names: Vec<String> = Vec::new();
 
     // identity: keep the id/name from the project, or create them
     {
@@ -176,6 +205,7 @@ fn worker_loop(shared: Arc<Shared>, mut patch_tx: rtrb::Producer<PatchBox>, mut 
                     Ok(patch) => {
                         let c = compile(patch, f32::from_bits(sr_bits));
                         unsupported = c.unsupported.clone();
+                        macro_names = c.patch.macros.iter().take(4).map(|m| m.name.clone()).collect();
                         error = None;
                         if patch_tx.push(Box::new(c)).is_ok() {
                             compiled_key = Some(key);
@@ -212,7 +242,7 @@ fn worker_loop(shared: Arc<Shared>, mut patch_tx: rtrb::Producer<PatchBox>, mut 
                     let _ = protocol::write_atomic(&protocol::instance_dir(&id).join("instance.json"), &s);
                 }
             }
-            *shared.snapshot.lock().unwrap() = Snapshot { library, folders, test, unsupported: unsupported.clone(), error: error.clone() };
+            *shared.snapshot.lock().unwrap() = Snapshot { library, folders, test, unsupported: unsupported.clone(), error: error.clone(), macros: macro_names.clone() };
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -274,6 +304,8 @@ impl Plugin for McpSynth {
             }
         }
 
+        let m = self.params.macros().map(|p| p.value());
+        self.synth.set_macros(m);
         let transport = context.transport();
         if let Some(bpm) = transport.tempo {
             self.synth.set_tempo(bpm); // synced LFOs and delays follow the song tempo

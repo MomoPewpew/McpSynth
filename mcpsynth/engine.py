@@ -365,6 +365,7 @@ def render_voice(patch: Patch, plan: VoicePlan, vi: int, global_lfos: list, bpm:
         "note_random": _step(n, segs, seg_rand),
         "env1": envelope_segments(patch.envelopes.env1, n, segs) if patch.envelopes.env1 else 0.0,
         "env2": envelope_segments(patch.envelopes.env2, n, segs) if patch.envelopes.env2 else 0.0,
+        **patch.macro_values(),
     }
     for li, l in enumerate(patch.lfos):
         if l.retrigger:  # restart at every key-down
@@ -476,7 +477,8 @@ def render(patch: Patch, notes: list[Note], tempo_bpm: float = 120.0) -> np.ndar
     if not notes:
         raise ValueError("no notes to render")
     note_end = max(nt.start + nt.dur for nt in notes)
-    tail = 2.0 * patch.envelopes.amp.release_s + fxmod.tail_seconds(patch.fx, tempo_bpm)
+    effects = patch.effective_fx()
+    tail = 2.0 * patch.envelopes.amp.release_s + fxmod.tail_seconds(effects, tempo_bpm)
     total = int(min(note_end + tail + 0.1, MAX_SECONDS) * SR)
 
     global_lfos = [lfo_wave(l, total, SR, (patch.seed, li, GLOBAL), lfo_rate(l, tempo_bpm))
@@ -491,7 +493,7 @@ def render(patch: Patch, notes: list[Note], tempo_bpm: float = 120.0) -> np.ndar
         mix[:, s:e] += v[:, :e - s]
 
     mix *= INTERNAL_GAIN
-    for effect in patch.fx:
+    for effect in effects:
         mix = fxmod.apply(effect, mix, SR, patch.seed, tempo_bpm)
 
     # DC blocker (5 Hz highpass), as on any real synth output: asymmetric waveshaping (fold, drive) shifts the average

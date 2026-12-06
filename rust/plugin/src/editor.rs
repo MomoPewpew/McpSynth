@@ -77,6 +77,8 @@ struct ExportState {
 }
 
 struct UiState {
+    /// a preset was just loaded: set the Macro parameters to its knob positions
+    load_macros: Option<Vec<f32>>,
     name_buf: String,
     editing_name: bool,
     search: String,
@@ -211,15 +213,16 @@ fn danger_button(ui: &mut egui::Ui, text: &str) -> bool {
         .clicked()
 }
 
-fn load(shared: &Shared, source: &str, dir: PathBuf, file: &str, name: &str) -> Result<(), String> {
+/// Load a preset; returns its macro knob positions (the caller sets the Macro parameters to them).
+fn load(shared: &Shared, source: &str, dir: PathBuf, file: &str, name: &str) -> Result<Vec<f32>, String> {
     let json = std::fs::read_to_string(dir.join(file)).map_err(|err| format!("can't read {file}: {err}"))?;
-    mcpsynth_core::Patch::from_json(&json).map_err(|err| format!("{file}: {err}"))?;
+    let patch = mcpsynth_core::Patch::from_json(&json).map_err(|err| format!("{file}: {err}"))?;
     let mut p = shared.persist.write().unwrap();
     p.patch_json = json;
     p.loaded = Loaded { name: name.into(), source: source.into(), file: file.into() };
     drop(p);
     shared.dirty.store(true, Ordering::Relaxed);
-    Ok(())
+    Ok(patch.macros.iter().take(4).map(|m| m.value).collect())
 }
 
 /// Open `dir` in the system file manager (created first so there is something to open).
@@ -520,6 +523,16 @@ fn do_save(st: &mut UiState, shared: &Shared, id: &str, file: &str, name: &str) 
 }
 
 #[allow(clippy::too_many_arguments)]
+fn loaded(st: &mut UiState, r: Result<Vec<f32>, String>) {
+    match r {
+        Ok(m) => {
+            st.message = None;
+            st.load_macros = Some(m);
+        }
+        Err(e) => st.message = Some(e),
+    }
+}
+
 fn apply(st: &mut UiState, shared: &Shared, id: &str, lib: &[Entry], folders: &[String], test: &[Entry], now: f64, a: Action) {
     match a {
         Action::Click { key, double } => {
@@ -537,12 +550,12 @@ fn apply(st: &mut UiState, shared: &Shared, id: &str, lib: &[Entry], folders: &[
             match &key {
                 Key::Lib(rel) => {
                     if let Some(e) = lib.iter().find(|e| &e.file == rel) {
-                        st.message = load(shared, "library", protocol::library_dir(), &e.file, &e.name).err();
+                        loaded(st, load(shared, "library", protocol::library_dir(), &e.file, &e.name));
                     }
                 }
                 Key::Test(file) => {
                     if let Some(e) = test.iter().find(|e| &e.file == file) {
-                        st.message = load(shared, "test", protocol::test_dir(id), &e.file, &e.name).err();
+                        loaded(st, load(shared, "test", protocol::test_dir(id), &e.file, &e.name));
                     }
                 }
                 Key::Folder(_) => {}
@@ -675,6 +688,7 @@ fn current_name(key: &Key, lib: &[Entry], test: &[Entry]) -> Option<String> {
 pub fn create(params: Arc<SynthParams>, shared: Arc<Shared>) -> Option<Box<dyn Editor>> {
     let parent = Arc::new(AtomicU32::new(0));
     let state = UiState {
+        load_macros: None,
         name_buf: String::new(),
         editing_name: false,
         search: String::new(),
@@ -688,13 +702,14 @@ pub fn create(params: Arc<SynthParams>, shared: Arc<Shared>) -> Option<Box<dyn E
         export: Arc::new(ExportState::default()),
         keyboard: KeyboardGrab::new(parent.clone()),
     };
+    let editor_state = params.editor_state.clone();
     let inner = create_egui_editor(
-        params.editor_state.clone(),
+        editor_state,
         state,
         |ctx, _| {
             ctx.set_visuals(egui::Visuals::dark());
         },
-        move |ctx, _setter, st| {
+        move |ctx, setter, st| {
             ctx.request_repaint_after(Duration::from_millis(300));
             let snap = shared.snapshot.lock().unwrap().clone();
             let (id, name, loaded) = {
@@ -753,6 +768,16 @@ pub fn create(params: Arc<SynthParams>, shared: Arc<Shared>) -> Option<Box<dyn E
                     };
                     ui.label(egui::RichText::new(format!("({src})")).color(DIM));
                 });
+                if !snap.macros.is_empty() {
+                    // the preset's macro knobs (host parameters Macro 1..4, so they automate and MIDI-map)
+                    ui.horizontal(|ui| {
+                        for (name, p) in snap.macros.iter().zip(params.macros()) {
+                            ui.label(egui::RichText::new(name).color(ACCENT));
+                            ui.add(nih_plug_egui::widgets::ParamSlider::for_param(p, setter).with_width(100.0));
+                            ui.add_space(8.0);
+                        }
+                    });
+                }
                 if !snap.unsupported.is_empty() {
                     ui.label(
                         egui::RichText::new(format!("Not in the plugin engine yet (ignored): {}", snap.unsupported.join(", ")))
@@ -956,6 +981,14 @@ pub fn create(params: Arc<SynthParams>, shared: Arc<Shared>) -> Option<Box<dyn E
 
             for a in actions {
                 apply(st, &shared, &id, &snap.library, &snap.folders, &snap.test, now, a);
+            }
+            // a preset was loaded: its knobs start where the preset says (the host records it like a knob turn)
+            if let Some(m) = st.load_macros.take() {
+                for (p, v) in params.macros().into_iter().zip(m) {
+                    setter.begin_set_parameter(p);
+                    setter.set_parameter(p, v);
+                    setter.end_set_parameter(p);
+                }
             }
             // a text field is being edited: take the keyboard from the host (see focus.rs)
             st.keyboard.update(ctx.wants_keyboard_input());

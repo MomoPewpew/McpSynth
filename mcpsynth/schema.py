@@ -124,6 +124,11 @@ class LFO(Strict):
 
 # --------------------------------------------------------------------------- modulation
 
+class Macro(Strict):
+    name: str = Field(..., min_length=1, max_length=16, description="Knob label in the plugin, e.g. 'Brightness', 'Space'.")
+    value: float = Field(0.5, ge=0, le=1, description="Knob position when the preset loads (and in offline renders).")
+
+
 MOD_SOURCES_STATIC = ("amp_env", "env1", "env2", "velocity", "key", "note_random")
 
 # target -> (unit description, kind)
@@ -139,11 +144,23 @@ TARGET_UNITS = {
     "filterN.resonance": "resonance units (0..1)",
     "amp.level": "dB",
     "amp.pan": "pan units (-1..1)",
+    "fxN.mix": "mix units (0..1), any effect; macro sources only",
+    "fxN.drive": "dB, distortion only; macro sources only",
+    "fxN.feedback": "feedback units (0..0.95), delay only; macro sources only",
+    "fxN.decay": "seconds, reverb only; macro sources only",
+}
+
+# fx target param -> (effect field, effect types that have it, lowest, highest)
+FX_TARGETS = {
+    "mix": ("mix", ("distortion", "chorus", "delay", "reverb"), 0.0, 1.0),
+    "drive": ("drive_db", ("distortion",), 0.0, 48.0),
+    "feedback": ("feedback", ("delay",), 0.0, 0.95),
+    "decay": ("decay_s", ("reverb",), 0.2, 30.0),
 }
 
 
 class Mod(Strict):
-    source: str = Field(..., description="lfo1..lfo4, amp_env, env1, env2, velocity, key, note_random")
+    source: str = Field(..., description="lfo1..lfo4, macro1..macro4, amp_env, env1, env2, velocity, key, note_random")
     target: str = Field(..., description="e.g. filter1.cutoff, osc2.position, pitch, amp.level")
     amount: float = Field(..., ge=-96, le=96, description="In the target's mod unit (see TARGET_UNITS).")
 
@@ -224,6 +241,7 @@ class Patch(Strict):
     voice: Voice = Field(default_factory=Voice)
     envelopes: Envelopes = Field(default_factory=Envelopes)
     lfos: list[LFO] = Field(default_factory=list, max_length=4)
+    macros: list[Macro] = Field(default_factory=list, max_length=4, description="Knobs in the plugin: sources macro1..macro4.")
     modulation: list[Mod] = Field(default_factory=list, max_length=32)
     fx: list[Effect] = Field(default_factory=list, max_length=8, description="Applied in list order.")
     master: Master = Field(default_factory=Master)
@@ -239,20 +257,25 @@ class Patch(Strict):
 
     @model_validator(mode="after")
     def _check_mods(self) -> "Patch":
-        sources = set(MOD_SOURCES_STATIC) | {f"lfo{i + 1}" for i in range(len(self.lfos))}
+        sources = set(MOD_SOURCES_STATIC) | {f"lfo{i + 1}" for i in range(len(self.lfos))} \
+            | {f"macro{i + 1}" for i in range(len(self.macros))}
         errors = []
         if self.voice.glide_s > 0 and self.voice.mode == "poly":
             errors.append("voice.glide_s: glide needs voice.mode 'mono' or 'legato'")
         for i, m in enumerate(self.modulation):
             where = f"modulation.{i}"
             if m.source not in sources:
-                hint = " (define it in 'lfos' first)" if m.source.startswith("lfo") else ""
+                hint = (" (define it in 'lfos' first)" if m.source.startswith("lfo")
+                        else " (define it in 'macros' first)" if m.source.startswith("macro") else "")
                 errors.append(f"{where}.source: unknown source '{m.source}'{hint}; available: {sorted(sources)}")
             if m.source in ("env1", "env2") and getattr(self.envelopes, m.source) is None:
                 errors.append(f"{where}.source: '{m.source}' is used but envelopes.{m.source} is not defined")
             err = self._check_target(m.target)
             if err:
                 errors.append(f"{where}.target: {err}")
+            elif m.target.startswith("fx") and not m.source.startswith("macro"):
+                errors.append(f"{where}: effects process the sum of all notes, so only macro sources can modulate "
+                              f"'{m.target}'")
         if errors:
             raise ValueError("; ".join(errors))
         return self
@@ -285,7 +308,34 @@ class Patch(Strict):
             if param not in ("cutoff", "resonance"):
                 return f"'{t}': filters support ['cutoff', 'resonance']"
             return None
+        if head.startswith("fx") and head[2:].isdigit():
+            n = int(head[2:])
+            if not 1 <= n <= len(self.fx):
+                return f"'{t}': there are only {len(self.fx)} effects"
+            kind = self.fx[n - 1].type
+            allowed = sorted(k for k, (_, types, _, _) in FX_TARGETS.items() if kind in types)
+            if param not in allowed:
+                return f"'{t}': {kind} supports {allowed}" if allowed else f"'{t}': {kind} has no modulatable parameters"
+            return None
         return f"unknown target '{t}'; see TARGET_UNITS: {list(TARGET_UNITS)}"
+
+    def macro_values(self) -> dict[str, float]:
+        return {f"macro{i + 1}": m.value for i, m in enumerate(self.macros)}
+
+    def effective_fx(self) -> list:
+        """The effects with macro modulation applied (macros hold still in an offline render)."""
+        vals = self.macro_values()
+        out = []
+        for i, e in enumerate(self.fx):
+            upd = {}
+            for param, (field, types, lo, hi) in FX_TARGETS.items():
+                if e.type not in types:
+                    continue
+                d = sum(m.amount * vals[m.source] for m in self.modulation if m.target == f"fx{i + 1}.{param}")
+                if d:
+                    upd[field] = min(max(getattr(e, field) + d, lo), hi)
+            out.append(e.model_copy(update=upd) if upd else e)
+        return out
 
 
 # --------------------------------------------------------------------------- render request

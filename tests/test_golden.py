@@ -135,6 +135,28 @@ CASES = {
                              {"type": "chorus", "voices": 2, "mix": 0.4},
                              {"type": "delay", "sync": "1/4", "feedback": 0.35, "mix": 0.2},
                              {"type": "reverb", "decay_s": 6, "size": 0.9, "predelay_ms": 45, "mix": 0.5}]}, "chord"),
+
+    # ---- macros: knob positions as modulation sources, on voice targets and effect parameters
+    "macros_voice": ({"oscillators": [{"type": "va", "wave": "saw", **FP}, {"type": "va", "wave": "square", "semitones": -12, **FP}],
+                      "filters": [{"type": "lowpass", "slope_db": 24, "cutoff_hz": 500, "resonance": 0.3}],
+                      "macros": [{"name": "Bright", "value": 0.7}, {"name": "Sub", "value": 0.25}, {"name": "Pan", "value": 0.9}],
+                      "modulation": [{"source": "macro1", "target": "filter1.cutoff", "amount": 3},
+                                     {"source": "macro1", "target": "filter1.resonance", "amount": 0.3},
+                                     {"source": "macro2", "target": "osc2.level", "amount": -12},
+                                     {"source": "macro3", "target": "amp.pan", "amount": -0.8}]}, "bassline"),
+    "macros_fx": ({"oscillators": [{"type": "va", "wave": "saw", **FP, "unison": {"voices": 2, "detune_cents": 10}}],
+                   "envelopes": {"amp": {"attack_s": 0.01, "decay_s": 0.3, "sustain": 0.6, "release_s": 0.3}},
+                   "macros": [{"name": "Grit", "value": 0.6}, {"name": "Space", "value": 0.8}],
+                   "fx": [{"type": "distortion", "mode": "soft", "drive_db": 6, "mix": 0.5},
+                          {"type": "chorus", "mix": 0.2},
+                          {"type": "delay", "sync": "1/8", "feedback": 0.2, "mix": 0.15},
+                          {"type": "reverb", "decay_s": 2, "mix": 0.2}],
+                   "modulation": [{"source": "macro1", "target": "fx1.drive", "amount": 18},
+                                  {"source": "macro1", "target": "fx1.mix", "amount": 0.5},
+                                  {"source": "macro2", "target": "fx2.mix", "amount": 0.3},
+                                  {"source": "macro2", "target": "fx3.feedback", "amount": 0.5},
+                                  {"source": "macro2", "target": "fx4.decay", "amount": 6},
+                                  {"source": "macro2", "target": "fx4.mix", "amount": 0.4}]}, "melody"),
 }
 
 
