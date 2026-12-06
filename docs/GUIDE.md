@@ -183,6 +183,10 @@ and automate it in their DAW. Good macros:
 - Stay musical at both ends: render once with each macro at 0 and at 1 if a route is large (big cutoff or
   drive amounts) to check nothing gets silent, harsh or clipped.
 When the user asks for "Space at 80%", set that macro's `value` to 0.8 (and re-render) rather than rewiring it.
+`get_instance` shows the loaded preset's knobs: `macros: [{name, value, preset_value}]`, where `value` is where the
+user has the knob now. "Variations of this, with the knobs where I have them": copy those `value`s into the
+patch's `macros` before varying it. Saving from the test bin (💾) keeps the user's knob positions, and the 💾 on the
+loaded library preset writes them in as its new starting positions.
 The plugin's knobs are host parameters "Macro 1".."Macro 4" (automation lanes keep those generic names).
 
 ### Effects (in list order)

@@ -100,6 +100,8 @@ enum Action {
     Click { key: Key, double: bool },
     ToggleFolder(String),
     Export(String),
+    /// write the current knob positions into a library preset as its new start values
+    SaveKnobs(String),
     AskDelete(Key),
     ConfirmDelete,
     CancelPending,
@@ -311,6 +313,8 @@ struct LibCtx<'a> {
     lib: &'a [Entry],
     folders: &'a [String],
     loaded: &'a Loaded,
+    /// the loaded preset has macro knobs
+    has_macros: bool,
     dragging: Option<Arc<DragItem>>,
     released: bool,
     actions: Vec<Action>,
@@ -369,6 +373,12 @@ fn library_preset_row(ui: &mut egui::Ui, st: &mut UiState, cx: &mut LibCtx, e: &
                 }
                 if icon_button(ui, ICON_EXPORT, "Export a copy (.json)") {
                     return Some(Action::Export(e.file.clone()));
+                }
+                if is_loaded
+                    && cx.has_macros
+                    && icon_button(ui, ICON_SAVE, "Save the current knob positions as this preset's starting positions")
+                {
+                    return Some(Action::SaveKnobs(e.file.clone()));
                 }
             }
             None
@@ -513,6 +523,16 @@ fn do_move(st: &mut UiState, shared: &Shared, item: &DragItem, dest: &str) {
 }
 
 fn do_save(st: &mut UiState, shared: &Shared, id: &str, file: &str, name: &str) {
+    // saving the loaded preset keeps the knobs where the user put them
+    let is_loaded = {
+        let p = shared.persist.read().unwrap();
+        p.loaded.source == "test" && p.loaded.file == file
+    };
+    if is_loaded && !shared.snapshot.lock().unwrap().macros.is_empty() {
+        if let Ok(json) = protocol::set_macro_values(&protocol::test_dir(id).join(file), &shared.macro_values()) {
+            shared.persist.write().unwrap().patch_json = json;
+        }
+    }
     let r = protocol::save_to_library(id, file, name).map(|new_rel| {
         let mut p = shared.persist.write().unwrap();
         if p.loaded.source == "test" && p.loaded.file == file {
@@ -565,6 +585,17 @@ fn apply(st: &mut UiState, shared: &Shared, id: &str, lib: &[Entry], folders: &[
             if !st.expanded.remove(&f) {
                 st.expanded.insert(f);
             }
+        }
+        Action::SaveKnobs(rel) => {
+            let r = protocol::set_macro_values(&protocol::library_dir().join(&rel), &shared.macro_values()).map(|json| {
+                let mut p = shared.persist.write().unwrap();
+                if p.loaded.source == "library" && p.loaded.file == rel {
+                    p.patch_json = json; // same sound: the worker sees only start values changed and keeps playing
+                }
+                drop(p);
+                st.notice = Some(format!("Saved the knob positions in {}", base_of(&rel)));
+            });
+            result_msg(st, r, "save the knobs");
         }
         Action::Export(rel) => export(protocol::library_dir().join(&rel), base_of(&rel).to_string(), st.export.clone()),
         Action::AskDelete(k) => st.pending = Some(Pending::Delete(k)),
@@ -846,6 +877,7 @@ pub fn create(params: Arc<SynthParams>, shared: Arc<Shared>) -> Option<Box<dyn E
                     lib: &snap.library,
                     folders: &snap.folders,
                     loaded: &loaded,
+                    has_macros: !snap.macros.is_empty(),
                     dragging: dragging.clone(),
                     released,
                     actions: Vec::new(),

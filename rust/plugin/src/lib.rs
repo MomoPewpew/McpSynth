@@ -58,6 +58,14 @@ pub struct Shared {
     pub dirty: AtomicBool,
     sample_rate: AtomicU32,
     stop: AtomicBool,
+    /// current Macro 1..4 positions (f32 bits), stored by the audio thread for the worker and the GUI
+    macro_values: [AtomicU32; 4],
+}
+
+impl Shared {
+    pub fn macro_values(&self) -> [f32; 4] {
+        std::array::from_fn(|i| f32::from_bits(self.macro_values[i].load(Ordering::Relaxed)))
+    }
 }
 
 #[derive(Params)]
@@ -135,6 +143,7 @@ impl Default for McpSynth {
             dirty: AtomicBool::new(true),
             sample_rate: AtomicU32::new(0),
             stop: AtomicBool::new(false),
+            macro_values: Default::default(),
         });
         let (patch_tx, patch_rx) = rtrb::RingBuffer::new(8);
         let (trash_tx, trash_rx) = rtrb::RingBuffer::new(32);
@@ -168,6 +177,8 @@ fn worker_loop(shared: Arc<Shared>, mut patch_tx: rtrb::Producer<PatchBox>, mut 
     let mut unsupported: Vec<String> = Vec::new();
     let mut error: Option<String> = None;
     let mut macro_names: Vec<(String, f32)> = Vec::new();
+    // the compiled patch with its macro start values left out: a change to only those needs no recompile
+    let mut compiled_shape: Option<serde_json::Value> = None;
 
     // identity: keep the id/name from the project, or create them
     {
@@ -201,6 +212,16 @@ fn worker_loop(shared: Arc<Shared>, mut patch_tx: rtrb::Producer<PatchBox>, mut 
             json.hash(&mut h);
             let key = (h.finish(), sr_bits);
             if compiled_key != Some(key) {
+                let shape = macro_free_shape(&json);
+                if shape.is_some() && shape == compiled_shape {
+                    // only the knobs' start values changed (saved from the GUI): keep the running patch
+                    if let Ok(patch) = Patch::from_json(&json) {
+                        macro_names = patch.macros.iter().take(4).map(|m| (m.name.clone(), m.value)).collect();
+                    }
+                    compiled_key = Some(key);
+                    shared.dirty.store(true, Ordering::Relaxed);
+                    continue;
+                }
                 match Patch::from_json(&json) {
                     Ok(patch) => {
                         let c = compile(patch, f32::from_bits(sr_bits));
@@ -209,6 +230,7 @@ fn worker_loop(shared: Arc<Shared>, mut patch_tx: rtrb::Producer<PatchBox>, mut 
                         error = None;
                         if patch_tx.push(Box::new(c)).is_ok() {
                             compiled_key = Some(key);
+                            compiled_shape = shape;
                         }
                     }
                     Err(e) => {
@@ -236,6 +258,14 @@ fn worker_loop(shared: Arc<Shared>, mut patch_tx: rtrb::Producer<PatchBox>, mut 
                     loaded: &loaded,
                     unsupported: &unsupported,
                     test: &test,
+                    macros: {
+                        let now = shared.macro_values();
+                        macro_names
+                            .iter()
+                            .zip(now)
+                            .map(|((name, preset), v)| protocol::MacroState { name: name.clone(), value: v, preset_value: *preset })
+                            .collect()
+                    },
                 };
                 if let Ok(s) = serde_json::to_string_pretty(&file) {
                     let _ = std::fs::create_dir_all(protocol::test_dir(&id));
@@ -246,6 +276,19 @@ fn worker_loop(shared: Arc<Shared>, mut patch_tx: rtrb::Producer<PatchBox>, mut 
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// A patch's JSON with every macro `value` removed, to tell "only the knob start values changed" apart.
+fn macro_free_shape(json: &str) -> Option<serde_json::Value> {
+    let mut v: serde_json::Value = serde_json::from_str(json).ok()?;
+    if let Some(ms) = v.get_mut("macros").and_then(|m| m.as_array_mut()) {
+        for m in ms {
+            if let Some(o) = m.as_object_mut() {
+                o.remove("value");
+            }
+        }
+    }
+    Some(v)
 }
 
 impl Plugin for McpSynth {
@@ -306,6 +349,9 @@ impl Plugin for McpSynth {
 
         let m = self.params.macros().map(|p| p.value());
         self.synth.set_macros(m);
+        for (a, v) in self.shared.macro_values.iter().zip(m) {
+            a.store(v.to_bits(), Ordering::Relaxed);
+        }
         let transport = context.transport();
         if let Some(bpm) = transport.tempo {
             self.synth.set_tempo(bpm); // synced LFOs and delays follow the song tempo
@@ -375,6 +421,7 @@ pub fn spawn_headless_worker(sample_rate: f32) -> (Arc<Shared>, rtrb::Consumer<B
         dirty: AtomicBool::new(true),
         sample_rate: AtomicU32::new(sample_rate.to_bits()),
         stop: AtomicBool::new(false),
+        macro_values: Default::default(),
     });
     let (tx, rx) = rtrb::RingBuffer::new(8);
     let (_trash_tx, trash_rx) = rtrb::RingBuffer::new(8);

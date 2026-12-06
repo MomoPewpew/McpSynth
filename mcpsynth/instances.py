@@ -118,7 +118,8 @@ def send_to_instance(name: str, patches: list, replace: bool = False) -> dict:
 
 
 def get_instance(name: str, include_patches: bool = True) -> dict:
-    """Test bin (in display order, 1-based), loaded preset, rejected presets."""
+    """Test bin (in display order, 1-based), loaded preset, its macro knobs (where the user has them now and where the
+    preset starts them), rejected presets."""
     d = find_instance(name)
     info = _read_json(d / "instance.json") or {}
     test = []
@@ -133,6 +134,7 @@ def get_instance(name: str, include_patches: bool = True) -> dict:
         "name": info.get("name"),
         "alive": time.time() - info.get("heartbeat_unix", 0) < ALIVE_SECS,
         "loaded": info.get("loaded"),
+        "macros": info.get("macros", []),
         "unsupported_in_plugin": info.get("unsupported", []),
         "test_bin": test,
         "rejected": rejected,

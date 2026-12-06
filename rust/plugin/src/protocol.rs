@@ -258,6 +258,22 @@ fn set_patch_name(path: &Path, new_name: &str) -> std::io::Result<()> {
     write_atomic(path, &(serde_json::to_string_pretty(&v).map_err(|e| io_err(e.to_string()))? + "\n"))
 }
 
+/// Write knob positions into a preset's `macros[i].value` (rounded to 0.001). Returns the new JSON text.
+pub fn set_macro_values(path: &Path, values: &[f32]) -> std::io::Result<String> {
+    let text = std::fs::read_to_string(path)?;
+    let mut v: serde_json::Value = serde_json::from_str(&text).map_err(|e| io_err(e.to_string()))?;
+    let ms = v.get_mut("macros").and_then(|m| m.as_array_mut()).ok_or_else(|| io_err("this preset has no macros"))?;
+    for (m, x) in ms.iter_mut().zip(values) {
+        if let Some(o) = m.as_object_mut() {
+            let r = ((x.clamp(0.0, 1.0) as f64) * 1000.0).round() / 1000.0;
+            o.insert("value".into(), serde_json::json!(r));
+        }
+    }
+    let out = serde_json::to_string_pretty(&v).map_err(|e| io_err(e.to_string()))? + "\n";
+    write_atomic(path, &out)?;
+    Ok(out)
+}
+
 fn check_preset_name(name: &str) -> std::io::Result<&str> {
     let n = name.trim();
     if n.is_empty() {
@@ -347,6 +363,15 @@ pub struct InstanceFile<'a> {
     pub loaded: &'a Loaded,
     pub unsupported: &'a [String],
     pub test: &'a [Entry],
+    /// the loaded preset's knobs: where the user has them now, and where the preset starts them
+    pub macros: Vec<MacroState>,
+}
+
+#[derive(Serialize)]
+pub struct MacroState {
+    pub name: String,
+    pub value: f32,
+    pub preset_value: f32,
 }
 
 #[derive(Deserialize)]
@@ -385,6 +410,23 @@ pub fn free_name(except_id: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn macro_values_written() {
+        let dir = std::env::temp_dir().join(format!("mcpsynth-macro-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("p.json");
+        std::fs::write(&f, r#"{"name": "P", "oscillators": [{"type": "va"}], "macros": [{"name": "A", "value": 0.5}, {"name": "B"}]}"#).unwrap();
+        let out = set_macro_values(&f, &[0.81234, 1.7]).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["macros"][0]["value"], serde_json::json!(0.812));
+        assert_eq!(v["macros"][1]["value"], serde_json::json!(1.0)); // clamped
+        assert_eq!(v["macros"][1]["name"], "B");
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), out);
+        std::fs::write(&f, r#"{"name": "Q", "oscillators": [{"type": "va"}]}"#).unwrap();
+        assert!(set_macro_values(&f, &[0.1]).is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     use super::*;
 
     fn patch(name: &str) -> String {
