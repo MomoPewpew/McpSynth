@@ -159,6 +159,24 @@ pub fn hash_uniform(seed: i64, tag: u64, a: u64, b: i64) -> f64 {
 }
 
 /// "1/8d" -> length in beats (whole note = 4 beats), as `schema.sync_seconds`.
+/// Pitch of every key under a tuning (Python `Tuning.key_pitches`), and the keys per period. 12-TET without one.
+fn key_pitches(t: Option<&crate::patch::Tuning>) -> ([f64; 128], i32) {
+    let mut out: [f64; 128] = std::array::from_fn(|k| k as f64);
+    let Some((t, deg)) = t.and_then(|t| Some((t, t.degree_cents()?))) else { return (out, 12) };
+    let n = deg.len() as i32;
+    let period = deg[deg.len() - 1];
+    let rp = match t.root_hz {
+        Some(hz) if hz > 0.0 => 69.0 + 12.0 * (hz / 440.0).log2(),
+        _ => t.root as f64,
+    };
+    for (k, p) in out.iter_mut().enumerate() {
+        let d = k as i32 - t.root;
+        let (o, i) = (d.div_euclid(n), d.rem_euclid(n));
+        *p = rp + (o as f64 * period + if i > 0 { deg[i as usize - 1] } else { 0.0 }) / 100.0;
+    }
+    (out, n)
+}
+
 pub(crate) fn sync_beats(s: &str) -> Option<f64> {
     let dotted = s.ends_with('d');
     let triplet = s.ends_with('t');
@@ -410,6 +428,10 @@ pub struct CompiledPatch {
     pub patch: Patch,
     pub unsupported: Vec<String>,
     arp: Option<CompiledArp>,
+    /// pitch (fractional MIDI note) each key plays: the tuning
+    key_pitch: [f64; 128],
+    /// keys per octave / period of the tuning (arp octaves)
+    period_keys: i32,
     /// chord memory offsets ([0] when off)
     chord: [i32; MAX_CHORD],
     chord_len: usize,
@@ -838,7 +860,10 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
     for (c, &v) in chord.iter_mut().zip(&patch.voice.chord) {
         *c = v;
     }
+    let (key_pitch, period_keys) = key_pitches(patch.tuning.as_ref());
     let mut cp = CompiledPatch {
+        key_pitch,
+        period_keys,
         arp,
         chord,
         chord_len,
@@ -1008,6 +1033,8 @@ struct Voice {
     age: u64,
     /// pitch in MIDI notes (with glide)
     pitch: f64,
+    /// per-note tuning from the host (CLAP / VST3 note expression), semitones
+    expr_tune: f64,
     target: f64,
     glide_from: f64,
     glide_t0: u64,
@@ -1046,6 +1073,7 @@ impl Default for Voice {
             kill_at: None,
             age: 0,
             pitch: 0.0,
+            expr_tune: 0.0,
             target: 0.0,
             glide_from: 0.0,
             glide_t0: 0,
@@ -1360,8 +1388,8 @@ impl Synth {
             ord,
             note_rand: hash_uniform(p.patch.seed, TAG_NOTE_RANDOM, ord, 0),
             age: self.age_counter,
-            pitch: note as f64,
-            target: note as f64,
+            pitch: p.key_pitch[note as usize & 127],
+            target: p.key_pitch[note as usize & 127],
             ..Voice::default()
         };
         for (oi, osc) in p.oscs.iter().enumerate() {
@@ -1482,7 +1510,7 @@ impl Synth {
 
     fn arp_fire(&mut self, a: CompiledArp, l: u64) {
         let Some(p) = self.patch.as_deref() else { return };
-        let (chord, clen, seed) = (p.chord, p.chord_len, p.patch.seed);
+        let (chord, clen, seed, pk) = (p.chord, p.chord_len, p.patch.seed, p.period_keys);
         // held keys in press order, expanded by chord memory, each pitch once
         let mut keys = [(0u64, 0u8, 0.0f64); 128];
         let mut nk = 0;
@@ -1520,7 +1548,7 @@ impl Synth {
         self.arp_step += 1;
         self.arp_count += 1;
         if a.mode == ArpMode::Chord {
-            let o = 12 * (step % a.octaves) as i32;
+            let o = pk * (step % a.octaves) as i32;
             for &(m, v) in &base[..nb] {
                 if m as i32 + o <= 127 {
                     self.arp_play((m as i32 + o) as u8, v, gate);
@@ -1532,8 +1560,8 @@ impl Synth {
         let mut n = 0;
         for o in 0..a.octaves as i32 {
             for &(m, v) in &base[..nb] {
-                if m as i32 + 12 * o <= 127 {
-                    exp[n] = ((m as i32 + 12 * o) as u8, v);
+                if m as i32 + pk * o <= 127 {
+                    exp[n] = ((m as i32 + pk * o) as u8, v);
                     n += 1;
                 }
             }
@@ -1580,6 +1608,14 @@ impl Synth {
             None => (0..self.voices.len()).min_by_key(|&i| self.voices[i].age).unwrap_or(0),
         };
         self.voices[idx] = self.fresh_voice(note, vel, ord);
+    }
+
+    /// Per-note tuning from the host (CLAP / VST3 note expressions, MIDI 2.0 per-note pitch): `semitones` off the
+    /// key's pitch, for the voices playing that key.
+    pub fn set_note_tuning(&mut self, note: u8, semitones: f32) {
+        for v in self.voices.iter_mut().filter(|v| v.active && v.note == note) {
+            v.expr_tune = semitones as f64;
+        }
     }
 
     pub fn note_off(&mut self, note: u8) {
@@ -1688,7 +1724,8 @@ impl Synth {
 
     /// Move the mono voice to `note`: retrigger the envelopes (from their current level) or not, glide or jump.
     fn mono_change(&mut self, note: u8, vel: f64, ord: u64, retrig: bool, glide: bool) {
-        let seed = self.patch.as_deref().unwrap().patch.seed;
+        let p = self.patch.as_deref().unwrap();
+        let (seed, kp) = (p.patch.seed, p.key_pitch[note as usize & 127]);
         let v = &mut self.voices[0];
         if retrig {
             v.env_start = v.env_last;
@@ -1701,14 +1738,14 @@ impl Synth {
         v.off = None;
         v.kill_at = None;
         v.note = note;
-        v.target = note as f64;
+        v.target = kp;
         if glide {
             v.glide_from = v.pitch; // where the voice was on the previous sample
             v.glide_t0 = v.t;
             v.gliding = true;
         } else {
             v.gliding = false;
-            v.pitch = note as f64;
+            v.pitch = kp;
         }
     }
 
@@ -1856,7 +1893,7 @@ impl Synth {
                         v.pitch = v.target + (v.glide_from - v.target) * (-k / p.glide_tau).exp();
                     }
                 }
-                let pitch = v.pitch;
+                let pitch = v.pitch + v.expr_tune;
 
                 // envelopes, relative to the current key-down segment
                 let trel = v.t - v.seg_on;
@@ -2621,6 +2658,20 @@ mod tests {
         let (mut l, mut r) = (vec![0.0f32; 24000], vec![0.0f32; 24000]);
         s.process(&mut l, &mut r);
         assert_eq!(s.note_counter, 4, "the new preset counts its notes from 0");
+    }
+
+    #[test]
+    fn host_note_tuning_retunes_one_key() {
+        let json = r#"{"oscillators": [{"type": "va", "wave": "sine"}], "envelopes": {"amp": {"sustain": 1.0}}}"#;
+        let mut s = synth_with(json);
+        s.note_on(69, 1.0);
+        s.note_on(72, 1.0);
+        s.set_note_tuning(69, -0.5);
+        let (mut l, mut r) = (vec![0.0f32; 4800], vec![0.0f32; 4800]);
+        s.process(&mut l, &mut r);
+        let pitch = |s: &Synth, k: u8| s.voices.iter().find(|v| v.active && v.note == k).map(|v| v.pitch + v.expr_tune);
+        assert_eq!(pitch(&s, 69), Some(68.5), "a quarter tone down");
+        assert_eq!(pitch(&s, 72), Some(72.0), "the other key untouched");
     }
 
     #[test]

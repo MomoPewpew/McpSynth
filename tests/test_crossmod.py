@@ -173,3 +173,22 @@ def test_new_fx_targets_validate():
     Patch.model_validate({**base, "fx": [{"type": "widener"}], "modulation": [{"source": "macro1", "target": "fx1.width", "amount": 1}]})
     with pytest.raises(ValueError):
         Patch.model_validate({**base, "fx": [{"type": "widener"}], "modulation": [{"source": "macro1", "target": "fx1.threshold", "amount": -6}]})
+
+
+def test_tuning_plays_the_scale():
+    # 24-EDO from A4 = 440: key 70 is a quarter tone above A4
+    p = Patch.model_validate({"oscillators": [{"type": "va", "wave": "sine", "random_phase": False}],
+                              "tuning": {"edo": 24, "root": 69, "root_hz": 440}})
+    x = engine.render(p, [Note(note=70, start=0, dur=1.0, vel=1)])[0][:engine.SR]
+    X = np.abs(np.fft.rfft(x * np.hanning(len(x)), 8 * len(x)))
+    f = np.argmax(X) * engine.SR / (8 * len(x))
+    assert abs(f - 440 * 2 ** (1 / 24)) < 0.5
+
+
+def test_tuning_validation():
+    base = {"oscillators": [{"type": "va"}]}
+    for bad in ({"edo": 12, "steps": [1200]}, {}, {"steps": [700, 500, 1200]}, {"steps": ["0/2", "2/1"]}, {"steps": ["x"]}):
+        with pytest.raises(ValueError):
+            Patch.model_validate({**base, "tuning": bad})
+    t = Patch.model_validate({**base, "tuning": {"steps": ["3/2", 1200], "root": "A3"}}).tuning
+    assert t.root == 57 and abs(t.key_pitches()[58] - (57 + 7.01955)) < 1e-4 and t.key_pitches()[59] == 69.0

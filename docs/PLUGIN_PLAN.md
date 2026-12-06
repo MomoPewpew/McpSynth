@@ -97,3 +97,6 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
    steps, so arp notes land on the same samples as in the reference; the sustain pedal holds the arp's keys, a
    preset switch restarts the run on the new preset). The agent's renders use the Rust engine when its build is
    fresh.
+9. **Microtuning (done):** `tuning` per patch (EDO or Scala-style steps in cents or ratios, root key and frequency)
+   maps keys to fractional pitches in both engines (golden-tested); the plugin also applies the host's per-note
+   tuning (nih-plug `PolyTuning`: CLAP / VST3 note expressions) on top.

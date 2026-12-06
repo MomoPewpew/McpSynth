@@ -143,6 +143,19 @@ and basses often use 2, guitar-like or dramatic dives 7-12. The plugin also hono
 `chord` (chord memory): semitone offsets every key plays, up to 8, e.g. `[0, 7]` (power fifth), `[0, 3, 7]` (minor),
 `[0, 7, 12, 19]` (wide stack), `[0, -12]` (octave double). One finger plays the whole chord: the classic house stab.
 
+### Tuning (`tuning`, absent = standard 12-tone equal temperament)
+Either `edo` (equal divisions of `period_cents`, default 1200: 19, 22, 24 = quarter tones, 31; 13 with 1901.955 =
+Bohlen-Pierce) or `steps` (a Scala-style scale: degrees above the root, rising, in cents `386.31` or ratios `"5/4"`,
+the LAST entry being the period, usually `"2/1"`). `root` = the key playing degree 0 (default 60 = C4), `root_hz` its
+frequency (default: that key's usual pitch). Consecutive keys play consecutive degrees, black keys included:
+- 12-step scales keep the keyboard layout: just intonation (`["16/15","9/8","6/5","5/4","4/3","45/32","3/2","8/5",
+  "5/3","9/5","15/8","2/1"]`), meantone, Werckmeister III; pure thirds and fifths, so pads and organs beat less.
+- Other sizes (a 5-note slendro, 7-note pelog, 19-EDO) re-lay the keyboard: one period = n keys up. The arp's
+  `octaves` and chord memory count in keys, so they move by periods/degrees of the tuning.
+- Pitch modulation, bend and `semitones`/`cents` stay in 12-TET semitones; `key` and filter `key_track` follow the
+  tuned pitch. In the plugin, hosts that send per-note tuning (CLAP / VST3 note expressions, MIDI 2.0 per-note
+  pitch) retune individual notes on top.
+
 ### Arpeggiator (`arp`, absent = off)
 `mode` up | down | updown | played (order the keys went down) | random | chord (all held keys on every step: a
 rhythmic gate); `rate` a note length synced to the song tempo (`"1/16"`, `"1/8t"`, `"1/16d"`, ...); `octaves` 1-4

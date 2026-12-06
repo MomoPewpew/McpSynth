@@ -406,6 +406,52 @@ pub struct Voice {
     pub chord: Vec<i32>,
 }
 
+/// Microtuning (Python `schema.Tuning`): `edo` or `steps` (cents as numbers, ratios as "p/q" strings).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Tuning {
+    #[serde(default)]
+    pub edo: Option<u32>,
+    #[serde(default = "f1200")]
+    pub period_cents: f64,
+    #[serde(default)]
+    pub steps: Option<Vec<serde_json::Value>>,
+    #[serde(default = "root60")]
+    pub root: i32,
+    #[serde(default)]
+    pub root_hz: Option<f64>,
+}
+default_fn!(f1200, f64, 1200.0);
+default_fn!(root60, i32, 60);
+
+impl Tuning {
+    /// Cents of degrees 1..n above the root; the last is the period. None if the scale is unusable.
+    pub fn degree_cents(&self) -> Option<Vec<f64>> {
+        if let Some(n) = self.edo.filter(|&n| n > 0) {
+            return Some((0..n).map(|i| self.period_cents * (i + 1) as f64 / n as f64).collect());
+        }
+        let steps = self.steps.as_ref()?;
+        let mut out = Vec::with_capacity(steps.len());
+        for s in steps {
+            let c = match s {
+                serde_json::Value::Number(x) => x.as_f64()?,
+                serde_json::Value::String(r) => {
+                    let (p, q) = match r.split_once('/') {
+                        Some((p, q)) => (p.trim().parse::<f64>().ok()?, q.trim().parse::<f64>().ok()?),
+                        None => (r.trim().parse::<f64>().ok()?, 1.0),
+                    };
+                    if p <= 0.0 || q <= 0.0 {
+                        return None;
+                    }
+                    1200.0 * (p / q).log2()
+                }
+                _ => return None,
+            };
+            out.push(c);
+        }
+        (!out.is_empty() && *out.last().unwrap() > 0.0).then_some(out)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Arp {
     #[serde(default = "arp_up")]
@@ -465,6 +511,8 @@ pub struct Patch {
     pub filter_mix: f32,
     #[serde(default)]
     pub voice: Voice,
+    #[serde(default)]
+    pub tuning: Option<Tuning>,
     #[serde(default)]
     pub arp: Option<Arp>,
     #[serde(default)]

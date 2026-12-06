@@ -439,9 +439,10 @@ def _arp_pick(patch: Patch, held: dict, step: int, count: int) -> list[tuple[int
     if a.mode != "played":
         base.sort(key=lambda x: x[0])
     if a.mode == "chord":
-        o = 12 * (step % a.octaves)
+        o = period_keys(patch) * (step % a.octaves)
         return [(m + o, v) for m, v in base if m + o <= 127]
-    exp = [(m + 12 * o, v) for o in range(a.octaves) for m, v in base if m + 12 * o <= 127]
+    pk = period_keys(patch)
+    exp = [(m + pk * o, v) for o in range(a.octaves) for m, v in base if m + pk * o <= 127]
     n = len(exp)
     if a.mode == "down":
         i = n - 1 - step % n
@@ -496,6 +497,7 @@ def _mono_plans(patch: Patch, events: list, tail: int) -> list[VoicePlan]:
     cur = None  # the sounding voice: dict(start, segs, vel, ord, changes, off)
     stack: list[tuple[int, float, int]] = []  # held (midi, vel, ordinal)
     last_pitch = None  # where the previous voice ended (for glide_mode always)
+    kp = key_pitches(patch)
 
     def finish(c, n):
         pitch = np.empty(n)
@@ -523,7 +525,7 @@ def _mono_plans(patch: Patch, events: list, tail: int) -> list[VoicePlan]:
             cur["segs"].append((rel, None))
             cur["vel"].append(vel)
             cur["ord"].append(ordn)
-        cur["changes"].append((rel, float(midi), glide and v.glide_s > 0))
+        cur["changes"].append((rel, kp[midi], glide and v.glide_s > 0))
         cur["off"] = None
 
     for t, is_on, midi, vel, ordn in events:
@@ -562,6 +564,16 @@ def _mono_plans(patch: Patch, events: list, tail: int) -> list[VoicePlan]:
     return plans
 
 
+def key_pitches(patch: Patch) -> list[float]:
+    """The pitch each key plays (fractional MIDI note numbers): the patch's tuning, else 12-tone equal."""
+    return patch.tuning.key_pitches() if patch.tuning else [float(k) for k in range(128)]
+
+
+def period_keys(patch: Patch) -> int:
+    """Keys per octave (per period of the tuning): what the arp's octaves and chord memory's +12 mean in keys."""
+    return len(patch.tuning.degree_cents()) if patch.tuning else 12
+
+
 def plan_voices(patch: Patch, notes: list[Note], bpm: float = 120.0) -> list[VoicePlan]:
     tail = _tail_samples(patch.envelopes.amp)
     if patch.arp:
@@ -571,13 +583,14 @@ def plan_voices(patch: Patch, notes: list[Note], bpm: float = 120.0) -> list[Voi
     if patch.voice.mode != "poly":
         return _mono_plans(patch, events, tail)
     offs = {e[4]: e[0] for e in events if not e[1]}
+    kp = key_pitches(patch)
     plans = []
     for t, is_on, midi, vel, ordn in events:
         if not is_on:
             continue
         gate = offs[ordn] - t
         n = gate + tail
-        plans.append(VoicePlan(t, np.full(n, float(midi)), [(0, gate)], np.full(n, vel), np.full(n, ordn)))
+        plans.append(VoicePlan(t, np.full(n, kp[midi]), [(0, gate)], np.full(n, vel), np.full(n, ordn)))
     return plans
 
 

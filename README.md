@@ -60,6 +60,8 @@ in a sentence or two how it got there.
   pressure for pads…).
 - **Voices**: polyphonic, mono or legato, with glide; chord memory; a tempo-synced arpeggiator (up, down,
   up-down, as played, random, chord; 1-4 octaves; gate).
+- **Microtuning**: any equal division or Scala-style scale (cents or ratios) per preset, plus per-note tuning from
+  the host (CLAP / VST3 note expressions).
 - **Effects**: EQ; distortion (soft, hard, fold, bitcrush; oversampled); chorus; phaser; flanger; tempo-synced
   delay with ping-pong; a lush 16-line reverb; compressor/limiter; stereo widener.
 - **Lightweight**: a typical voice uses about 0.3% of one CPU core.

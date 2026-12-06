@@ -379,6 +379,7 @@ impl Plugin for McpSynth {
                     NoteEvent::MidiChannelPressure { pressure, .. } => self.synth.set_aftertouch(pressure),
                     // no per-note aftertouch in the engine: the latest key pressure drives the shared source
                     NoteEvent::PolyPressure { pressure, .. } => self.synth.set_aftertouch(pressure),
+                    NoteEvent::PolyTuning { note, tuning, .. } => self.synth.set_note_tuning(note, tuning),
                     NoteEvent::MidiCC { cc: 1, value, .. } => self.synth.set_mod_wheel(value),
                     NoteEvent::MidiCC { cc: 64, value, .. } => self.synth.set_sustain(value >= 0.5),
                     NoteEvent::MidiCC { cc: 120 | 123, .. } => self.synth.all_notes_off(),

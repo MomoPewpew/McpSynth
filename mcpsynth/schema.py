@@ -8,6 +8,7 @@ Design rules:
 """
 from __future__ import annotations
 
+import math
 from typing import Annotated, Literal, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -315,6 +316,66 @@ class Voice(Strict):
         return self
 
 
+class Tuning(Strict):
+    """Microtuning: which pitch each key plays. Give `edo` (equal divisions) or `steps` (any scale, Scala-style)."""
+    edo: Optional[int] = Field(None, ge=1, le=72, description="Equal divisions of the period, e.g. 19, 24 (quarter tones), 31.")
+    period_cents: float = Field(1200.0, gt=0, le=4800, description="edo only: the interval the divisions fill (1200 = octave; 1901.955 = tritave for Bohlen-Pierce).")
+    steps: Optional[list[Union[float, str]]] = Field(
+        None, min_length=1, max_length=127,
+        description="Scale degrees above the root, rising, in cents (386.31) or as ratios ('5/4'); the LAST entry is the period the scale repeats at (usually 1200 or '2/1'). As in a Scala .scl file.")
+    root: Union[int, str] = Field(60, description="The key that plays the root (scale degree 0); MIDI number or name.")
+    root_hz: Optional[float] = Field(None, ge=10, le=4000, description="Root frequency (default: the root key's normal pitch, 261.63 Hz for C4).")
+
+    @field_validator("root", mode="before")
+    @classmethod
+    def _root_midi(cls, v):
+        from .notes import to_midi
+        k = to_midi(v)
+        if not 0 <= k <= 127:
+            raise ValueError("tuning.root must be a MIDI key 0..127")
+        return k
+
+    @model_validator(mode="after")
+    def _one_kind(self):
+        if (self.edo is None) == (self.steps is None):
+            raise ValueError("tuning needs exactly one of edo or steps")
+        if self.steps is not None:
+            c = self.degree_cents()
+            if any(b <= a for a, b in zip([0.0] + c, c)):
+                raise ValueError("tuning.steps must rise above 0 (the last entry is the period, e.g. 1200 or '2/1')")
+        return self
+
+    def degree_cents(self) -> list[float]:
+        """Cents of degrees 1..n above the root; the last is the period."""
+        if self.edo is not None:
+            return [self.period_cents * (i + 1) / self.edo for i in range(self.edo)]
+        out = []
+        for s in self.steps:
+            if isinstance(s, str):
+                try:
+                    p, q = (float(x) for x in s.split("/")) if "/" in s else (float(s), 1.0)
+                except ValueError:
+                    raise ValueError(f"tuning step {s!r}: use cents (a number) or a ratio like '3/2'") from None
+                if p <= 0 or q <= 0:
+                    raise ValueError(f"tuning step {s!r} must be a positive ratio")
+                out.append(1200.0 * math.log2(p / q))
+            else:
+                out.append(float(s))
+        return out
+
+    def key_pitches(self) -> list[float]:
+        """Pitch (fractional MIDI note number) of every key 0..127 (Rust: engine::key_pitches)."""
+        deg = self.degree_cents()
+        n, period = len(deg), deg[-1]
+        rp = float(self.root) if self.root_hz is None else 69.0 + 12.0 * math.log2(self.root_hz / 440.0)
+        out = []
+        for k in range(128):
+            d = k - self.root
+            o, i = d // n, d % n
+            out.append(rp + (o * period + (deg[i - 1] if i else 0.0)) / 100.0)
+        return out
+
+
 class Arp(Strict):
     """Arpeggiator: plays the held keys one after another at a tempo-synced rate."""
     mode: Literal["up", "down", "updown", "played", "random", "chord"] = Field(
@@ -341,6 +402,7 @@ class Patch(Strict):
     filter_routing: Literal["series", "parallel"] = Field("series", description="parallel: both filters hear the oscillators; their outputs are blended by filter_mix.")
     filter_mix: float = Field(0.5, ge=0, le=1, description="parallel only: 0 = filter1 alone, 0.5 = both equally, 1 = filter2 alone. Modulatable (filter_mix).")
     voice: Voice = Field(default_factory=Voice)
+    tuning: Optional[Tuning] = Field(None, description="Microtuning (absent = standard 12-tone equal temperament).")
     arp: Optional[Arp] = Field(None, description="Arpeggiator (absent = off). The first key starts it on the beat of that key.")
     envelopes: Envelopes = Field(default_factory=Envelopes)
     lfos: list[LFO] = Field(default_factory=list, max_length=4)
