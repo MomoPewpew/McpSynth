@@ -150,7 +150,7 @@ Sources: `lfo1`..`lfo4` (bipolar -1..1), `amp_env`, `env1`, `env2` (0..1), `velo
 Targets and the unit of `amount`:
 | target | amount unit |
 |---|---|
-| `pitch` | semitones, all oscillators (vibrato: lfo ~5 Hz, 0.1-0.3) |
+| `pitch` | semitones, all oscillators (vibrato: lfo 4-5 Hz, 0.1-0.3; faster sounds nervous) |
 | `oscN.pitch` | semitones |
 | `oscN.level` | dB |
 | `oscN.pan` | pan units |
@@ -204,7 +204,7 @@ The player's mod wheel and aftertouch (key pressure) are sources `mod_wheel` and
 Wire them to what a player reaches for while playing, so the preset feels alive live. Use `via` to make them
 scale another modulation instead of adding to a target:
 - Leads: vibrato on the wheel: `{"source": "lfo1", "target": "pitch", "amount": 0.3, "via": "mod_wheel"}` with a
-  ~5.5 Hz sine LFO (no vibrato at rest, full at the top); `aftertouch` → `filter1.cutoff` +1 oct for swells.
+  ~4.5 Hz sine LFO (no vibrato at rest, full at the top); `aftertouch` → `filter1.cutoff` +1 oct for swells.
 - Pads: `mod_wheel` → `filter1.cutoff` +1.5 oct or a wavetable `position`; `aftertouch` → `amp.level` +3 dB.
 - Basses: `mod_wheel` → `filter1.cutoff` +1-2 oct, or LFO → cutoff via `mod_wheel` (wobble on the wheel).
 `render(..., controllers={"mod_wheel": 1})` renders with the wheel up; `knob_check` covers routed wheel/aftertouch.
