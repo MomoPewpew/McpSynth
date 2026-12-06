@@ -146,6 +146,7 @@ TARGET_UNITS = {
     "amp.pan": "pan units (-1..1)",
     "fxN.mix": "mix units (0..1), any effect; macro sources only",
     "fxN.drive": "dB, distortion only; macro sources only",
+    "fxN.output": "dB, distortion output level (compensate drive); macro sources only",
     "fxN.feedback": "feedback units (0..0.95), delay only; macro sources only",
     "fxN.decay": "seconds, reverb only; macro sources only",
 }
@@ -154,6 +155,7 @@ TARGET_UNITS = {
 FX_TARGETS = {
     "mix": ("mix", ("distortion", "chorus", "delay", "reverb"), 0.0, 1.0),
     "drive": ("drive_db", ("distortion",), 0.0, 48.0),
+    "output": ("output_db", ("distortion",), -24.0, 12.0),
     "feedback": ("feedback", ("delay",), 0.0, 0.95),
     "decay": ("decay_s", ("reverb",), 0.2, 30.0),
 }

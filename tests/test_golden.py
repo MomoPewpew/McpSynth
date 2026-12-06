@@ -152,6 +152,7 @@ CASES = {
                           {"type": "delay", "sync": "1/8", "feedback": 0.2, "mix": 0.15},
                           {"type": "reverb", "decay_s": 2, "mix": 0.2}],
                    "modulation": [{"source": "macro1", "target": "fx1.drive", "amount": 18},
+                                  {"source": "macro1", "target": "fx1.output", "amount": -9},
                                   {"source": "macro1", "target": "fx1.mix", "amount": 0.5},
                                   {"source": "macro2", "target": "fx2.mix", "amount": 0.3},
                                   {"source": "macro2", "target": "fx3.feedback", "amount": 0.5},

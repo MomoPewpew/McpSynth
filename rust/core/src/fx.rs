@@ -422,7 +422,8 @@ pub const FX_MIX: usize = 0;
 pub const FX_DRIVE: usize = 1;
 pub const FX_FEEDBACK: usize = 2;
 pub const FX_DECAY: usize = 3;
-pub const N_FX_PARAMS: usize = 4;
+pub const FX_OUTPUT: usize = 4;
+pub const N_FX_PARAMS: usize = 5;
 
 /// Parse an fx target parameter ("mix", "drive", ...) for an effect type; None if that effect doesn't have it.
 pub fn fx_param(e: &Effect, param: &str) -> Option<usize> {
@@ -432,12 +433,14 @@ pub fn fx_param(e: &Effect, param: &str) -> Option<usize> {
         ("drive", Effect::Distortion { .. }) => true,
         ("feedback", Effect::Delay { .. }) => true,
         ("decay", Effect::Reverb { .. }) => true,
+        ("output", Effect::Distortion { .. }) => true,
         _ => false,
     };
     ok.then(|| match param {
         "mix" => FX_MIX,
         "drive" => FX_DRIVE,
         "feedback" => FX_FEEDBACK,
+        "output" => FX_OUTPUT,
         _ => FX_DECAY,
     })
 }
@@ -453,10 +456,10 @@ impl Fx {
     pub fn new(e: &Effect, sr: f64) -> Self {
         let base = match e {
             Effect::Eq { .. } => [0.0; N_FX_PARAMS],
-            Effect::Distortion { drive_db, mix, .. } => [*mix as f64, *drive_db as f64, 0.0, 0.0],
-            Effect::Chorus { mix, .. } => [*mix as f64, 0.0, 0.0, 0.0],
-            Effect::Delay { feedback, mix, .. } => [*mix as f64, 0.0, *feedback as f64, 0.0],
-            Effect::Reverb { decay_s, mix, .. } => [*mix as f64, 0.0, 0.0, *decay_s as f64],
+            Effect::Distortion { drive_db, mix, output_db, .. } => [*mix as f64, *drive_db as f64, 0.0, 0.0, *output_db as f64],
+            Effect::Chorus { mix, .. } => [*mix as f64, 0.0, 0.0, 0.0, 0.0],
+            Effect::Delay { feedback, mix, .. } => [*mix as f64, 0.0, *feedback as f64, 0.0, 0.0],
+            Effect::Reverb { decay_s, mix, .. } => [*mix as f64, 0.0, 0.0, *decay_s as f64, 0.0],
         };
         let kind = match e {
             Effect::Eq { low_cut_hz, high_cut_hz, low_shelf_db, high_shelf_db } => {
@@ -558,7 +561,7 @@ impl Fx {
         Self { kind, base }
     }
 
-    /// Apply macro modulation: `d` = offsets to the patch's mix, drive_db, feedback, decay_s (clamped to their
+    /// Apply macro modulation: `d` = offsets to the patch's mix, drive_db, feedback, decay_s, output_db (clamped to their
     /// ranges, as Python `Patch.effective_fx`). No allocation.
     pub fn modulate(&mut self, d: [f64; N_FX_PARAMS], sr: f64) {
         let b = self.base;
@@ -568,6 +571,7 @@ impl Fx {
             Kind::Distortion(x) => {
                 x.mix = mix;
                 x.g = 10f64.powf((b[FX_DRIVE] + d[FX_DRIVE]).clamp(0.0, 48.0) / 20.0);
+                x.out_gain = 10f64.powf((b[FX_OUTPUT] + d[FX_OUTPUT]).clamp(-24.0, 12.0) / 20.0);
             }
             Kind::Chorus(c) => c.mix = mix,
             Kind::Delay(x) => {

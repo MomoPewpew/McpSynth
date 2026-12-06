@@ -163,6 +163,7 @@ Targets and the unit of `amount`:
 | `amp.pan` | pan units (auto-pan) |
 | `fxN.mix` | mix units, any effect but eq (**macro sources only**, as all `fxN` targets) |
 | `fxN.drive` | dB (distortion) |
+| `fxN.output` | dB (distortion output level: pair with drive so a *Grit* knob doesn't get louder) |
 | `fxN.feedback` | feedback units (delay) |
 | `fxN.decay` | seconds (reverb) |
 
@@ -170,7 +171,8 @@ Several mods on one target add up. An envelope with amount 4 on cutoff opens the
 `via` (optional): a second source that scales the route, amount × source × via. LFO → pitch via `mod_wheel` =
 vibrato depth on the wheel; LFO → cutoff via `macro2` = a *Movement* knob for the LFO's depth; LFO → level via
 `env1` = tremolo that fades with an envelope. Effect targets need macro `source` and (if any) macro `via`.
-Effect targets are clamped to the effect's range (mix 0..1, drive 0..48 dB, feedback 0..0.95, decay 0.2..30 s).
+Effect targets are clamped to the effect's range (mix 0..1, drive 0..48 dB, output -24..12 dB, feedback 0..0.95,
+decay 0.2..30 s).
 
 ### Macros (knobs for the user)
 Up to 4 `macros`, each `{"name": "Space", "value": 0.4}`: a knob in the plugin, labelled with `name` (max 16
@@ -188,7 +190,8 @@ and automate it in their DAW. Good macros:
   base parameters so that `value` reproduces exactly the sound you rendered.
 - Stay musical at both ends. `render` / `render_batch` check this for you: `knob_check` lists each knob at 0
   and at 1 against the designed sound (loudness change, brightness, peak). Fix every line flagged with `<<`:
-  e.g. a *Grit* knob that gets 8 dB louder needs a compensating route (macro → `amp.level`, negative dB).
+  e.g. a *Grit* knob that gets 8 dB louder needs a compensating macro → `fxN.output` route (negative dB). Not
+  `amp.level`: that acts before the effects, so it just feeds the distortion less and gets squashed back up.
 When the user asks for "Space at 80%", set that macro's `value` to 0.8 (and re-render) rather than rewiring it.
 `get_instance` shows the loaded preset's knobs: `macros: [{name, value, preset_value}]`, where `value` is where the
 user has the knob now. "Variations of this, with the knobs where I have them": copy those `value`s into the

@@ -88,7 +88,7 @@ def knob_check(p: Patch, nts: list, tempo_bpm: float, ctl: Controllers | None, b
     """Render with each knob (macros; mod wheel / aftertouch if routed) at 0 and at 1, one at a time, and describe
     how loudness and brightness move from the designed sound; flag ends that go silent, clip or get harsh."""
     knobs = [(m.name, i, m.value) for i, m in enumerate(p.macros)]
-    used = {m.source for m in p.modulation}
+    used = {m.source for m in p.modulation} | {m.via for m in p.modulation if m.via}
     knobs += [(c, c, getattr(ctl, c) if ctl else 0.0) for c in ("mod_wheel", "aftertouch") if c in used]
     lines = []
     for name, which, start in knobs:
