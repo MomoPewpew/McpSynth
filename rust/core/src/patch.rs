@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-fn d<T: From<f32>>(v: f32) -> T {
+fn d<T: From<f64>>(v: f64) -> T {
     T::from(v)
 }
 
@@ -17,39 +17,39 @@ macro_rules! default_fn {
     };
 }
 
-default_fn!(m6, f32, -6.0);
-default_fn!(m18, f32, -18.0);
+default_fn!(m6, f64, -6.0);
+default_fn!(m18, f64, -18.0);
 default_fn!(t, bool, true);
-default_fn!(one, f32, 1.0);
-default_fn!(half, f32, 0.5);
-default_fn!(two, f32, 2.0);
-default_fn!(ten, f32, 10.0);
+default_fn!(one, f64, 1.0);
+default_fn!(half, f64, 0.5);
+default_fn!(two, f64, 2.0);
+default_fn!(ten, f64, 10.0);
 default_fn!(one_u, u32, 1);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Envelope {
     #[serde(default = "env_a")]
-    pub attack_s: f32,
+    pub attack_s: f64,
     #[serde(default = "env_d")]
-    pub decay_s: f32,
+    pub decay_s: f64,
     #[serde(default = "env_s")]
-    pub sustain: f32,
+    pub sustain: f64,
     #[serde(default = "env_d")]
-    pub release_s: f32,
+    pub release_s: f64,
     #[serde(default)]
-    pub delay_s: f32,
+    pub delay_s: f64,
     #[serde(default)]
-    pub hold_s: f32,
+    pub hold_s: f64,
     /// 0 = linear attack, +1 = fast start, -1 = slow start
     #[serde(default)]
-    pub attack_curve: f32,
+    pub attack_curve: f64,
     /// repeat attack-hold-decay while the key is held
     #[serde(default, rename = "loop")]
     pub looping: bool,
 }
-default_fn!(env_a, f32, 0.005);
-default_fn!(env_d, f32, 0.3);
-default_fn!(env_s, f32, 0.8);
+default_fn!(env_a, f64, 0.005);
+default_fn!(env_d, f64, 0.3);
+default_fn!(env_s, f64, 0.8);
 
 impl Default for Envelope {
     fn default() -> Self {
@@ -62,9 +62,9 @@ pub struct Unison {
     #[serde(default = "one_u")]
     pub voices: u32,
     #[serde(default = "ten")]
-    pub detune_cents: f32,
+    pub detune_cents: f64,
     #[serde(default = "half")]
-    pub spread: f32,
+    pub spread: f64,
 }
 
 impl Default for Unison {
@@ -76,19 +76,19 @@ impl Default for Unison {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OscCommon {
     #[serde(default = "m6")]
-    pub level_db: f32,
+    pub level_db: f64,
     #[serde(default)]
-    pub semitones: f32,
+    pub semitones: f64,
     #[serde(default)]
-    pub cents: f32,
+    pub cents: f64,
     #[serde(default)]
-    pub pan: f32,
+    pub pan: f64,
     #[serde(default)]
     pub unison: Unison,
     #[serde(default = "t")]
     pub random_phase: bool,
     #[serde(default)]
-    pub fixed_hz: Option<f32>,
+    pub fixed_hz: Option<f64>,
     #[serde(default)]
     pub amp_env: Option<Envelope>,
     /// false = only modulates other oscillators
@@ -98,11 +98,11 @@ pub struct OscCommon {
     #[serde(default)]
     pub fm_from: Option<usize>,
     #[serde(default = "one")]
-    pub fm_amount: f32,
+    pub fm_amount: f64,
     #[serde(default)]
     pub ring_with: Option<usize>,
     #[serde(default = "one")]
-    pub ring_amount: f32,
+    pub ring_amount: f64,
     #[serde(default)]
     pub sync_to: Option<usize>,
 }
@@ -116,7 +116,7 @@ pub enum Oscillator {
         #[serde(default = "saw")]
         wave: String,
         #[serde(default = "half")]
-        pulse_width: f32,
+        pulse_width: f64,
     },
     Wavetable {
         #[serde(flatten)]
@@ -124,54 +124,54 @@ pub enum Oscillator {
         #[serde(default = "basic")]
         table: String,
         #[serde(default)]
-        position: f32,
+        position: f64,
     },
     Fm {
         #[serde(flatten)]
         common: OscCommon,
         #[serde(default = "one")]
-        carrier_ratio: f32,
+        carrier_ratio: f64,
         #[serde(default = "two")]
-        mod_ratio: f32,
+        mod_ratio: f64,
         #[serde(default)]
-        mod_fixed_hz: f32,
+        mod_fixed_hz: f64,
         #[serde(default = "one")]
-        index: f32,
+        index: f64,
         #[serde(default)]
-        feedback: f32,
+        feedback: f64,
     },
     /// Physical model (Python `PhysicalOsc`): an exciter sets a waveguide string or a bank of modes ringing.
     Physical {
         #[serde(flatten)]
         common: OscCommon,
-        #[serde(default = "string")]
-        model: String,
-        #[serde(default = "pluck")]
-        exciter: String,
-        #[serde(default = "marimba")]
-        material: String,
-        #[serde(default = "two")]
-        decay_s: f32,
-        #[serde(default = "f06")]
-        brightness: f32,
-        #[serde(default = "f02")]
-        position: f32,
-        #[serde(default = "f06")]
-        hardness: f32,
-        #[serde(default = "none_s")]
-        body: String,
-        #[serde(default = "one")]
-        body_size: f32,
-        #[serde(default = "f08")]
-        body_mix: f32,
+        #[serde(default)]
+        model: PhysModel,
+        #[serde(default)]
+        exciter: PhysExciter,
+        #[serde(default)]
+        material: Material,
+        #[serde(default = "two_64")]
+        decay_s: f64,
+        #[serde(default = "f06_64")]
+        brightness: f64,
+        #[serde(default = "f02_64")]
+        position: f64,
+        #[serde(default = "f06_64")]
+        hardness: f64,
+        #[serde(default)]
+        body: Body,
+        #[serde(default = "one_64")]
+        body_size: f64,
+        #[serde(default = "f08_64")]
+        body_mix: f64,
     },
     Noise {
         #[serde(default = "white")]
         color: String,
         #[serde(default = "m18")]
-        level_db: f32,
+        level_db: f64,
         #[serde(default)]
-        pan: f32,
+        pan: f64,
         #[serde(default = "t")]
         stereo: bool,
         #[serde(default)]
@@ -181,13 +181,56 @@ pub enum Oscillator {
 default_fn!(saw, String, "saw".into());
 default_fn!(basic, String, "basic".into());
 default_fn!(white, String, "white".into());
-default_fn!(string, String, "string".into());
-default_fn!(pluck, String, "pluck".into());
-default_fn!(marimba, String, "marimba".into());
-default_fn!(f06, f32, 0.6);
-default_fn!(f02, f32, 0.2);
-default_fn!(f08, f32, 0.8);
-default_fn!(none_s, String, "none".into());
+default_fn!(two_64, f64, 2.0);
+default_fn!(f06_64, f64, 0.6);
+default_fn!(f02_64, f64, 0.2);
+default_fn!(one_64, f64, 1.0);
+default_fn!(f08_64, f64, 0.8);
+
+// Physical-model choices are enums, not strings: a value from a newer McpSynth fails to parse ("needs a newer
+// McpSynth") instead of quietly playing as the default.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PhysModel {
+    #[default]
+    String,
+    Modal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PhysExciter {
+    #[default]
+    Pluck,
+    Strike,
+    Bow,
+    Friction,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Material {
+    #[default]
+    Marimba,
+    Vibraphone,
+    Bar,
+    Bell,
+    Glass,
+    Membrane,
+    Plate,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Body {
+    #[default]
+    None,
+    Guitar,
+    Violin,
+    Cello,
+    Zither,
+    Box,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Filter {
@@ -196,27 +239,27 @@ pub struct Filter {
     #[serde(default = "slope24")]
     pub slope_db: u32,
     #[serde(default = "cut2000")]
-    pub cutoff_hz: f32,
+    pub cutoff_hz: f64,
     #[serde(default = "res01")]
-    pub resonance: f32,
+    pub resonance: f64,
     #[serde(default)]
-    pub drive_db: f32,
+    pub drive_db: f64,
     #[serde(default)]
-    pub key_track: f32,
+    pub key_track: f64,
     /// formant only: A (0) .. U (1)
     #[serde(default)]
-    pub vowel: f32,
+    pub vowel: f64,
     /// ladder/comb: oscillator (from 1) moving the cutoff at audio rate
     #[serde(default)]
     pub fm_from: Option<usize>,
     #[serde(default = "one")]
-    pub fm_amount: f32,
+    pub fm_amount: f64,
 }
 default_fn!(lowpass, String, "lowpass".into());
 default_fn!(series, String, "series".into());
 default_fn!(slope24, u32, 24);
-default_fn!(cut2000, f32, 2000.0);
-default_fn!(res01, f32, 0.1);
+default_fn!(cut2000, f64, 2000.0);
+default_fn!(res01, f64, 0.1);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Envelopes {
@@ -234,7 +277,7 @@ pub struct Macro {
     pub name: String,
     /// knob position when the preset loads, 0..1
     #[serde(default = "half")]
-    pub value: f32,
+    pub value: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -242,11 +285,11 @@ pub struct Lfo {
     #[serde(default = "sine")]
     pub shape: String,
     #[serde(default = "one")]
-    pub rate_hz: f32,
+    pub rate_hz: f64,
     #[serde(default)]
-    pub phase: f32,
+    pub phase: f64,
     #[serde(default)]
-    pub fade_in_s: f32,
+    pub fade_in_s: f64,
     #[serde(default)]
     pub retrigger: bool,
     #[serde(default)]
@@ -258,7 +301,7 @@ default_fn!(sine, String, "sine".into());
 pub struct Mod {
     pub source: String,
     pub target: String,
-    pub amount: f32,
+    pub amount: f64,
     /// round the route's contribution to whole target units
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub quantize: bool,
@@ -269,7 +312,7 @@ pub struct Mod {
 
 impl Mod {
     /// Largest |via| (key spans about +-5 octaves from C4): pitch headroom for wavetables. Python: same name.
-    pub fn headroom_scale(&self) -> f32 {
+    pub fn headroom_scale(&self) -> f64 {
         if self.via.as_deref() == Some("key") {
             6.0
         } else {
@@ -283,156 +326,156 @@ impl Mod {
 pub enum Effect {
     Eq {
         #[serde(default = "f20")]
-        low_cut_hz: f32,
+        low_cut_hz: f64,
         #[serde(default = "f20k")]
-        high_cut_hz: f32,
+        high_cut_hz: f64,
         #[serde(default)]
-        low_shelf_db: f32,
+        low_shelf_db: f64,
         #[serde(default)]
-        high_shelf_db: f32,
+        high_shelf_db: f64,
     },
     Distortion {
         #[serde(default = "soft")]
         mode: String,
         #[serde(default = "f12")]
-        drive_db: f32,
+        drive_db: f64,
         #[serde(default = "bits8")]
         bits: u32,
         #[serde(default = "one")]
-        mix: f32,
+        mix: f64,
         #[serde(default)]
-        output_db: f32,
+        output_db: f64,
     },
     Chorus {
         #[serde(default = "f04")]
-        rate_hz: f32,
+        rate_hz: f64,
         #[serde(default = "f3")]
-        depth_ms: f32,
+        depth_ms: f64,
         #[serde(default = "f12")]
-        delay_ms: f32,
+        delay_ms: f64,
         #[serde(default = "two_u")]
         voices: u32,
         #[serde(default = "f04")]
-        mix: f32,
+        mix: f64,
     },
     Delay {
         #[serde(default = "f0375")]
-        time_s: f32,
+        time_s: f64,
         #[serde(default)]
         sync: Option<String>,
         #[serde(default = "f04")]
-        feedback: f32,
+        feedback: f64,
         #[serde(default = "t")]
         ping_pong: bool,
         #[serde(default = "f5000")]
-        tone_hz: f32,
+        tone_hz: f64,
         #[serde(default = "f03")]
-        mix: f32,
+        mix: f64,
     },
     Reverb {
         #[serde(default = "f3")]
-        decay_s: f32,
+        decay_s: f64,
         #[serde(default = "f07")]
-        size: f32,
+        size: f64,
         #[serde(default = "f20")]
-        predelay_ms: f32,
+        predelay_ms: f64,
         #[serde(default = "f6000")]
-        damping_hz: f32,
+        damping_hz: f64,
         #[serde(default = "one")]
-        width: f32,
+        width: f64,
         #[serde(default = "f03")]
-        mix: f32,
+        mix: f64,
     },
     Phaser {
         #[serde(default = "fx_p_rate")]
-        rate_hz: f32,
+        rate_hz: f64,
         #[serde(default)]
         sync: Option<String>,
         #[serde(default = "fx_p_stages")]
         stages: u32,
         #[serde(default = "fx_p_center")]
-        center_hz: f32,
+        center_hz: f64,
         #[serde(default = "f07")]
-        depth: f32,
+        depth: f64,
         #[serde(default = "f04")]
-        feedback: f32,
+        feedback: f64,
         #[serde(default = "half")]
-        mix: f32,
+        mix: f64,
     },
     Flanger {
         #[serde(default = "fx_f_rate")]
-        rate_hz: f32,
+        rate_hz: f64,
         #[serde(default)]
         sync: Option<String>,
         #[serde(default = "two")]
-        delay_ms: f32,
+        delay_ms: f64,
         #[serde(default = "fx_f_depth")]
-        depth_ms: f32,
+        depth_ms: f64,
         #[serde(default = "half")]
-        feedback: f32,
+        feedback: f64,
         #[serde(default = "half")]
-        mix: f32,
+        mix: f64,
     },
     Compressor {
         #[serde(default = "fx_c_mode")]
         mode: String,
         #[serde(default = "m18")]
-        threshold_db: f32,
+        threshold_db: f64,
         #[serde(default = "fx_c_ratio")]
-        ratio: f32,
+        ratio: f64,
         #[serde(default = "ten")]
-        attack_ms: f32,
+        attack_ms: f64,
         #[serde(default = "fx_c_release")]
-        release_ms: f32,
+        release_ms: f64,
         #[serde(default = "fx_c_knee")]
-        knee_db: f32,
+        knee_db: f64,
         #[serde(default)]
-        makeup_db: f32,
+        makeup_db: f64,
         #[serde(default = "one")]
-        mix: f32,
+        mix: f64,
     },
     Widener {
         #[serde(default = "fx_w_width")]
-        width: f32,
+        width: f64,
         #[serde(default)]
-        mono_below_hz: f32,
+        mono_below_hz: f64,
     },
 }
-default_fn!(fx_p_rate, f32, 0.3);
+default_fn!(fx_p_rate, f64, 0.3);
 default_fn!(fx_p_stages, u32, 6);
-default_fn!(fx_p_center, f32, 700.0);
-default_fn!(fx_f_rate, f32, 0.2);
-default_fn!(fx_f_depth, f32, 1.5);
+default_fn!(fx_p_center, f64, 700.0);
+default_fn!(fx_f_rate, f64, 0.2);
+default_fn!(fx_f_depth, f64, 1.5);
 default_fn!(fx_c_mode, String, "compressor".into());
-default_fn!(fx_c_ratio, f32, 4.0);
-default_fn!(fx_c_release, f32, 150.0);
-default_fn!(fx_c_knee, f32, 6.0);
-default_fn!(fx_w_width, f32, 1.5);
-default_fn!(f20, f32, 20.0);
-default_fn!(f20k, f32, 20000.0);
+default_fn!(fx_c_ratio, f64, 4.0);
+default_fn!(fx_c_release, f64, 150.0);
+default_fn!(fx_c_knee, f64, 6.0);
+default_fn!(fx_w_width, f64, 1.5);
+default_fn!(f20, f64, 20.0);
+default_fn!(f20k, f64, 20000.0);
 default_fn!(soft, String, "soft".into());
-default_fn!(f12, f32, 12.0);
+default_fn!(f12, f64, 12.0);
 default_fn!(bits8, u32, 8);
-default_fn!(f04, f32, 0.4);
-default_fn!(f3, f32, 3.0);
+default_fn!(f04, f64, 0.4);
+default_fn!(f3, f64, 3.0);
 default_fn!(two_u, u32, 2);
-default_fn!(f0375, f32, 0.375);
-default_fn!(f5000, f32, 5000.0);
-default_fn!(f03, f32, 0.3);
-default_fn!(f07, f32, 0.7);
-default_fn!(f6000, f32, 6000.0);
+default_fn!(f0375, f64, 0.375);
+default_fn!(f5000, f64, 5000.0);
+default_fn!(f03, f64, 0.3);
+default_fn!(f07, f64, 0.7);
+default_fn!(f6000, f64, 6000.0);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Voice {
     #[serde(default = "poly")]
     pub mode: String,
     #[serde(default)]
-    pub glide_s: f32,
+    pub glide_s: f64,
     #[serde(default = "legato")]
     pub glide_mode: String,
     /// pitch-bend wheel range in semitones
     #[serde(default = "two")]
-    pub bend_range: f32,
+    pub bend_range: f64,
     /// chord memory: semitone offsets every key plays (empty = off)
     #[serde(default)]
     pub chord: Vec<i32>,
@@ -494,7 +537,7 @@ pub struct Arp {
     #[serde(default = "one_u")]
     pub octaves: u32,
     #[serde(default = "half")]
-    pub gate: f32,
+    pub gate: f64,
 }
 default_fn!(arp_up, String, "up".into());
 default_fn!(arp_rate, String, "1/16".into());
@@ -510,11 +553,11 @@ impl Default for Voice {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Master {
     #[serde(default = "m6")]
-    pub level_db: f32,
+    pub level_db: f64,
     #[serde(default = "half")]
-    pub velocity_sensitivity: f32,
+    pub velocity_sensitivity: f64,
     #[serde(default = "one")]
-    pub width: f32,
+    pub width: f64,
 }
 
 impl Default for Master {
@@ -541,7 +584,7 @@ pub struct Patch {
     #[serde(default = "series")]
     pub filter_routing: String,
     #[serde(default = "half")]
-    pub filter_mix: f32,
+    pub filter_mix: f64,
     #[serde(default)]
     pub voice: Voice,
     #[serde(default)]
@@ -592,7 +635,7 @@ impl Patch {
 }
 
 #[allow(dead_code)]
-fn _unused() -> f32 {
+fn _unused() -> f64 {
     d(0.0)
 }
 
@@ -604,6 +647,8 @@ mod tests {
     fn unknown_types_ask_for_an_update() {
         let e = Patch::parse(r#"{"oscillators": [{"type": "granular"}]}"#).unwrap_err();
         assert!(e.starts_with("uses 'granular', which needs a newer McpSynth"), "{e}");
+        let e = Patch::parse(r#"{"oscillators": [{"type": "physical", "exciter": "breath"}]}"#).unwrap_err();
+        assert!(e.starts_with("uses 'breath', which needs a newer McpSynth"), "{e}");
         let e = Patch::parse(r#"{"oscillators": 3}"#).unwrap_err();
         assert!(e.contains("invalid type"), "{e}");
     }

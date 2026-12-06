@@ -118,11 +118,15 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     preallocated (no allocation on the audio thread). Tuned by ear against seven reference instruments.
     Then a built-in body resonator (`body` guitar | violin | cello | zither | box, `body_size`, `body_mix`): a
     fixed parallel bank of resonant bandpasses per voice, replacing the parallel-filter trick on guitar and koto.
+    Then a friction bow (exciter `friction`): the string split at the bow, stick-slip by a friction curve, rosin
+    jitter from hash noise. It is sensitive enough that f32 patch values (0.6 → 0.6000000238) changed its
+    waveform, so the Rust patch format and string delay lines are f64 now, like Python; and the physical-model
+    choices are strict enums, so a value from a newer version can't silently play as a pluck.
 
 ## Next (todo)
 
-- **Physical modeling, round two:** a stick-slip friction bow (the real rasp of a bow, past noise bowing), tubes
-  and breath (flute, clarinet, brass), string stiffness (piano-like inharmonicity).
+- **Physical modeling, round two (rest):** tubes and breath (flute, clarinet, brass), string stiffness (piano-like
+  inharmonicity).
 - **Granular engine:** grains of audio resprayed into clouds and textures; needs audio input or samples.
 - **Sampler:** playing recorded audio. Presets would no longer be pure JSON: decide how samples travel with
   shared presets first.

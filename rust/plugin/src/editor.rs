@@ -228,7 +228,7 @@ fn load(shared: &Shared, source: &str, dir: PathBuf, file: &str, name: &str) -> 
     p.loaded = Loaded { name: name.into(), source: source.into(), file: file.into() };
     drop(p);
     shared.dirty.store(true, Ordering::Relaxed);
-    Ok(patch.macros.iter().take(4).map(|m| m.value).collect())
+    Ok(patch.macros.iter().take(4).map(|m| m.value as f32).collect())
 }
 
 /// Open `dir` in the system file manager (created first so there is something to open).

@@ -8,7 +8,7 @@
 //! -> filters (coefficients updated every 64 samples on an absolute grid) -> amp envelope, velocity, amp mods.
 
 use crate::fx::{fx_param, Fx, N_FX_PARAMS};
-use crate::patch::{Envelope, Oscillator, Patch};
+use crate::patch::{Body, Envelope, Material, Oscillator, Patch, PhysExciter, PhysModel};
 use crate::tables::{self, NoteTable, NoteTables};
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
@@ -297,7 +297,8 @@ fn env_next(e: &Envelope, scale: [f64; 3], run: &mut EnvRun, t: u64, off: Option
 // ------------------------------------------------------------------ physical models (Python: physical_wave)
 
 const TAG_PHYS: u64 = 24; // + oscillator index: exciter noise
-/// String delay line per voice and physical oscillator (power of two): down to ~12 Hz at 96 kHz.
+/// String delay line per voice and physical oscillator (power of two): down to ~12 Hz at 96 kHz. f64, as Python:
+/// a long-ringing friction bow is sensitive enough to rounding that f32 storage audibly changes the waveform.
 const PHYS_BUF: usize = 8192;
 const MAX_MODES: usize = 8;
 const MAX_BODY: usize = 6;
@@ -306,6 +307,11 @@ const BODY_GAIN: f64 = 2.0;
 /// Physical models follow modulation every 16 voice samples (Python: PHYS_GRID).
 const PHYS_GRID: u64 = 16;
 const BOW_GAIN: f64 = 2.0;
+/// Friction bow (Python: FRICTION_*): bow speed, its slew time, output gain, rosin jitter.
+const FRICTION_V: f64 = 0.2;
+const FRICTION_T: f64 = 0.15;
+const FRICTION_GAIN: f64 = 1.5;
+const FRICTION_NOISE: f64 = 0.4;
 const STRING_DC_MAX: f64 = 0.999999;
 /// brightness 0..1: the 4th harmonic rings 7%..90% as long as the fundamental (Python: STRING_RING4).
 const STRING_RING4: (f64, f64) = (0.07, 0.9);
@@ -315,6 +321,7 @@ enum Exciter {
     Pluck,
     Strike,
     Bow,
+    Friction,
 }
 
 struct PhysSpec {
@@ -334,35 +341,35 @@ struct PhysSpec {
 }
 
 /// Instrument bodies (Python: BODIES): (frequency Hz, Q, gain) per resonance.
-fn body_modes(body: &str) -> &'static [(f64, f64, f64)] {
+fn body_modes(body: Body) -> &'static [(f64, f64, f64)] {
     match body {
-        "guitar" => &[(100.0, 10.0, 1.0), (205.0, 14.0, 0.9), (400.0, 10.0, 0.55), (580.0, 10.0, 0.4), (950.0, 6.0, 0.35), (2200.0, 1.5, 0.35)],
-        "violin" => &[(275.0, 14.0, 0.8), (460.0, 16.0, 1.0), (540.0, 16.0, 0.9), (1000.0, 4.0, 0.4), (2500.0, 1.5, 0.6)],
-        "cello" => &[(100.0, 12.0, 0.8), (175.0, 14.0, 1.0), (220.0, 14.0, 0.9), (450.0, 6.0, 0.4), (1200.0, 1.5, 0.4)],
-        "zither" => &[(150.0, 10.0, 0.9), (290.0, 12.0, 0.8), (470.0, 10.0, 0.6), (760.0, 8.0, 0.45), (2000.0, 1.5, 0.35)],
-        "box" => &[(180.0, 8.0, 1.0), (360.0, 8.0, 0.7), (720.0, 6.0, 0.5), (1400.0, 3.0, 0.35)],
-        _ => &[],
+        Body::Guitar => &[(100.0, 10.0, 1.0), (205.0, 14.0, 0.9), (400.0, 10.0, 0.55), (580.0, 10.0, 0.4), (950.0, 6.0, 0.35), (2200.0, 1.5, 0.35)],
+        Body::Violin => &[(275.0, 14.0, 0.8), (460.0, 16.0, 1.0), (540.0, 16.0, 0.9), (1000.0, 4.0, 0.4), (2500.0, 1.5, 0.6)],
+        Body::Cello => &[(100.0, 12.0, 0.8), (175.0, 14.0, 1.0), (220.0, 14.0, 0.9), (450.0, 6.0, 0.4), (1200.0, 1.5, 0.4)],
+        Body::Zither => &[(150.0, 10.0, 0.9), (290.0, 12.0, 0.8), (470.0, 10.0, 0.6), (760.0, 8.0, 0.45), (2000.0, 1.5, 0.35)],
+        Body::Box => &[(180.0, 8.0, 1.0), (360.0, 8.0, 0.7), (720.0, 6.0, 0.5), (1400.0, 3.0, 0.35)],
+        Body::None => &[],
     }
 }
 
-fn phys_modes(material: &str) -> Vec<(f64, f64, f64)> {
+fn phys_modes(material: Material) -> Vec<(f64, f64, f64)> {
     match material {
-        "vibraphone" => vec![(1.0, 1.0, 1.0), (4.0, 0.45, 0.6), (10.0, 0.18, 0.4)],
-        "bar" => vec![(1.0, 1.0, 1.0), (2.756, 0.6, 0.8), (5.404, 0.4, 0.6), (8.933, 0.25, 0.45)],
-        "bell" => vec![
+        Material::Vibraphone => vec![(1.0, 1.0, 1.0), (4.0, 0.45, 0.6), (10.0, 0.18, 0.4)],
+        Material::Bar => vec![(1.0, 1.0, 1.0), (2.756, 0.6, 0.8), (5.404, 0.4, 0.6), (8.933, 0.25, 0.45)],
+        Material::Bell => vec![
             (0.5, 0.6, 1.6), (1.0, 1.0, 1.0), (1.2, 0.7, 0.8), (1.5, 0.5, 0.7), (2.0, 0.8, 0.6), (2.5, 0.4, 0.45),
             (3.0, 0.3, 0.35), (4.0, 0.2, 0.3),
         ],
-        "glass" => vec![(1.0, 1.0, 1.0), (2.32, 0.5, 0.85), (4.25, 0.3, 0.7), (6.63, 0.2, 0.55)],
-        "membrane" => vec![
+        Material::Glass => vec![(1.0, 1.0, 1.0), (2.32, 0.5, 0.85), (4.25, 0.3, 0.7), (6.63, 0.2, 0.55)],
+        Material::Membrane => vec![
             (1.0, 1.0, 1.0), (1.594, 0.7, 0.7), (2.136, 0.55, 0.55), (2.296, 0.5, 0.5), (2.653, 0.4, 0.45),
             (2.918, 0.35, 0.4), (3.156, 0.3, 0.35), (3.501, 0.25, 0.3),
         ],
-        "plate" => vec![
+        Material::Plate => vec![
             (1.0, 1.0, 1.0), (1.58, 0.8, 0.9), (2.31, 0.7, 0.8), (2.93, 0.6, 0.7), (3.65, 0.5, 0.6), (4.31, 0.45, 0.5),
             (5.01, 0.4, 0.45), (5.63, 0.35, 0.4),
         ],
-        _ => vec![(1.0, 1.0, 1.0), (3.99, 0.35, 0.35), (10.65, 0.12, 0.15)],
+        Material::Marimba => vec![(1.0, 1.0, 1.0), (3.99, 0.35, 0.35), (10.65, 0.12, 0.15)],
     }
 }
 
@@ -428,7 +435,7 @@ impl Burst {
                 b.len = l;
                 b.scale = if ps.string { 1.0 } else { 1.0 / (l as f64).sqrt() };
             }
-            Exciter::Bow => {
+            Exciter::Bow | Exciter::Friction => {
                 b.bow = true;
                 b.len = u64::MAX;
                 b.scale = if ps.string {
@@ -487,6 +494,10 @@ struct PhysState {
     y2: [f64; MAX_MODES],
     /// body resonances: transposed direct form II state (as scipy's lfilter)
     bz: [[f64; 2]; MAX_BODY],
+    /// friction bow: speed, and the delay split at the bow (bridge side, nut side)
+    bow_v: f64,
+    nb: u64,
+    nn: u64,
     bursts: [Burst; 2],
 }
 
@@ -504,6 +515,9 @@ impl Default for PhysState {
             y1: [0.0; MAX_MODES],
             y2: [0.0; MAX_MODES],
             bz: [[0.0; 2]; MAX_BODY],
+            bow_v: 0.0,
+            nb: 1,
+            nn: 1,
             bursts: [Burst::default(); 2],
         }
     }
@@ -715,19 +729,19 @@ fn modulate_fx(fx: &mut [Fx], routes: &[FxRoute], macros: &[f64; MAX_MACROS], lf
     }
 }
 
-fn pitch_headroom(p: &Patch, osc_index: usize, detune_cents: f32) -> f64 {
+fn pitch_headroom(p: &Patch, osc_index: usize, detune_cents: f64) -> f64 {
     let key = format!("osc{}.pitch", osc_index + 1);
-    let mods: f32 = p
+    let mods: f64 = p
         .modulation
         .iter()
         .filter(|m| m.target == "pitch" || m.target == key)
         .map(|m| m.amount.abs() * m.headroom_scale())
         .sum();
     let det_key = format!("osc{}.detune", osc_index + 1);
-    let det_mods: f32 = p.modulation.iter().filter(|m| m.target == det_key).map(|m| m.amount.abs() * m.headroom_scale()).sum();
+    let det_mods: f64 = p.modulation.iter().filter(|m| m.target == det_key).map(|m| m.amount.abs() * m.headroom_scale()).sum();
     let detune_cents = detune_cents + det_mods;
     // bends within 2 semitones fold their extra harmonics above ~21 kHz (inaudible): no headroom for those
-    (mods + detune_cents / 200.0 + (p.voice.bend_range - 2.0).max(0.0)) as f64
+    mods + detune_cents / 200.0 + (p.voice.bend_range - 2.0).max(0.0)
 }
 
 fn parse_source(s: &str) -> Option<usize> {
@@ -862,9 +876,9 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
             Oscillator::Physical { common, model, exciter, material, decay_s, brightness, position, hardness, body, body_size, body_mix } => {
                 let srf = sr as f64;
                 let body: Vec<[f64; 4]> = if *body_mix > 0.0 {
-                    body_modes(body)
+                    body_modes(*body)
                         .iter()
-                        .map(|&(f, q, g)| (f / *body_size as f64, q, g))
+                        .map(|&(f, q, g)| (f / *body_size, q, g))
                         .filter(|&(f, _, _)| f < 0.45 * srf)
                         .map(|(f, q, g)| {
                             let w = TAU * f / srf;
@@ -876,13 +890,15 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
                 } else {
                     Vec::new()
                 };
-                let string = model != "modal";
-                let exciter = match exciter.as_str() {
-                    "strike" => Exciter::Strike,
-                    "bow" => Exciter::Bow,
-                    _ => Exciter::Pluck,
+                let string = *model == PhysModel::String;
+                let exciter = match exciter {
+                    PhysExciter::Strike => Exciter::Strike,
+                    PhysExciter::Bow => Exciter::Bow,
+                    PhysExciter::Pluck => Exciter::Pluck,
+                    PhysExciter::Friction => Exciter::Friction,
                 };
-                let modes = phys_modes(material);
+                let string = string || exciter == Exciter::Friction; // friction bows a string (the validator says so)
+                let modes = phys_modes(*material);
                 let mut gain = match (string, exciter) {
                     (true, Exciter::Pluck) => 3.0,
                     (true, Exciter::Strike) => 2.0,
@@ -890,6 +906,7 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
                     (false, Exciter::Pluck) => 6.0,
                     (false, Exciter::Strike) => 2.5,
                     (false, Exciter::Bow) => 1.5,
+                    (_, Exciter::Friction) => FRICTION_GAIN,
                 };
                 if !string {
                     gain /= modes.iter().map(|m| m.1 * m.1).sum::<f64>().sqrt();
@@ -898,12 +915,12 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
                     string,
                     exciter,
                     modes,
-                    decay_s: *decay_s as f64,
-                    brightness: *brightness as f64,
-                    position: *position as f64,
-                    hardness: *hardness as f64,
+                    decay_s: *decay_s,
+                    brightness: *brightness,
+                    position: *position,
+                    hardness: *hardness,
                     gain,
-                    body_mix: if body.is_empty() { 0.0 } else { *body_mix as f64 },
+                    body_mix: if body.is_empty() { 0.0 } else { *body_mix },
                     body,
                 };
                 (common, OscKind::Phys(spec), None)
@@ -1413,7 +1430,7 @@ pub struct Synth {
     voices: Vec<Voice>,
     combs: Vec<CombBufs>,
     /// physical strings: a delay line per voice and oscillator (PHYS_BUF samples each)
-    strings: Vec<f32>,
+    strings: Vec<f64>,
     patch: Option<Box<CompiledPatch>>,
     /// absolute sample clock (free-running LFOs, filter update grid)
     clock: u64,
@@ -1966,7 +1983,7 @@ impl Synth {
 
     fn tail(&self) -> u64 {
         let p = self.patch.as_deref().unwrap();
-        (2.0 * p.patch.envelopes.amp.release_s * self.sr) as u64 + 64
+        (2.0 * p.patch.envelopes.amp.release_s * self.sr as f64) as u64 + 64
     }
 
     // ---- mono / legato (see Python `_mono_plans`)
@@ -2425,8 +2442,9 @@ impl Synth {
                             let dm = 2f64.powf(tg[to + O_DECAY].clamp(-8.0, 8.0));
                             let pos = (ps.position + tg[to + O_POS]).clamp(0.0, 1.0);
                             let st = &mut v.phys[oi];
+                            let friction = ps.exciter == Exciter::Friction;
                             // excitation: a burst at each key-down; a bow lasts until key-up or the next key-down
-                            if v.t == v.seg_on {
+                            if v.t == v.seg_on && !friction {
                                 for b in st.bursts.iter_mut().filter(|b| b.bow) {
                                     b.on = false;
                                 }
@@ -2443,7 +2461,49 @@ impl Synth {
                                 exc += b.next(seed, TAG_PHYS + oi as u64);
                             }
                             let mut s;
-                            if ps.string {
+                            if friction {
+                                // a bowed string, split at the bow (Python: friction_string)
+                                const HALF: u64 = PHYS_BUF as u64 / 2;
+                                const HMASK: u64 = HALF - 1;
+                                let buf = &mut strings[oi * PHYS_BUF..(oi + 1) * PHYS_BUF];
+                                if v.t == 0 {
+                                    buf.fill(0.0);
+                                }
+                                let held = v.off.is_none_or(|o| v.t < o);
+                                st.bow_v += (if held { FRICTION_V } else { 0.0 } - st.bow_v) * (1.0 - (-1.0 / (FRICTION_T * sr)).exp());
+                                let speed = if held || st.bow_v > 1e-4 {
+                                    st.bow_v * (1.0 + FRICTION_NOISE * hash_uniform(seed, TAG_PHYS + oi as u64, v.ord, v.t as i64))
+                                } else {
+                                    -1.0 // the bow is lifted
+                                };
+                                if v.t % PHYS_GRID == 0 && st.key != [f0, br, dm, pos] {
+                                    st.key = [f0, br, dm, pos];
+                                    let (n, c, b, p) = string_coeffs(f0, ps.decay_s * dm, br, sr);
+                                    (st.c, st.b, st.p) = (c, b, p);
+                                    let beta = pos.clamp(0.02, 0.5);
+                                    st.nb = ((n as f64 * beta + 0.5).floor() as u64).max(1).min(HMASK);
+                                    st.nn = (n as u64).saturating_sub(st.nb).max(1).min(HMASK);
+                                }
+                                let i = v.t;
+                                let (nb, nn) = (st.nb, st.nn);
+                                let (neck, bridge_buf) = buf.split_at_mut(HALF as usize);
+                                let x0 = if i >= nb { bridge_buf[((i - nb) & HMASK) as usize] } else { 0.0 };
+                                let x1 = if i > nb { bridge_buf[((i - nb - 1) & HMASK) as usize] } else { 0.0 };
+                                st.ap = st.c * x0 + x1 - st.c * st.ap;
+                                st.lp = st.b * st.ap + st.p * st.lp;
+                                let bridge = -st.lp;
+                                let nut = if i >= nn { -neck[((i - nn) & HMASK) as usize] } else { 0.0 };
+                                let new = if speed < 0.0 {
+                                    0.0
+                                } else {
+                                    let slope = 5.0 - 4.0 * ps.hardness;
+                                    let dv = speed - (bridge + nut);
+                                    dv * ((dv * slope).abs() + 0.75).powi(-4).min(1.0)
+                                };
+                                neck[(i & HMASK) as usize] = bridge + new;
+                                bridge_buf[(i & HMASK) as usize] = nut + new;
+                                s = st.lp * ps.gain;
+                            } else if ps.string {
                                 const MASK: u64 = PHYS_BUF as u64 - 1;
                                 let buf = &mut strings[oi * PHYS_BUF..(oi + 1) * PHYS_BUF];
                                 if v.t == 0 {
@@ -2455,12 +2515,12 @@ impl Synth {
                                 }
                                 let i = v.t;
                                 let n = st.n as u64;
-                                let x0 = if i >= n { buf[((i - n) & MASK) as usize] as f64 } else { 0.0 };
-                                let x1 = if i > n { buf[((i - n - 1) & MASK) as usize] as f64 } else { 0.0 };
+                                let x0 = if i >= n { buf[((i - n) & MASK) as usize] } else { 0.0 };
+                                let x1 = if i > n { buf[((i - n - 1) & MASK) as usize] } else { 0.0 };
                                 st.ap = st.c * x0 + x1 - st.c * st.ap;
                                 st.lp = st.b * st.ap + st.p * st.lp;
                                 s = exc + st.lp;
-                                buf[(i & MASK) as usize] = s as f32;
+                                buf[(i & MASK) as usize] = s;
                             } else {
                                 if v.t % PHYS_GRID == 0 && st.key != [f0, br, dm, pos] {
                                     st.key = [f0, br, dm, pos];
@@ -2747,7 +2807,7 @@ impl Synth {
             }
             if w != 1.0 {
                 let mid = (s[0] + s[1]) * 0.5;
-                let side = (s[0] - s[1]) * 0.5 * w;
+                let side = (s[0] - s[1]) * 0.5 * w as f32;
                 s = [mid + side, mid - side];
             }
             out_l[i] = s[0] * gain;

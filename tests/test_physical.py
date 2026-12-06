@@ -119,3 +119,24 @@ def test_body_resonances_are_fixed_and_scale_with_size():
         return band_db(x, 0.0, f, 9600) - band_db(bare, 0.0, f, 9600)
     assert ratio(1.0, 205) > ratio(1.0, 140) + 3
     assert ratio(2.0, 102.5) > ratio(2.0, 140) + 3
+
+
+@pytest.mark.parametrize("pressure", [0.0, 0.5, 1.0])
+@pytest.mark.parametrize("note", [45, 57, 76])
+def test_friction_bow_in_tune_and_sustained(pressure, note):
+    f0 = 440 * 2 ** ((note - 69) / 12)
+    x = render({"exciter": "friction", "hardness": pressure, "decay_s": 4}, note=note, dur=2)
+    assert abs(1200 * np.log2(peak_hz(x, f0) / f0)) < 3
+    early, late = (np.sqrt(np.mean(x[int(a * SR):int(b * SR)] ** 2)) for a, b in ((0.5, 1.0), (1.4, 1.9)))
+    assert 0.03 < late and late > 0.6 * early  # the bow keeps the string going while the key is held
+
+
+def test_friction_rings_out_after_the_bow_lifts():
+    x = render({"exciter": "friction", "decay_s": 4}, dur=0.5)
+    after = np.sqrt(np.mean(x[int(0.6 * SR):int(0.65 * SR)] ** 2))  # key-up at 0.5 s
+    assert after > 0.01  # the lifted bow lets the string ring on (under the amp release)
+
+
+def test_friction_needs_a_string():
+    with pytest.raises(ValueError, match="friction bows a string"):
+        Patch.model_validate({"oscillators": [{"type": "physical", "model": "modal", "exciter": "friction"}]})

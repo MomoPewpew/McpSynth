@@ -106,8 +106,8 @@ class PhysicalOsc(OscBase):
     model 'modal' = tuned resonating modes of a material (marimba, bells, glass, drums). Unison must stay 1."""
     type: Literal["physical"]
     model: Literal["string", "modal"] = "string"
-    exciter: Literal["pluck", "strike", "bow"] = Field(
-        "pluck", description="pluck = a short noise burst; strike = a hammer/mallet pulse; bow = sustained noise while the key is held (bowed or blown).")
+    exciter: Literal["pluck", "strike", "bow", "friction"] = Field(
+        "pluck", description="pluck = a short noise burst; strike = a hammer/mallet pulse; bow = sustained noise while the key is held (breathy bowing, bowed glass); friction = a real bow on a string (stick-slip; hardness = bow pressure; string only).")
     material: Literal[MATERIALS] = Field("marimba", description="modal only: which modes ring.")
     decay_s: float = Field(2.0, ge=0.02, le=30, description="Ring time (60 dB) of the fundamental. Modulatable (oscN.decay, time octaves).")
     brightness: float = Field(0.6, ge=0, le=1, description="How long the high partials ring relative to the fundamental: 0 = dull (nylon, felt), 1 = bright (steel, glass). Modulatable.")
@@ -469,6 +469,9 @@ class Patch(Strict):
                 elif self.oscillators[f.fm_from - 1].type == "noise":
                     errors.append(f"{where}: osc{f.fm_from} is noise; use a va, wavetable or fm oscillator")
         for oi, osc in enumerate(self.oscillators):
+            if osc.type == "physical" and osc.exciter == "friction" and osc.model != "string":
+                errors.append(f"oscillators.{oi}.exciter: friction bows a string (model 'string'); bow a modal "
+                              f"material with exciter 'bow'")
             if osc.type == "physical" and osc.unison.voices > 1:
                 errors.append(f"oscillators.{oi}.unison: a physical oscillator is one resonator (unison 1); layer two "
                               f"oscillators with a few cents apart for a chorused string")

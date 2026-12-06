@@ -220,7 +220,7 @@ fn worker_loop(shared: Arc<Shared>, mut patch_tx: rtrb::Producer<PatchBox>, mut 
                 if shape.is_some() && shape == compiled_shape {
                     // only the knobs' start values changed (saved from the GUI): keep the running patch
                     if let Ok(patch) = Patch::from_json(&json) {
-                        macro_names = patch.macros.iter().take(4).map(|m| (m.name.clone(), m.value)).collect();
+                        macro_names = patch.macros.iter().take(4).map(|m| (m.name.clone(), m.value as f32)).collect();
                     }
                     compiled_key = Some(key);
                     shared.dirty.store(true, Ordering::Relaxed);
@@ -230,7 +230,7 @@ fn worker_loop(shared: Arc<Shared>, mut patch_tx: rtrb::Producer<PatchBox>, mut 
                     Ok(patch) => {
                         let c = compile(patch, f32::from_bits(sr_bits));
                         unsupported = c.unsupported.clone();
-                        macro_names = c.patch.macros.iter().take(4).map(|m| (m.name.clone(), m.value)).collect();
+                        macro_names = c.patch.macros.iter().take(4).map(|m| (m.name.clone(), m.value as f32)).collect();
                         error = None;
                         if patch_tx.push(Box::new(c)).is_ok() {
                             compiled_key = Some(key);

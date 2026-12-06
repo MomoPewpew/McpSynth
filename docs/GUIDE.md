@@ -127,7 +127,10 @@ Use `synth_guide(section="schema")` for the exact JSON Schema.
     **modal** = the tuned modes of a `material`: marimba | vibraphone | bar | bell | glass | membrane | plate
     (mallets, bells, drums, bowls).
   - `exciter` pluck (a short noise burst) | strike (a hammer or mallet pulse) | bow (noise for as long as the key
-    is held: bowed strings, bowed glass, breathy sustains).
+    is held: breathy, soft bowing, bowed glass and bowls) | friction (string only: a real bow. Stick-slip friction
+    with rosin jitter; `hardness` = bow pressure, 0 = light and airy, 0.7 = biting, 1 = pressed and raspy;
+    `position` = the bow point, 0.07 = near the bridge, edgy). Friction makes the bow's own attack: no noise
+    layers or brightness envelopes needed. The string rings on when the key comes up.
   - `decay_s` 0.02..30 (2): how long the fundamental rings (60 dB). It is exact; also set the amp envelope's
     decay/release at least this long, or the envelope cuts the ring short (S 0, D ≥ decay_s, R 1-3 s for plucks).
   - `brightness` 0..1 (0.6): how long the upper partials ring compared with the fundamental (string: the 4th
@@ -420,7 +423,10 @@ The top panel shows level per channel; L and R lines that differ a lot = wide st
     reads as a kalimba.
   - **Koto / steel**: string, pluck, decay 5, brightness 0.8, position 0.14, hardness 0.85, body zither (mix 0.8);
     a light reverb only: delays turn the tail into a train of quiet re-plucks.
-  - **Bowed string**: string, bow, decay ~10 (long rings are smooth; short ones grainy), hardness 0.2, position
+  - **Violin** (the real bow): string, friction, decay 10, brightness 0.8, position 0.07, hardness 0.7, body violin
+    (mix 0.65; more string = a fuller low end); amp A 0.05, S 0.9, R 0.4; vibrato lfo 4.8 Hz fade_in 0.5 s
+    retrigger → pitch 0.15; reverb 2.5 s. NO lowpass (it makes it warm and fuzzy). Play it from C5 up.
+  - **Bowed string** (the soft noise bow): string, bow, decay ~10 (long rings are smooth; short ones grainy), hardness 0.2, position
     0.12, body violin with mix 0.6 (fuller than 0.8: more of the string's fundamental); the bow's BITE: amp A ~0.12 and env1 (A 5 ms, D 0.3, S 0) → osc.brightness +0.35, plus a short pink noise
     layer (amp_env D 0.12, S 0, -24 dB) for the scratch; delayed vibrato (lfo 4.8 Hz, fade_in 0.5 s, retrigger);
     lowpass 4 kHz. A plain slow attack sounds like a synth swell, not a bow.

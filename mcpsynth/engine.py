@@ -920,6 +920,75 @@ BODY_GAIN = 2.0
 """The body's output level (its resonances pass only parts of the spectrum)."""
 
 
+FRICTION_V = 0.2
+"""Bow speed while the key is held (string velocity units)."""
+FRICTION_T = 0.15
+"""The bow speeds up and slows down with this time constant (s): the start and stop of a stroke."""
+FRICTION_GAIN = 1.5
+FRICTION_NOISE = 0.4
+"""Rosin and hair: the bow's speed jitters by this fraction, every sample."""
+
+
+def _bow_speed(n: int, segs: list) -> list:
+    """The bow's speed per sample: FRICTION_V while a key is held, slewing with FRICTION_T."""
+    held = np.zeros(n, dtype=bool)
+    for s0, s1 in segs:
+        held[s0:min(s1, n)] = True
+    k = 1 - math.exp(-1 / (FRICTION_T * SR))
+    v, out = 0.0, [0.0] * n
+    for i, h in enumerate(held.tolist()):
+        v += ((FRICTION_V if h else 0.0) - v) * k
+        out[i] = v if (h or v > 1e-4) else -1.0  # -1 = the bow is lifted
+    return out
+
+
+def friction_string(osc: PhysicalOsc, fq: list, br: list, dm: list, ps: list, segs: list,
+                    ords=None, seed: int = 0, oi: int = 0) -> np.ndarray:
+    """A bowed string (stick-slip): the string is split at the bow; each sample the bow grips or slides by the
+    friction curve of the speed difference. Rust: engine.rs, the `friction` branch."""
+    n = len(fq)
+    bow = _bow_speed(n, segs)
+    if FRICTION_NOISE and ords is not None:
+        o = np.asarray(ords, dtype=np.int64)
+        jit = np.ones(n)
+        for u in np.unique(o):  # per note: hash_uniform(seed, tag, note ordinal, voice sample)
+            m = o == u
+            jit[m] = 1 + FRICTION_NOISE * hash_uniform(seed, TAG_PHYS + oi, int(u), np.nonzero(m)[0])
+        jit = jit.tolist()
+        bow = [v * j if v >= 0 else v for v, j in zip(bow, jit)]
+    half = PHYS_BUF // 2
+    mask = half - 1
+    nbuf, bbuf = [0.0] * half, [0.0] * half
+    ap = lp = 0.0
+    slope = 5 - 4 * osc.hardness
+    out = [0.0] * n
+    key = None
+    for i in range(n):
+        k = (fq[i], br[i], dm[i], ps[i]) if i % PHYS_GRID == 0 else key
+        if k != key:
+            key = k
+            N, c, b, p = string_coeffs(fq[i], osc.decay_s * dm[i], br[i])
+            beta = min(max(ps[i], 0.02), 0.5)
+            nb = min(max(1, _round(N * beta)), mask)
+            nn = min(max(1, N - nb), mask)
+        x0 = bbuf[(i - nb) & mask] if i >= nb else 0.0
+        x1 = bbuf[(i - nb - 1) & mask] if i > nb else 0.0
+        ap = c * x0 + x1 - c * ap
+        lp = b * ap + p * lp
+        bridge = -lp
+        nut = -nbuf[(i - nn) & mask] if i >= nn else 0.0
+        v = bow[i]
+        if v < 0:
+            new = 0.0
+        else:
+            dv = v - (bridge + nut)
+            new = dv * min(1.0, (abs(dv * slope) + 0.75) ** -4)
+        nbuf[i & mask] = bridge + new
+        bbuf[i & mask] = nut + new
+        out[i] = lp * FRICTION_GAIN
+    return np.asarray(out)
+
+
 def body_filter(osc: PhysicalOsc, x: np.ndarray) -> np.ndarray:
     """The instrument body: a parallel bank of resonant bandpasses (RBJ, 0 dB peak), blended with the bare sound."""
     if osc.body == "none" or osc.body_mix == 0:
@@ -976,8 +1045,10 @@ def _exciter(osc: PhysicalOsc, n: int, segs: list, ords, seed: int, oi: int, fre
 def physical_wave(osc: PhysicalOsc, freq, segs: list, ords, seed: int, oi: int, pos, bright, dmul) -> np.ndarray:
     """One physical-model oscillator for one voice (Rust: engine.rs `Phys`). Per sample, as the plugin runs it."""
     n = len(freq)
-    exc = _exciter(osc, n, segs, ords, seed, oi, freq, pos).tolist()
     fq, br, dm, ps = (np.asarray(v, dtype=np.float64).tolist() for v in (freq, bright, dmul, pos))
+    if osc.exciter == "friction":
+        return body_filter(osc, friction_string(osc, fq, br, dm, ps, segs, ords, seed, oi))
+    exc = _exciter(osc, n, segs, ords, seed, oi, freq, pos).tolist()
     out = [0.0] * n
     if osc.model == "string":
         buf = [0.0] * PHYS_BUF
