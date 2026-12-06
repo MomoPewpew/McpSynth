@@ -105,5 +105,5 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     updates it when a preset with a different count loads.
 11. **Community library (done):** presets shared through the repo MomoPewpew/McpSynth-presets (CC0, PRs; CI
     validates and renders them and rebuilds `index.json`). MCP tools `search_community` and `share_preset` (fork +
-    pull request via `gh`, only at the user's request); the plugin's Community tab (opt-in network) searches the
+    pull request via `gh`, only at the user's request); the plugin's Community tab (next to the test bin; opt-in network) searches the
     index, auditions a preset on click and saves it to the library.

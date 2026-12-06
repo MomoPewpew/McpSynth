@@ -929,19 +929,8 @@ pub fn create(params: Arc<SynthParams>, shared: Arc<Shared>) -> Option<Box<dyn E
             egui::SidePanel::left("library").resizable(true).default_width(370.0).show(ctx, |ui| {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    if ui.selectable_label(!st.tab_community, egui::RichText::new("Library").heading()).clicked() {
-                        st.tab_community = false;
-                    }
-                    if ui.selectable_label(st.tab_community, egui::RichText::new("Community").heading()).clicked() {
-                        st.tab_community = true;
-                    }
-                });
-                if st.tab_community {
-                    community_panel(ui, st, &shared, &loaded);
-                    return;
-                }
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(format!("{} presets", snap.library.len())).color(DIM));
+                    ui.heading("Library");
+                    ui.label(egui::RichText::new(format!("{}", snap.library.len())).color(DIM));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if let Some(err) = reveal_button(ui, protocol::library_dir(), "library") {
                             st.message = Some(err);
@@ -1050,9 +1039,21 @@ pub fn create(params: Arc<SynthParams>, shared: Arc<Shared>) -> Option<Box<dyn E
 
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.add_space(4.0);
+                // auditioning: the agent's test bin, or presets shared by the community
                 ui.horizontal(|ui| {
-                    ui.heading("Test bin");
-                    ui.label(egui::RichText::new(format!("{}", snap.test.len())).color(DIM));
+                    if ui.selectable_label(!st.tab_community, egui::RichText::new("Test bin").heading()).clicked() {
+                        st.tab_community = false;
+                    }
+                    if ui.selectable_label(st.tab_community, egui::RichText::new("Community").heading()).clicked() {
+                        st.tab_community = true;
+                    }
+                });
+                if st.tab_community {
+                    community_panel(ui, st, &shared, &loaded);
+                    return;
+                }
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(format!("{} presets", snap.test.len())).color(DIM));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if let Some(err) = reveal_button(ui, protocol::test_dir(&id), "test bin") {
                             st.message = Some(err);
