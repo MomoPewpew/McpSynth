@@ -165,12 +165,13 @@ fn key_pitches(t: Option<&crate::patch::Tuning>) -> ([f64; 128], i32) {
     let Some((t, deg)) = t.and_then(|t| Some((t, t.degree_cents()?))) else { return (out, 12) };
     let n = deg.len() as i32;
     let period = deg[deg.len() - 1];
+    let root = note_number(&t.root).unwrap_or(60) as i32;
     let rp = match t.root_hz {
         Some(hz) if hz > 0.0 => 69.0 + 12.0 * (hz / 440.0).log2(),
-        _ => t.root as f64,
+        _ => root as f64,
     };
     for (k, p) in out.iter_mut().enumerate() {
-        let d = k as i32 - t.root;
+        let d = k as i32 - root;
         let (o, i) = (d.div_euclid(n), d.rem_euclid(n));
         *p = rp + (o as f64 * period + if i > 0 { deg[i as usize - 1] } else { 0.0 }) / 100.0;
     }
@@ -2688,6 +2689,15 @@ mod tests {
         assert_eq!(clean.latency_samples(), 0);
         let two = synth_with(r#"{"oscillators": [{"type": "va"}], "fx": [{"type": "distortion"}, {"type": "distortion", "mode": "fold"}]}"#);
         assert_eq!(two.latency_samples(), 64);
+    }
+
+    #[test]
+    fn tuning_root_takes_note_names() {
+        let named = synth_with(r#"{"oscillators": [{"type": "va"}], "tuning": {"edo": 5, "root": "D4"}}"#);
+        let numbered = synth_with(r#"{"oscillators": [{"type": "va"}], "tuning": {"edo": 5, "root": 62}}"#);
+        let kp = |s: &Synth| s.patch.as_deref().unwrap().key_pitch;
+        assert_eq!(kp(&named), kp(&numbered));
+        assert_eq!(kp(&named)[63], 64.4);
     }
 
     #[test]

@@ -415,13 +415,14 @@ pub struct Tuning {
     pub period_cents: f64,
     #[serde(default)]
     pub steps: Option<Vec<serde_json::Value>>,
+    /// MIDI number or note name ("C4")
     #[serde(default = "root60")]
-    pub root: i32,
+    pub root: serde_json::Value,
     #[serde(default)]
     pub root_hz: Option<f64>,
 }
 default_fn!(f1200, f64, 1200.0);
-default_fn!(root60, i32, 60);
+default_fn!(root60, serde_json::Value, serde_json::Value::from(60));
 
 impl Tuning {
     /// Cents of degrees 1..n above the root; the last is the period. None if the scale is unusable.
