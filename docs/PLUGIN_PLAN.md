@@ -107,3 +107,21 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     validates and renders them and rebuilds `index.json`). MCP tools `search_community` and `share_preset` (fork +
     pull request via `gh`, only at the user's request); the plugin's Community tab (next to the test bin; opt-in network) searches the
     index, auditions a preset on click and saves it to the library.
+
+## Next (todo)
+
+- **LFOs on effect parameters:** free-running LFOs as sources for `fxN.*` targets (tempo-synced pumping,
+  auto-filter, swelling delays).
+- **Physical modeling engine:** generated exciters (pluck/strike noise bursts, bow friction, breath) into
+  resonators: digital-waveguide strings and tubes (frequency-dependent damping, pick position, stiffness), modal
+  bars, bells and membranes (material, hammer hardness), plus a body resonator. Pure JSON, no samples.
+- **Granular engine:** grains of audio resprayed into clouds and textures; needs audio input or samples.
+- **Sampler:** playing recorded audio. Presets would no longer be pure JSON: decide how samples travel with
+  shared presets first.
+- **Custom wavetables:** import single-cycle WAVs or wavetable files as an oscillator source (and ship them with
+  shared presets).
+- **Compressor sidechain:** a second audio input so another track (a kick) can duck the synth.
+- **MPE:** per-finger pitch bend, pressure and slide from expressive controllers.
+- **Shimmer reverb:** a reverb with an octave-up pitch shift in its feedback.
+- **Audio to patch (experimental):** the user points the agent at an audio file; the agent builds a patch that
+  sounds like it.
