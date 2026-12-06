@@ -35,6 +35,9 @@ fn main() {
     let stiff = r#"{"oscillators": [{"type": "physical", "exciter": "strike", "decay_s": 6, "stiffness": 0.5, "body": "soundboard"}],
       "lfos": [{"shape": "sine", "rate_hz": 5}],
       "modulation": [{"source": "lfo1", "target": "pitch", "amount": 0.2}]}"#;
+    let cloud = r#"{"oscillators": [{"type": "granular", "table": "formant", "density_hz": 1000, "grain_ms": 1000, "pitch_spread": 12}],
+      "lfos": [{"shape": "sine", "rate_hz": 5}],
+      "modulation": [{"source": "lfo1", "target": "osc1.position", "amount": 0.2}]}"#;
     let brass = r#"{"oscillators": [{"type": "physical", "model": "tube", "exciter": "lips", "hardness": 0.8}],
       "lfos": [{"shape": "sine", "rate_hz": 5}],
       "modulation": [{"source": "lfo1", "target": "pitch", "amount": 0.2}]}"#;
@@ -43,7 +46,7 @@ fn main() {
       "modulation": [{"source": "lfo1", "target": "pitch", "amount": 0.2}]}"#;
     let sr = 48000.0;
     for (label, json) in [("heavy", json), ("typical", typical), ("typical + distortion, chorus, delay, reverb", &with_fx),
-                          ("physical string, friction bow + violin body, vibrato", string), ("physical tube, brass, vibrato", brass), ("physical stiff string + soundboard, vibrato", stiff), ("physical bell (8 modes), vibrato", bell)] {
+                          ("physical string, friction bow + violin body, vibrato", string), ("physical tube, brass, vibrato", brass), ("granular, 32 grains at once (the most)", cloud), ("physical stiff string + soundboard, vibrato", stiff), ("physical bell (8 modes), vibrato", bell)] {
     println!("{label} patch");
     for voices in [1usize, 8, 16, 32] {
         let mut s = Synth::new(sr, 32);

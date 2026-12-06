@@ -29,7 +29,7 @@ in a sentence or two how it got there.
 - **The MCP server** (Python) holds the reference engine, the renderer and the analysis. Its tools let the agent
   render sounds, look at them, play them to you, save presets and send them to a plugin instance.
 - **Both engines produce the same sound.** The plugin matches the Python reference to about -100 dB, checked by
-  75 golden cases, each at 48, 44.1 and 96 kHz, on every build.
+  78 golden cases, each at 48, 44.1 and 96 kHz, on every build.
 
 ## The synth
 
@@ -39,6 +39,8 @@ in a sentence or two how it got there.
   - 2-operator FM, with feedback.
   - Physical models: plucked, struck or bowed strings (with a real friction bow, string stiffness and instrument bodies), struck
     or bowed bars, bells, glass, drums and plates, and blown tubes: clarinet, flute and brass.
+  - Granular: clouds of wavetable grains, scattered in pitch (optionally snapped to octaves and fifths for a
+    shimmer), table position, stereo and time.
   - White, pink or brown noise.
 
   Each has unison (detune, stereo spread), its own pitch and pan, and optionally a fixed frequency and its own
@@ -196,7 +198,7 @@ Actions builds and tests all three platforms on every push, and a `v*` tag publi
 
 ## Known limitations
 
-- The synth has no sampler or granular engine.
+- The synth has no sampler, and the granular engine reads only its built-in wavetables.
 - Beyond its macro knobs, the plugin has no controls: for deeper changes, ask the agent or edit the JSON.
 - Automation lanes show the macros as "Macro 1" to "Macro 4"; only the plugin's own UI shows their names.
 - During glides and pitch modulation, wavetables switch at semitone boundaries, so formant vowels follow in steps.

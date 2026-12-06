@@ -130,13 +130,20 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     partial, cached on a 1/16-semitone grid so vibrato stays cheap) to follow f_n = n f0 sqrt(1 + B n^2), with B
     shaped like a piano's; a `soundboard` body; and `oscN.hardness` as a target (velocity → hammer, wheel → breath
     or bow pressure). A piano built from these still sounded plucked: it needs a physical hammer (below).
+14. **Granular (done):** oscillator type `granular`, grains from the built-in wavetables (presets stay JSON).
+    Grains start at the first held sample at or after their scheduled time; their parameters come from
+    hash_uniform(seed, 32 + osc, note, 8 x grain + j), so both engines draw the same cloud. Each grain reads the
+    band-limited table for its own pitch. At most 32 grains per voice and oscillator (preallocated; a 33rd is
+    skipped in both engines), level normalized by the overlap that can sound. Rust runs the window by a rotating
+    phasor and the phase by addition (Python evaluates both directly; same to ~1e-12).
 
 ## Next (todo)
 
 - **Physical hammer (for a piano):** exciter `hammer`, a felt mass on a nonlinear spring (stiffer when
   compressed harder) colliding with the string each sample, so contact time and brightness follow velocity. The
   stiff string, soundboard and velocity → hardness are in place; tuned by ear, ideally against a recording.
-- **Granular engine:** grains of audio resprayed into clouds and textures; needs audio input or samples.
+- **Granular from samples or live input:** the granular oscillator reads wavetables today; a sample (once the
+  sampler settles how samples travel with presets) or the plugin's audio input could become grain sources.
 - **Sampler:** playing recorded audio. Presets would no longer be pure JSON: decide how samples travel with
   shared presets first.
 - **Custom wavetables:** import single-cycle WAVs or wavetable files as an oscillator source (and ship them with

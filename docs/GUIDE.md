@@ -164,6 +164,23 @@ Use `synth_guide(section="schema")` for the exact JSON Schema.
     pitch/level/pan/ring. Unison
     must be 1 (layer a second physical osc ±4 cents for a doubled string). No fm_from or sync, but `ring_with`
     works. Modulation is followed every 16 samples.
+- **granular**: a cloud of short grains read from a wavetable (`table`, `position` as on wavetable). Each grain
+  gets its own pitch, table position, pan and timing, fixed for its life; grains start only while the key is held.
+  - `density_hz` 0.5..1000 (20): grains per second. 3-10 = scattered droplets; 30-80 = a cloud; 200+ dense.
+    `grain_ms` 2..1000 (80): grain length. Overlap = density x length; the level is normalized for it (at most
+    32 grains sound at once per voice).
+  - `jitter` 0..1 (0.5): timing randomness. 0 at audio-rate densities (100-1000 Hz) = a buzz at that pitch.
+  - `pitch_spread` 0..24 semitones (0) + `pitch_snap` none | semitone | octave | fifth: random pitch per grain;
+    octave/fifth snapping = a consonant shimmer around the chord. 0.1-0.3 unsnapped = a soft chorus.
+  - `position_spread` 0..1 (0.1), `pan_spread` 0..1 (0.5): per-grain table position and stereo scatter.
+  - `shape` 0..1 (0): grain envelope, 0 = smooth (Hann, pads), 1 = percussive (sharp attack, long fade).
+  - Targets: `oscN.position`, `oscN.density` and `oscN.grain` (octaves), pitch, level, pan. Unison 1 (the spreads
+    are the unison); no fixed_hz, fm_from, ring_with or sync, and it can't be their source.
+  - Ear-tested: **cloud pad**: formant table, position 0.3 (slow triangle LFO 0.1 Hz → position 0.3), density 40,
+    grain 120 ms, position_spread 0.3, pan_spread 0.8, pitch_spread 0.1; amp A 0.8, R 2; reverb 4 s, mix 0.3.
+    **Shimmer**: basic table, position 0.15, density 80, grain 150 ms, pitch_spread 12 snapped to fifths,
+    pan_spread 1; amp A 0.8, R 2; reverb 6 s, mix 0.4. Sparse random-semitone droplets sound unmusical: keep
+    random pitches snapped to octaves/fifths, or small.
 
 ### Oscillator interactions (va, wavetable, fm)
 One oscillator can shape another. The source is always an EARLIER oscillator (by number, from 1), never noise
@@ -270,6 +287,8 @@ Targets and the unit of `amount`:
 | `oscN.brightness` | 0..1 (physical) |
 | `oscN.hardness` | 0..1 (physical: exciter hardness at key-down; bow or breath pressure) |
 | `oscN.decay` | time octaves, +1 = rings twice as long (physical) |
+| `oscN.density` | octaves, +1 = twice the grains per second (granular) |
+| `oscN.grain` | octaves, +1 = grains twice as long (granular) |
 | `oscN.index` | FM index (fm) |
 | `oscN.feedback` | FM feedback 0..1 (fm) |
 | `oscN.fm` | cross-FM depth, radians (needs `fm_from`) |

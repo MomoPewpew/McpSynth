@@ -8,7 +8,7 @@
 //! -> filters (coefficients updated every 64 samples on an absolute grid) -> amp envelope, velocity, amp mods.
 
 use crate::fx::{fx_param, Fx, N_FX_PARAMS};
-use crate::patch::{Body, Envelope, Material, Oscillator, Patch, PhysExciter, PhysModel};
+use crate::patch::{Body, Envelope, GrainSnap, Material, Oscillator, Patch, PhysExciter, PhysModel};
 use crate::tables::{self, NoteTable, NoteTables};
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
@@ -68,7 +68,9 @@ const O_DET: usize = 9;
 const O_BRIGHT: usize = 10;
 const O_DECAY: usize = 11;
 const O_HARD: usize = 12;
-const OSC_T: usize = 13;
+const O_DENS: usize = 13;
+const O_GRAIN: usize = 14;
+const OSC_T: usize = 15;
 const T_FILTER: usize = T_OSC + MAX_OSCS * OSC_T; // + filter * FILT_T + (0 cutoff | 1 resonance | 2 drive)
 const FILT_T: usize = 5; // cutoff, resonance, drive, vowel, fm
 /// envelope times: + envelope (0 amp, 1 env1, 2 env2) * 3 + (0 attack | 1 decay | 2 release)
@@ -298,6 +300,87 @@ fn env_next(e: &Envelope, scale: [f64; 3], run: &mut EnvRun, t: u64, off: Option
 // ------------------------------------------------------------------ physical models (Python: physical_wave)
 
 const TAG_PHYS: u64 = 24; // + oscillator index: exciter noise
+const TAG_GRAIN: u64 = 32; // + oscillator index: grain parameters
+/// Grains per voice and oscillator (Python: MAX_GRAINS) and the cloud's level (GRAIN_GAIN).
+const MAX_GRAINS: usize = 32;
+const GRAIN_GAIN: f64 = 1.5;
+
+struct GranSpec {
+    position: f64,
+    density: f64,
+    grain_ms: f64,
+    jitter: f64,
+    pitch_spread: f64,
+    snap: GrainSnap,
+    position_spread: f64,
+    pan_spread: f64,
+    rise: f64,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Grain {
+    ph0: f64,
+    inc: f64,
+    k: u64,
+    len: u64,
+    gain: f64,
+    pos: f32,
+    gl: f64,
+    gr: f64,
+    tk: usize,
+    /// window phasor: cos/sin of the current angle and the per-sample rotation; `seg` 0 = rising, 1 = falling
+    wc: f64,
+    ws: f64,
+    rc: f64,
+    rs: f64,
+    seg: u8,
+    /// running phase, and the table frames to blend (fixed for the grain's life)
+    ph: f64,
+    fo: usize,
+    ff: f32,
+}
+
+impl Grain {
+    /// Start a window segment at the grain's current sample (exact), then rotate per sample.
+    fn window_segment(&mut self, rise: f64, seg: u8) {
+        let len = self.len as f64;
+        let (theta, step) = if seg == 0 {
+            (PI * (self.k as f64 + 0.5) / (len * rise), PI / (len * rise))
+        } else {
+            (PI * ((self.k as f64 + 0.5) / len - rise) / (1.0 - rise), PI / (len * (1.0 - rise)))
+        };
+        (self.wc, self.ws) = (theta.cos(), theta.sin());
+        (self.rc, self.rs) = (step.cos(), step.sin());
+        self.seg = seg;
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct GranState {
+    next: u64,
+    count: u64,
+    grains: [Grain; MAX_GRAINS],
+}
+
+/// Snap a grain's random pitch offset (Python: _grain_snap).
+fn grain_snap(so: f64, snap: GrainSnap) -> f64 {
+    let round = |x: f64| (x + 0.5).floor();
+    match snap {
+        GrainSnap::None => so,
+        GrainSnap::Semitone => round(so),
+        GrainSnap::Octave => 12.0 * round(so / 12.0),
+        GrainSnap::Fifth => {
+            let b = 12.0 * (so / 12.0).floor();
+            let mut best = b;
+            for c in [b + 7.0, b + 12.0] {
+                if (c - so).abs() < (best - so).abs() {
+                    best = c;
+                }
+            }
+            best
+        }
+    }
+}
 /// String delay line per voice and physical oscillator (power of two): down to ~12 Hz at 96 kHz. f64, as Python:
 /// a long-ringing friction bow is sensitive enough to rounding that f32 storage audibly changes the waveform.
 const PHYS_BUF: usize = 8192;
@@ -649,6 +732,7 @@ enum OscKind {
     Fm { carrier_ratio: f64, mod_ratio: f64, mod_fixed_hz: f64, index: f64, feedback: f64 },
     Noise { color: NoiseColor, stereo: bool },
     Phys(PhysSpec),
+    Granular(GranSpec),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -919,6 +1003,8 @@ fn parse_target(t: &str) -> Option<usize> {
             "brightness" => O_BRIGHT,
             "decay" => O_DECAY,
             "hardness" => O_HARD,
+            "density" => O_DENS,
+            "grain" => O_GRAIN,
             _ => return None,
         };
         return Some(T_OSC + (i - 1) * OSC_T + k);
@@ -1052,6 +1138,21 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
                 };
                 (common, OscKind::Phys(spec), None)
             }
+            Oscillator::Granular { common, table, position, density_hz, grain_ms, jitter, pitch_spread, pitch_snap, position_spread, pan_spread, shape } => (
+                common,
+                OscKind::Granular(GranSpec {
+                    position: *position,
+                    density: *density_hz,
+                    grain_ms: *grain_ms,
+                    jitter: *jitter,
+                    pitch_spread: *pitch_spread,
+                    snap: *pitch_snap,
+                    position_spread: *position_spread,
+                    pan_spread: *pan_spread,
+                    rise: (0.5 * (1.0 - *shape)).max(0.02),
+                }),
+                Some((table.clone(), tables::all_positions())),
+            ),
             Oscillator::Noise { color, level_db, pan, stereo, amp_env } => {
                 let c = match color.as_str() {
                     "pink" => NoiseColor::Pink,
@@ -1086,7 +1187,7 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
                 continue;
             }
         };
-        let phys = matches!(kind, OscKind::Phys(_));
+        let phys = matches!(kind, OscKind::Phys(_) | OscKind::Granular(_)); // one voice, no phase to modulate
         let u = if phys { 1 } else { (common.unison.voices as usize).clamp(1, MAX_UNISON) };
         let mut detunes = [0.0; MAX_UNISON];
         let mut spreads = [0.0; MAX_UNISON];
@@ -1151,13 +1252,13 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
         if let Some(k) = oscs[i].sync_to {
             if !matches!(oscs[i].kind, OscKind::Table { .. })
                 || oscs[k].sync_to.is_some()
-                || matches!(oscs[k].kind, OscKind::Noise { .. } | OscKind::Phys(_))
+                || matches!(oscs[k].kind, OscKind::Noise { .. } | OscKind::Phys(_) | OscKind::Granular(_))
             {
                 oscs[i].sync_to = None;
             }
         }
         for src in [oscs[i].fm_from, oscs[i].ring_with].into_iter().flatten() {
-            if matches!(oscs[src].kind, OscKind::Noise { .. }) {
+            if matches!(oscs[src].kind, OscKind::Noise { .. } | OscKind::Granular(_)) {
                 oscs[i].fm_from = oscs[i].fm_from.filter(|&k| k != src);
                 oscs[i].ring_with = oscs[i].ring_with.filter(|&k| k != src);
             }
@@ -1486,6 +1587,7 @@ struct Voice {
     pink: [[Pink; 2]; MAX_OSCS],
     brown: [[f32; 2]; MAX_OSCS],
     phys: [PhysState; MAX_OSCS],
+    grains: [GranState; MAX_OSCS],
     filters: [FilterState; MAX_FILTERS],
 }
 
@@ -1521,6 +1623,7 @@ impl Default for Voice {
             pink: [[Pink::default(); 2]; MAX_OSCS],
             brown: [[0.0; 2]; MAX_OSCS],
             phys: [PhysState::default(); MAX_OSCS],
+            grains: [GranState::default(); MAX_OSCS],
             filters: [FilterState::default(); MAX_FILTERS],
         }
     }
@@ -2553,6 +2656,68 @@ impl Synth {
                                 };
                                 l += s * gl;
                                 r += s * gr;
+                            }
+                        }
+                        OscKind::Granular(gs) => {
+                            // a grain cloud (Python: granular_wave)
+                            let t = osc.tables.as_ref().unwrap();
+                            let st = &mut v.grains[oi];
+                            let i = v.t;
+                            let held = v.off.is_none_or(|o| i < o);
+                            if held && i >= st.next {
+                                let tag = TAG_GRAIN + oi as u64;
+                                let u: [f64; 6] = std::array::from_fn(|j| hash_uniform(seed, tag, v.ord, (8 * st.count + j as u64) as i64));
+                                st.count += 1;
+                                let d = (gs.density * 2f64.powf(tg[to + O_DENS].clamp(-10.0, 10.0))).clamp(0.5, 2000.0);
+                                st.next = i + ((sr / d * (1.0 + gs.jitter * u[0]) + 0.5).floor().max(1.0) as u64);
+                                let len = ((gs.grain_ms / 1000.0 * 2f64.powf(tg[to + O_GRAIN].clamp(-10.0, 10.0)) * sr + 0.5).floor())
+                                    .max(16.0)
+                                    .min(sr.round()) as u64;
+                                if let Some(slot) = st.grains.iter_mut().find(|g| g.k >= g.len) {
+                                    let so = grain_snap(gs.pitch_spread * u[1], gs.snap);
+                                    let key = pitch + osc.offset + tg[T_PITCH] + bend + tg[to + O_PITCH] + so;
+                                    let f = midi_to_hz(key);
+                                    let tk = (pitch + so - 1e-6).ceil().clamp(0.0, 127.0) as usize;
+                                    let pos = (gs.position + tg[to + O_POS]).clamp(0.0, 1.0);
+                                    let gpos = (pos + gs.position_spread * u[2]).clamp(0.0, 1.0);
+                                    let (gl, gr) = pan_gains(osc.pan + tg[to + O_PAN] + gs.pan_spread * u[3]);
+                                    let gain = GRAIN_GAIN / (d * len as f64 / sr).max(1.0).min(MAX_GRAINS as f64).sqrt();
+                                    *slot = Grain { ph0: (u[4] + 1.0) / 2.0, inc: f / sr, k: 0, len, gain, pos: gpos as f32, gl, gr, tk, ..Default::default() };
+                                    // as tables::lookup computes them, once per grain
+                                    let frames = t[tk].frames;
+                                    let p = slot.pos.clamp(0.0, 1.0) * (frames - 1) as f32;
+                                    let f0 = (p as usize).min(frames - 2);
+                                    (slot.ph, slot.fo, slot.ff) = (slot.ph0, f0 * tables::TABLE_LEN, p - f0 as f32);
+                                    let seg = if 0.5 / (len as f64) < gs.rise { 0 } else { 1 };
+                                    slot.window_segment(gs.rise, seg);
+                                }
+                            }
+                            let rise = gs.rise;
+                            for g in st.grains.iter_mut().filter(|g| g.k < g.len) {
+                                // the window, by a rotating phasor (Python evaluates the cosine; same to ~1e-12)
+                                if g.seg == 0 && (g.k as f64 + 0.5) / g.len as f64 >= rise {
+                                    g.window_segment(rise, 1);
+                                }
+                                let w = if g.seg == 0 { 0.5 - 0.5 * g.wc } else { 0.5 + 0.5 * g.wc };
+                                (g.wc, g.ws) = (g.wc * g.rc - g.ws * g.rs, g.ws * g.rc + g.wc * g.rs);
+                                // the table, read like tables::lookup with the grain's frames precomputed; the phase runs
+                                // by addition (Python multiplies; same to ~1e-12)
+                                const TL: usize = tables::TABLE_LEN;
+                                let x = g.ph * TL as f64;
+                                let i0 = (x as usize) & (TL - 1);
+                                let fr = (x - x.floor()) as f32;
+                                let i1 = (i0 + 1) & (TL - 1);
+                                let d = &t[g.tk].data[g.fo..g.fo + 2 * TL];
+                                let va = d[i0] * (1.0 - fr) + d[i1] * fr;
+                                let vb = d[TL + i0] * (1.0 - fr) + d[TL + i1] * fr;
+                                let s = (va * (1.0 - g.ff) + vb * g.ff) as f64 * w * g.gain;
+                                g.ph += g.inc;
+                                if g.ph >= 1.0 {
+                                    g.ph -= 1.0;
+                                }
+                                l += s * level * g.gl;
+                                r += s * level * g.gr;
+                                g.k += 1;
                             }
                         }
                         OscKind::Phys(ps) => {

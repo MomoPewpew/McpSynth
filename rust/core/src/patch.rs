@@ -169,6 +169,31 @@ pub enum Oscillator {
         #[serde(default)]
         stiffness: f64,
     },
+    /// Granular (Python `GranularOsc`): a cloud of wavetable grains.
+    Granular {
+        #[serde(flatten)]
+        common: OscCommon,
+        #[serde(default = "basic")]
+        table: String,
+        #[serde(default)]
+        position: f64,
+        #[serde(default = "g_density")]
+        density_hz: f64,
+        #[serde(default = "g_grain")]
+        grain_ms: f64,
+        #[serde(default = "half_64")]
+        jitter: f64,
+        #[serde(default)]
+        pitch_spread: f64,
+        #[serde(default)]
+        pitch_snap: GrainSnap,
+        #[serde(default = "f01_64")]
+        position_spread: f64,
+        #[serde(default = "half_64")]
+        pan_spread: f64,
+        #[serde(default)]
+        shape: f64,
+    },
     Noise {
         #[serde(default = "white")]
         color: String,
@@ -190,6 +215,20 @@ default_fn!(f06_64, f64, 0.6);
 default_fn!(f02_64, f64, 0.2);
 default_fn!(one_64, f64, 1.0);
 default_fn!(f08_64, f64, 0.8);
+default_fn!(g_density, f64, 20.0);
+default_fn!(g_grain, f64, 80.0);
+default_fn!(half_64, f64, 0.5);
+default_fn!(f01_64, f64, 0.1);
+
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GrainSnap {
+    #[default]
+    None,
+    Semitone,
+    Octave,
+    Fifth,
+}
 
 // Physical-model choices are enums, not strings: a value from a newer McpSynth fails to parse ("needs a newer
 // McpSynth") instead of quietly playing as the default.
@@ -654,8 +693,8 @@ mod tests {
 
     #[test]
     fn unknown_types_ask_for_an_update() {
-        let e = Patch::parse(r#"{"oscillators": [{"type": "granular"}]}"#).unwrap_err();
-        assert!(e.starts_with("uses 'granular', which needs a newer McpSynth"), "{e}");
+        let e = Patch::parse(r#"{"oscillators": [{"type": "sampler"}]}"#).unwrap_err();
+        assert!(e.starts_with("uses 'sampler', which needs a newer McpSynth"), "{e}");
         let e = Patch::parse(r#"{"oscillators": [{"type": "physical", "exciter": "breath"}]}"#).unwrap_err();
         assert!(e.starts_with("uses 'breath', which needs a newer McpSynth"), "{e}");
         let e = Patch::parse(r#"{"oscillators": 3}"#).unwrap_err();

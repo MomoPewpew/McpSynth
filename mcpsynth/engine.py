@@ -17,7 +17,8 @@ from . import fx as fxmod
 from . import tables
 from .rand import GLOBAL, TAG_LFO, TAG_NOTE_RANDOM, hash_uniform
 from .notes import hz_to_midi, midi_to_hz, to_midi
-from .schema import Envelope, FMOsc, LFO, NoiseOsc, Note, Patch, PhysicalOsc, VAOsc, WavetableOsc, sync_seconds
+from .schema import (Envelope, FMOsc, GranularOsc, LFO, NoiseOsc, Note, Patch, PhysicalOsc, VAOsc, WavetableOsc,
+                     sync_seconds)
 
 SR = int(os.environ.get("MCPSYNTH_SR", "48000"))
 """Sample rate of the reference renders. MCPSYNTH_SR (read at import) lets the golden tests check other rates."""
@@ -694,6 +695,25 @@ def render_voice(patch: Patch, plan: VoicePlan, vi: int, global_lfos: list, bpm:
         note_pitch = np.full(n, hz_to_midi(osc.fixed_hz)) if osc.fixed_hz else plan.pitch
         base_pitch = note_pitch + osc.semitones + osc.cents / 100
         pitch_mod = global_pitch + mods.get(f"{key}.pitch", n)
+        if isinstance(osc, GranularOsc):
+            headroom = mods.max_abs("pitch", f"{key}.pitch") + osc.unison.detune_cents / 200 \
+                + max(0.0, patch.voice.bend_range - 2)
+            offset = osc.semitones + osc.cents / 100
+            cache: dict = {}
+
+            def frames_for(k):
+                if k not in cache:
+                    cache[k] = tables.build_frames(osc.table, round(float(midi_to_hz(k + offset)), 3), SR, headroom)
+                return cache[k]
+            bc = lambda v: np.broadcast_to(np.asarray(v, dtype=np.float64), (n,))  # noqa: E731
+            cloud = granular_wave(
+                osc, n, segs, plan.note_ord, patch.seed, oi, bc(base_pitch + pitch_mod), bc(note_pitch),
+                bc(np.clip(osc.position + mods.get(f"{key}.position", n), 0, 1)),
+                bc(2.0 ** np.clip(mods.get(f"{key}.density", n), -10, 10)),
+                bc(2.0 ** np.clip(mods.get(f"{key}.grain", n), -10, 10)), bc(pan), frames_for)
+            out[0] += cloud[0] * level
+            out[1] += cloud[1] * level
+            continue
         if isinstance(osc, PhysicalOsc):
             freq = np.broadcast_to(midi_to_hz(base_pitch + pitch_mod), (n,))
             posm = np.broadcast_to(np.clip(osc.position + mods.get(f"{key}.position", n), 0, 1), (n,))
@@ -854,6 +874,72 @@ keeps high feedback from flipping between two states (the DX7 trick)."""
 # --------------------------------------------------------------------------- physical models
 
 TAG_PHYS = 24  # + oscillator index: exciter noise
+TAG_GRAIN = 32  # + oscillator index: grain parameters
+MAX_GRAINS = 32
+"""Grains sounding at once per voice and oscillator: a grain that would be the 33rd is skipped."""
+GRAIN_GAIN = 1.5
+"""Grain cloud level, so it sits near a saw at the same level_db."""
+
+
+def _grain_snap(so: float, mode: str) -> float:
+    if mode == "semitone":
+        return float(_round(so))
+    if mode == "octave":
+        return 12.0 * _round(so / 12)
+    if mode == "fifth":
+        b = 12.0 * math.floor(so / 12)
+        best = b
+        for c in (b + 7, b + 12):
+            if abs(c - so) < abs(best - so):
+                best = c
+        return best
+    return so
+
+
+def granular_wave(osc: GranularOsc, n: int, segs: list, ords, seed: int, oi: int, key_pitch, note_pitch, pos,
+                  dens, gsize, pan, frames_for) -> np.ndarray:
+    """A grain cloud for one voice, stereo (2, n). A grain starts at the first held sample at or after the
+    scheduled time; its pitch, table position, pan and phase are drawn from hash_uniform(seed, TAG_GRAIN + oi, note
+    ordinal, 8 * grain + j) and fixed for its life. frames_for(table note) gives the band-limited table.
+    Rust: engine.rs, OscKind::Granular."""
+    held = np.zeros(n, dtype=bool)
+    for s0, s1 in segs:
+        held[s0:min(s1, n)] = True
+    hidx = np.flatnonzero(held)
+    out = np.zeros((2, n))
+    rise = max(0.02, 0.5 * (1 - osc.shape))
+    ends: list = []
+    nxt, g = 0, 0
+    tag = TAG_GRAIN + oi
+    while True:
+        j = np.searchsorted(hidx, nxt)
+        if j >= len(hidx):
+            break
+        s = int(hidx[j])
+        u = hash_uniform(seed, tag, int(ords[s]), np.arange(8 * g, 8 * g + 6, dtype=np.int64)).tolist()
+        g += 1
+        d = min(max(osc.density_hz * float(dens[s]), 0.5), 2000.0)
+        nxt = s + max(1, _round(SR / d * (1 + osc.jitter * u[0])))
+        L = min(max(_round(osc.grain_ms / 1000 * float(gsize[s]) * SR), 16), SR)
+        ends = [e for e in ends if e > s]
+        if len(ends) >= MAX_GRAINS:
+            continue
+        ends.append(s + L)
+        so = _grain_snap(osc.pitch_spread * u[1], osc.pitch_snap)
+        f = float(midi_to_hz(float(key_pitch[s]) + so))
+        tk = min(max(math.ceil(float(note_pitch[s]) + so - 1e-6), 0), 127)
+        gpos = min(max(float(pos[s]) + osc.position_spread * u[2], 0.0), 1.0)
+        gl, gr = _pan_gains(float(pan[s]) + osc.pan_spread * u[3])
+        gain = GRAIN_GAIN / math.sqrt(min(max(1.0, d * L / SR), MAX_GRAINS))  # the overlap that can sound
+        m = min(L, n - s)
+        k = np.arange(m)
+        x = (k + 0.5) / L
+        w = np.where(x < rise, 0.5 - 0.5 * np.cos(np.pi * x / rise), 0.5 + 0.5 * np.cos(np.pi * (x - rise) / (1 - rise)))
+        ph = ((u[4] + 1) / 2 + (f / SR) * k) % 1.0
+        v = tables.lookup(frames_for(tk), ph, gpos) * w * gain
+        out[0, s:s + m] += v * gl
+        out[1, s:s + m] += v * gr
+    return out
 PHYS_GRID = 16
 """Physical models follow modulation (pitch, brightness, decay, position) every 16 voice samples."""
 PHYS_BUF = 8192  # string delay line (power of two): down to ~12 Hz at 96 kHz

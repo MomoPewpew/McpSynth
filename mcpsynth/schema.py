@@ -121,6 +121,23 @@ class PhysicalOsc(OscBase):
     body_mix: float = Field(0.8, ge=0, le=1, description="How much of the sound comes through the body (0 = the bare string).")
 
 
+class GranularOsc(OscBase):
+    """Granular: a cloud of short grains read from a wavetable, each with its own pitch, table position, pan and
+    timing. Sparse = crackles and droplets; dense = clouds and shimmering pads; dense and regular = a buzzy tone.
+    Unison must stay 1 (the spreads are the granular unison)."""
+    type: Literal["granular"]
+    table: Literal[WAVETABLES] = "basic"
+    position: float = Field(0.0, ge=0, le=1, description="Table position the grains read. Modulatable.")
+    density_hz: float = Field(20.0, ge=0.5, le=1000, description="Grains per second. Modulatable (oscN.density, octaves).")
+    grain_ms: float = Field(80.0, ge=2, le=1000, description="Grain length. Modulatable (oscN.grain, octaves).")
+    jitter: float = Field(0.5, ge=0, le=1, description="Timing randomness: 0 = a regular stream (at audio rates a buzz at density_hz), 1 = scattered.")
+    pitch_spread: float = Field(0.0, ge=0, le=24, description="Random pitch per grain, +- semitones.")
+    pitch_snap: Literal["none", "semitone", "octave", "fifth"] = Field("none", description="Snap each grain's random pitch: octave/fifth = a shimmer of consonant grains.")
+    position_spread: float = Field(0.1, ge=0, le=1, description="Random table position per grain, +-.")
+    pan_spread: float = Field(0.5, ge=0, le=1, description="Random stereo position per grain, +-.")
+    shape: float = Field(0.0, ge=0, le=1, description="Grain envelope: 0 = smooth (Hann), 1 = percussive (sharp attack, long fade).")
+
+
 class NoiseOsc(Strict):
     type: Literal["noise"]
     color: Literal["white", "pink", "brown"] = "white"
@@ -130,7 +147,7 @@ class NoiseOsc(Strict):
     amp_env: Optional[Envelope] = Field(None, description="Own envelope for this oscillator's level (on top of envelopes.amp).")
 
 
-Oscillator = Annotated[Union[VAOsc, WavetableOsc, FMOsc, PhysicalOsc, NoiseOsc], Field(discriminator="type")]
+Oscillator = Annotated[Union[VAOsc, WavetableOsc, FMOsc, PhysicalOsc, GranularOsc, NoiseOsc], Field(discriminator="type")]
 
 
 # --------------------------------------------------------------------------- filter / env / lfo
@@ -180,9 +197,11 @@ TARGET_UNITS = {
     "oscN.level": "dB",
     "oscN.pan": "pan units (-1..1)",
     "oscN.pulse_width": "pulse width (0..1), va pulse only",
-    "oscN.position": "table position (0..1), wavetable; pluck/strike position, physical",
+    "oscN.position": "table position (0..1), wavetable and granular; pluck/strike position, physical",
     "oscN.brightness": "physical: brightness units (0..1)",
     "oscN.decay": "physical: ring time octaves (+1 = twice as long)",
+    "oscN.density": "granular: grains per second, octaves (+1 = twice as many)",
+    "oscN.grain": "granular: grain length, octaves (+1 = twice as long)",
     "oscN.hardness": "physical: hardness units (0..1): pluck/strike/bow read it at key-down (velocity = a harder hammer); friction: bow pressure; tubes: breath pressure",
     "oscN.index": "FM index, fm only",
     "oscN.feedback": "FM feedback (0..1), fm only",
@@ -477,6 +496,18 @@ class Patch(Strict):
             if osc.type == "physical" and osc.exciter == "friction" and osc.model != "string":
                 errors.append(f"oscillators.{oi}.exciter: friction bows a string (model 'string'); bow a modal "
                               f"material with exciter 'bow'")
+            if osc.type == "granular":
+                if osc.unison.voices > 1:
+                    errors.append(f"oscillators.{oi}.unison: granular uses its spreads instead of unison (unison 1)")
+                if osc.fixed_hz:
+                    errors.append(f"oscillators.{oi}.fixed_hz: granular follows the played note")
+                for fld in ("fm_from", "ring_with", "sync_to"):
+                    if getattr(osc, fld) is not None:
+                        errors.append(f"oscillators.{oi}.{fld}: a grain cloud has no single phase to modulate")
+                for k, other in enumerate(self.oscillators):
+                    if oi + 1 in (getattr(other, "fm_from", None), getattr(other, "ring_with", None),
+                                  getattr(other, "sync_to", None)):
+                        errors.append(f"oscillators.{k}: osc{oi + 1} is granular and can't be an fm, ring or sync source")
             if osc.type == "physical" and osc.unison.voices > 1:
                 errors.append(f"oscillators.{oi}.unison: a physical oscillator is one resonator (unison 1); layer two "
                               f"oscillators with a few cents apart for a chorused string")
@@ -578,6 +609,9 @@ class Patch(Strict):
                 allowed.add("pulse_width")
             if osc.type == "wavetable":
                 allowed.add("position")
+            if osc.type == "granular":
+                allowed |= {"position", "density", "grain"}
+                allowed.discard("detune")
             if osc.type == "physical":
                 allowed |= {"position", "brightness", "decay", "hardness"}
             if osc.type == "fm":
@@ -655,7 +689,7 @@ def format_validation_error(exc: Exception) -> list[str]:
         return [str(exc)]
     out = []
     for e in exc.errors():
-        loc = ".".join(str(p) for p in e["loc"] if not (isinstance(p, str) and p in ("va", "wavetable", "fm", "physical", "noise", "eq", "distortion", "chorus", "delay", "reverb", "phaser", "flanger", "compressor", "widener")))
+        loc = ".".join(str(p) for p in e["loc"] if not (isinstance(p, str) and p in ("va", "wavetable", "fm", "physical", "granular", "noise", "eq", "distortion", "chorus", "delay", "reverb", "phaser", "flanger", "compressor", "widener")))
         msg = e["msg"].removeprefix("Value error, ")
         out.append(f"{loc}: {msg}" if loc else msg)
     return out
