@@ -226,7 +226,7 @@ fn worker_loop(shared: Arc<Shared>, mut patch_tx: rtrb::Producer<PatchBox>, mut 
                     shared.dirty.store(true, Ordering::Relaxed);
                     continue;
                 }
-                match Patch::from_json(&json) {
+                match Patch::parse(&json) {
                     Ok(patch) => {
                         let c = compile(patch, f32::from_bits(sr_bits));
                         unsupported = c.unsupported.clone();

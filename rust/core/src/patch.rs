@@ -564,6 +564,18 @@ impl Patch {
         serde_json::from_str(s)
     }
 
+    /// `from_json` with an error a person can act on: a type this build doesn't know (an oscillator, filter or
+    /// effect from a newer McpSynth) says to update instead of showing the raw parse error.
+    pub fn parse(s: &str) -> Result<Self, String> {
+        Self::from_json(s).map_err(|e| {
+            let msg = e.to_string();
+            match msg.strip_prefix("unknown variant `").and_then(|r| r.split_once('`')) {
+                Some((kind, _)) => format!("uses '{kind}', which needs a newer McpSynth: update the plugin"),
+                None => msg,
+            }
+        })
+    }
+
     /// Patch features the real-time engine doesn't implement (shown in the plugin, reported to the agent).
     /// Everything is implemented now; kept so future features can be ported incrementally.
     pub fn unsupported(&self) -> Vec<String> {
@@ -574,4 +586,17 @@ impl Patch {
 #[allow(dead_code)]
 fn _unused() -> f32 {
     d(0.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Patch;
+
+    #[test]
+    fn unknown_types_ask_for_an_update() {
+        let e = Patch::parse(r#"{"oscillators": [{"type": "granular"}]}"#).unwrap_err();
+        assert!(e.starts_with("uses 'granular', which needs a newer McpSynth"), "{e}");
+        let e = Patch::parse(r#"{"oscillators": 3}"#).unwrap_err();
+        assert!(e.contains("invalid type"), "{e}");
+    }
 }

@@ -59,7 +59,7 @@ pub fn save(e: &CEntry) -> Result<String, String> {
     }
     let dest = protocol::library_dir().join(&rel);
     let text = get(&format!("{RAW}{}", e.path))?;
-    mcpsynth_core::Patch::from_json(&text).map_err(|err| format!("{}: {err}", e.name))?;
+    mcpsynth_core::Patch::parse(&text).map_err(|err| format!("{}: {err}", e.name))?;
     let mut v: serde_json::Value = serde_json::from_str(&text).map_err(|err| err.to_string())?;
     if let Some(old) = std::fs::read_to_string(&dest).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()) {
         if let (Some(new_m), Some(old_m)) = (v.get_mut("macros").and_then(|m| m.as_array_mut()), old.get("macros").and_then(|m| m.as_array())) {
@@ -174,7 +174,7 @@ pub fn download(e: &CEntry) -> Result<(PathBuf, String), String> {
     }
     let dest = dir.join(&file);
     let json = get(&format!("{RAW}{}", e.path))?;
-    mcpsynth_core::Patch::from_json(&json).map_err(|err| format!("{}: {err}", e.name))?;
+    mcpsynth_core::Patch::parse(&json).map_err(|err| format!("{}: {err}", e.name))?;
     std::fs::create_dir_all(dest.parent().unwrap()).map_err(|e| e.to_string())?;
     std::fs::write(&dest, json).map_err(|e| e.to_string())?;
     Ok((dir, file))

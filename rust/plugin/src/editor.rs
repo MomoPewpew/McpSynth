@@ -222,7 +222,7 @@ fn danger_button(ui: &mut egui::Ui, text: &str) -> bool {
 /// Load a preset; returns its macro knob positions (the caller sets the Macro parameters to them).
 fn load(shared: &Shared, source: &str, dir: PathBuf, file: &str, name: &str) -> Result<Vec<f32>, String> {
     let json = std::fs::read_to_string(dir.join(file)).map_err(|err| format!("can't read {file}: {err}"))?;
-    let patch = mcpsynth_core::Patch::from_json(&json).map_err(|err| format!("{file}: {err}"))?;
+    let patch = mcpsynth_core::Patch::parse(&json).map_err(|err| format!("{file}: {err}"))?;
     let mut p = shared.persist.write().unwrap();
     p.patch_json = json;
     p.loaded = Loaded { name: name.into(), source: source.into(), file: file.into() };
