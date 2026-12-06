@@ -20,7 +20,7 @@ fn main() {
         let mut acc = 0.0;
         for i in 0..n {
             let x = ((i as f64) * 0.01).sin() * 0.5;
-            let y = fx.process([x, -x], i, sr, 120.0);
+            let y = fx.process([x, -x], i, sr, 120.0, 0.0);
             acc += y[0];
         }
         let secs = t0.elapsed().as_secs_f64();

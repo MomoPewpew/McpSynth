@@ -73,7 +73,7 @@ def validate_patch(patch: dict[str, Any]) -> str:
 
 @mcp.tool(structured_output=False)
 def render(patch: dict[str, Any], preview: str = "chord", notes: Optional[list[dict[str, Any]]] = None,
-           include_image: bool = True, tempo_bpm: float = 120.0, controllers: Optional[dict[str, float]] = None,
+           include_image: bool = True, tempo_bpm: float = 120.0, controllers: Optional[dict[str, Any]] = None,
            check_knobs: bool = True) -> list:
     """Render a patch to WAV and return analysis numbers plus a spectrogram image (top: level in dBFS per
     channel; bottom: log-frequency spectrogram; green lines = note on, red dotted = note off).
@@ -81,7 +81,8 @@ def render(patch: dict[str, Any], preview: str = "chord", notes: Optional[list[d
     [{"note": "C3" or 48, "start": s, "dur": s, "vel": 0..1}, ...] to play your own phrase (overlapping notes =
     legato/slides in mono/legato voice modes). tempo_bpm drives synced LFOs and delays (previews are at 120).
     controllers: hold the performance controls still for the render, e.g. {"mod_wheel": 1, "aftertouch": 0.5,
-    "pitch_bend": -1} (default all 0). knob_check (when the patch has macros or routes mod_wheel/aftertouch):
+    "pitch_bend": -1} (default all 0); {"sidechain_kick": "1/4"} plays a ghost kick into the sidechain (compressors with
+    sidechain: true) and into the render ("kick_audible": false leaves it out of the mix). knob_check (when the patch has macros or routes mod_wheel/aftertouch):
     each knob rendered at 0 and 1 vs the designed sound; fix any line flagged with <<. check_knobs=false skips it."""
     try:
         r = studio.render_patch(patch, preview=None if notes else preview, notes=notes, image=include_image,
@@ -97,7 +98,7 @@ def render(patch: dict[str, Any], preview: str = "chord", notes: Optional[list[d
 @mcp.tool(structured_output=False)
 def render_batch(patches: list[dict[str, Any]], preview: str = "chord",
                  notes: Optional[list[dict[str, Any]]] = None, tempo_bpm: float = 120.0,
-                 controllers: Optional[dict[str, float]] = None, check_knobs: bool = True) -> list:
+                 controllers: Optional[dict[str, Any]] = None, check_knobs: bool = True) -> list:
     """Render several patches at once (e.g. a set of variations). Returns compact analysis per patch and ONE
     contact-sheet image with all spectrograms. Invalid patches report errors without stopping the others.
     controllers and check_knobs as in render (knob_check per patch: fix lines flagged with <<)."""

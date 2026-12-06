@@ -38,13 +38,62 @@ const S_ONE: usize = N_SRC;
 const BEND_SMOOTH_S: f64 = 0.005;
 
 /// Performance controls held still for an offline render (Python `schema.Controllers`).
-#[derive(Debug, Clone, Copy, Default, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, serde::Deserialize)]
 #[serde(default)]
 pub struct Controllers {
     pub mod_wheel: f32,
     pub aftertouch: f32,
     /// -1..1 = down/up by voice.bend_range semitones
     pub pitch_bend: f32,
+    /// offline renders: a ghost kick into the sidechain every this many beats (parsed from a sync like "1/4")
+    #[serde(deserialize_with = "kick_beats")]
+    pub sidechain_kick: Option<f64>,
+    /// mix the ghost kick into the render
+    pub kick_audible: bool,
+}
+
+impl Default for Controllers {
+    fn default() -> Self {
+        Self { mod_wheel: 0.0, aftertouch: 0.0, pitch_bend: 0.0, sidechain_kick: None, kick_audible: true }
+    }
+}
+
+fn kick_beats<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
+    let s: Option<String> = serde::Deserialize::deserialize(d)?;
+    match s {
+        None => Ok(None),
+        Some(s) => sync_beats(&s).map(Some).ok_or_else(|| serde::de::Error::custom(format!("bad sync '{s}'"))),
+    }
+}
+
+/// Ghost kick (Python `engine.ghost_kick`): 45 Hz with a pitch drop, 0.1 s decay, cut at 0.5 s; a hit every
+/// `period_s` from sample 0.
+pub fn ghost_kick(total: usize, period_s: f64, sr: f64) -> Vec<f32> {
+    let len = (0.5 * sr) as usize;
+    let hit: Vec<f64> = (0..len)
+        .map(|j| {
+            let t = j as f64 / sr;
+            0.8 * (-t / 0.1).exp() * (TAU * (45.0 * t + 4.4 * (1.0 - (-t / 0.04).exp()))).sin()
+        })
+        .collect();
+    let mut out = vec![0.0f64; total];
+    let mut k = 0u64;
+    loop {
+        let s = (k as f64 * period_s * sr + 0.5).floor() as usize;
+        if s >= total {
+            break;
+        }
+        for (j, h) in hit.iter().enumerate().take(total - s) {
+            out[s + j] += h;
+        }
+        k += 1;
+    }
+    out.into_iter().map(|v| v as f32).collect()
+}
+
+/// A sub-slice of an optional key signal (empty = no sidechain input).
+fn key_part(key: &[f32], a: usize, b: usize) -> &[f32] {
+    if key.is_empty() { key } else { &key[a..b] }
 }
 pub const MAX_MACROS: usize = 4;
 /// Macro knob movements are smoothed with this time constant (no zipper noise).
@@ -2296,6 +2345,11 @@ impl Synth {
 
     /// Render `out_l.len()` samples, overwriting the buffers.
     pub fn process(&mut self, out_l: &mut [f32], out_r: &mut [f32]) {
+        self.process_keyed(out_l, out_r, &[]);
+    }
+
+    /// As `process`, with the sidechain input's peak per sample (`key`, same length, or empty = silent).
+    pub fn process_keyed(&mut self, out_l: &mut [f32], out_r: &mut [f32], key: &[f32]) {
         // split the buffer where the arpeggiator plays or ends a note
         let n = out_l.len();
         let mut pos = 0;
@@ -2305,29 +2359,29 @@ impl Synth {
                 Some(t) => (pos + t.saturating_sub(self.clock).max(1) as usize).min(n),
                 None => n,
             };
-            self.process_span(&mut out_l[pos..end], &mut out_r[pos..end]);
+            self.process_span(&mut out_l[pos..end], &mut out_r[pos..end], key_part(key, pos, end));
             pos = end;
         }
     }
 
-    fn process_span(&mut self, out_l: &mut [f32], out_r: &mut [f32]) {
+    fn process_span(&mut self, out_l: &mut [f32], out_r: &mut [f32], key: &[f32]) {
         if self.pending.is_none() {
-            return self.render_block(out_l, out_r);
+            return self.render_block(out_l, out_r, key);
         }
         // fading out the old patch before a preset switch
         let n = out_l.len();
         let m = self.fade_left.min(n);
-        self.render_block(&mut out_l[..m], &mut out_r[..m]); // applies the fade (before the DC blocker)
+        self.render_block(&mut out_l[..m], &mut out_r[..m], key_part(key, 0, m)); // applies the fade (before the DC blocker)
         self.fade_left -= m;
         if self.fade_left == 0 {
             self.finish_pending();
             if m < n {
-                self.render_block(&mut out_l[m..], &mut out_r[m..]);
+                self.render_block(&mut out_l[m..], &mut out_r[m..], key_part(key, m, n));
             }
         }
     }
 
-    fn render_block(&mut self, out_l: &mut [f32], out_r: &mut [f32]) {
+    fn render_block(&mut self, out_l: &mut [f32], out_r: &mut [f32], key: &[f32]) {
         out_l.fill(0.0);
         out_r.fill(0.0);
         let n = out_l.len();
@@ -3187,8 +3241,9 @@ impl Synth {
                     modulate_fx(&mut fx, &p.fx_routes, &mcur, &lv, sr);
                 }
                 let mut x = [out_l[i] as f64, out_r[i] as f64];
+                let k = key.get(i).map_or(0.0, |v| *v as f64);
                 for f in fx.iter_mut() {
-                    x = f.process(x, clock + i as u64, sr, bpm);
+                    x = f.process(x, clock + i as u64, sr, bpm, k);
                 }
                 out_l[i] = x[0] as f32;
                 out_r[i] = x[1] as f32;
@@ -3306,6 +3361,8 @@ pub fn render(patch: Patch, notes: &[Note], sr: f32, seconds: f64, controllers: 
         events.push((s + gate, false, k, 0.0));
     }
     events.sort_by_key(|e| (e.0, e.1)); // offs before ons at the same sample
+    let kick = controllers.sidechain_kick.map(|b| ghost_kick(total, b * 60.0 / tempo_bpm, sr as f64));
+    let key: Vec<f32> = kick.as_ref().map_or(Vec::new(), |k| k.iter().map(|v| v.abs()).collect());
     let mut synth = Synth::new(sr, 64);
     synth.set_tempo(tempo_bpm);
     synth.set_patch(Box::new(compile(patch, sr)));
@@ -3327,8 +3384,14 @@ pub fn render(patch: Patch, notes: &[Note], sr: f32, seconds: f64, controllers: 
         }
         let next = ev.peek().map(|e| e.0).unwrap_or(total).min(total);
         let end = next.max(pos + 1).min(total);
-        synth.process(&mut l[pos..end], &mut r[pos..end]);
+        synth.process_keyed(&mut l[pos..end], &mut r[pos..end], key_part(&key, pos, end));
         pos = end;
+    }
+    if let (Some(k), true) = (&kick, controllers.kick_audible) {
+        for i in 0..total {
+            l[i] = (l[i] as f64 + 0.5 * k[i] as f64) as f32;
+            r[i] = (r[i] as f64 + 0.5 * k[i] as f64) as f32;
+        }
     }
     (l, r)
 }

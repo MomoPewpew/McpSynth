@@ -383,6 +383,13 @@ scale another modulation instead of adding to a target:
   knee_db (6), makeup_db, mix (1; 0.5 = parallel compression). Evens out velocity and decays; attack 20-50 ms keeps a
   pluck's snap; a long release + low threshold on a pad = pumping. A `limiter` last in the chain (threshold -3..-1,
   attack 0.5 ms, knee 0) catches peaks from resonance and drive. Compression lowers the level: raise `makeup_db`.
+  - `sidechain: true`: keyed from the plugin's sidechain input instead of the synth's own sound. The user routes a
+    kick (or any track) to McpSynth's "Sidechain" input in the DAW; nothing connected = no compression. To hear it
+    offline, render with `controllers: {"sidechain_kick": "1/4"}` (a ghost kick on that grid from bar 1, mixed in
+    at -6 dB; `"kick_audible": false` leaves it out). Ear-tested on a wide saw pad at 120 bpm: **duck** = threshold
+    -28, ratio 4, attack 3 ms, release 150 ms (the everyday dip); **pump** = threshold -40, ratio 20, attack 1 ms,
+    release 300 ms (extreme breathing, for drops). Release sets the groove: 1/8 of a beat feels tight, close to the
+    beat length breathes. Tell the user to route the kick: a preset can't do it for them.
 - `widener`: width 0..2 (1.5; 0 = mono, 1 = unchanged), mono_below_hz (0 = off; 120-200 keeps the bass centered).
   Only widens what's already stereo (unison spread, chorus, ping-pong, reverb): a single centered oscillator stays put.
 

@@ -30,8 +30,10 @@ def tail_seconds(effects, bpm: float = 120.0) -> float:
     return min(t, 30.0)
 
 
-def apply(e, x: np.ndarray, sr: int, seed: int, bpm: float = 120.0, tracks: dict | None = None) -> np.ndarray:
-    """tracks: {field: per-sample array} for parameters an LFO moves (stepped on the 64-sample grid)."""
+def apply(e, x: np.ndarray, sr: int, seed: int, bpm: float = 120.0, tracks: dict | None = None,
+          key: np.ndarray | None = None) -> np.ndarray:
+    """tracks: {field: per-sample array} for parameters an LFO moves (stepped on the 64-sample grid).
+    key: the sidechain input's peak per sample (None = silent), for compressors with sidechain."""
     t = tracks or {}
     if isinstance(e, EQ):
         return eq(e, x, sr)
@@ -48,7 +50,7 @@ def apply(e, x: np.ndarray, sr: int, seed: int, bpm: float = 120.0, tracks: dict
     if isinstance(e, Flanger):
         return flanger(e, x, sr, bpm, t)
     if isinstance(e, Compressor):
-        return compressor(e, x, sr, t)
+        return compressor(e, x, sr, t, key)
     if isinstance(e, Widener):
         return widener(e, x, sr, t)
     raise ValueError(f"unknown effect {e}")
@@ -375,7 +377,7 @@ def flanger(e: Flanger, x, sr, bpm: float = 120.0, tr=None):
 
 # --------------------------------------------------------------------------- dynamics, width
 
-def compressor(e: Compressor, x, sr, tr=None):
+def compressor(e: Compressor, x, sr, tr=None, key=None):
     """Feed-forward, stereo-linked peak compressor: gain computed in dB with a soft knee, smoothed with separate
     attack and release."""
     n = x.shape[-1]
@@ -383,7 +385,10 @@ def compressor(e: Compressor, x, sr, tr=None):
     rel = math.exp(-1 / (e.release_ms / 1000 * sr))
     slope = -1.0 if e.mode == "limiter" else 1 / e.ratio - 1
     thr_, knee, mk = _list(_p(e, "threshold_db", tr), n), e.knee_db, e.makeup_db
-    peak = np.maximum(np.abs(x[0]), np.abs(x[1])).tolist()
+    if e.sidechain:
+        peak = (np.zeros(n) if key is None else np.asarray(key[:n], dtype=np.float64)).tolist()
+    else:
+        peak = np.maximum(np.abs(x[0]), np.abs(x[1])).tolist()
     gain = [0.0] * n
     g = 0.0
     for i in range(n):

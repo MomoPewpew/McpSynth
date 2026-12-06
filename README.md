@@ -29,7 +29,7 @@ in a sentence or two how it got there.
 - **The MCP server** (Python) holds the reference engine, the renderer and the analysis. Its tools let the agent
   render sounds, look at them, play them to you, save presets and send them to a plugin instance.
 - **Both engines produce the same sound.** The plugin matches the Python reference to about -100 dB, checked by
-  80 golden cases, each at 48, 44.1 and 96 kHz, on every build.
+  82 golden cases, each at 48, 44.1 and 96 kHz, on every build.
 
 ## The synth
 
@@ -70,7 +70,7 @@ in a sentence or two how it got there.
 - **Microtuning**: any equal division or Scala-style scale (cents or ratios) per preset, plus per-note tuning from
   the host (CLAP / VST3 note expressions).
 - **Effects**: EQ; distortion (soft, hard, fold, bitcrush; oversampled); chorus; phaser; flanger; tempo-synced
-  delay with ping-pong; a lush 16-line reverb with optional shimmer (octave-climbing feedback); compressor/limiter; stereo widener. Effect parameters move with
+  delay with ping-pong; a lush 16-line reverb with optional shimmer (octave-climbing feedback); compressor/limiter with a sidechain input (route a kick to it for ducking and pumping); stereo widener. Effect parameters move with
   macro knobs or tempo-synced LFOs.
 - **Lightweight**: a typical voice uses about 0.3% of one CPU core.
 

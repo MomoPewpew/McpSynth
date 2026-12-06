@@ -540,11 +540,13 @@ struct Compressor {
     makeup: f64,
     mix: f64,
     g: f64,
+    /// key from the sidechain input's peak instead of the signal's own
+    sidechain: bool,
 }
 
 impl Compressor {
-    fn process(&mut self, x: [f64; 2]) -> [f64; 2] {
-        let peak = x[0].abs().max(x[1].abs());
+    fn process(&mut self, x: [f64; 2], key: f64) -> [f64; 2] {
+        let peak = if self.sidechain { key } else { x[0].abs().max(x[1].abs()) };
         let over = 20.0 * peak.max(1e-9).log10() - self.threshold;
         let gr = if 2.0 * over < -self.knee {
             0.0
@@ -787,7 +789,7 @@ impl Fx {
                     buf: [vec![0.0; len], vec![0.0; len]],
                 })
             }
-            Effect::Compressor { mode, threshold_db, ratio, attack_ms, release_ms, knee_db, makeup_db, mix } => {
+            Effect::Compressor { mode, threshold_db, ratio, attack_ms, release_ms, knee_db, makeup_db, mix, sidechain } => {
                 Kind::Compressor(Compressor {
                     att: (-1.0 / (*attack_ms as f64 / 1000.0 * sr)).exp(),
                     rel: (-1.0 / (*release_ms as f64 / 1000.0 * sr)).exp(),
@@ -797,6 +799,7 @@ impl Fx {
                     makeup: *makeup_db as f64,
                     mix: *mix as f64,
                     g: 0.0,
+                    sidechain: *sidechain,
                 })
             }
             Effect::Widener { width, mono_below_hz } => Kind::Widener(Widener {
@@ -851,7 +854,7 @@ impl Fx {
 
     /// One stereo sample. `n` = absolute sample clock (modulation phase), `bpm` for synced delays.
     #[inline]
-    pub fn process(&mut self, x: [f64; 2], n: u64, sr: f64, bpm: f64) -> [f64; 2] {
+    pub fn process(&mut self, x: [f64; 2], n: u64, sr: f64, bpm: f64, key: f64) -> [f64; 2] {
         match &mut self.kind {
             Kind::Eq(e) => {
                 let mut s = x;
@@ -866,7 +869,7 @@ impl Fx {
             Kind::Reverb(r) => r.process(x, n, sr),
             Kind::Phaser(p) => p.process(x, n, sr, bpm),
             Kind::Flanger(f) => f.process(x, n, sr, bpm),
-            Kind::Compressor(c) => c.process(x),
+            Kind::Compressor(c) => c.process(x, key),
             Kind::Widener(w) => w.process(x),
         }
     }

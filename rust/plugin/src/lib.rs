@@ -135,6 +135,8 @@ pub struct McpSynth {
     worker: Option<JoinHandle<()>>,
     /// latency last reported to the host (samples)
     latency: u32,
+    /// the sidechain input's peak per sample (sized to the host's largest buffer in initialize)
+    key: Vec<f32>,
 }
 
 impl Default for McpSynth {
@@ -159,6 +161,7 @@ impl Default for McpSynth {
             worker_ends: Some((patch_tx, trash_rx)),
             worker: None,
             latency: 0,
+            key: Vec::new(),
         }
     }
 }
@@ -302,11 +305,22 @@ impl Plugin for McpSynth {
     const EMAIL: &'static str = "";
     const VERSION: &'static str = env!("CARGO_PKG_VERSION");
 
-    const AUDIO_IO_LAYOUTS: &'static [AudioIOLayout] = &[AudioIOLayout {
-        main_input_channels: None,
-        main_output_channels: NonZeroU32::new(2),
-        ..AudioIOLayout::const_default()
-    }];
+    // a stereo sidechain input keys compressors with `sidechain: true` (route a kick track to it); hosts that
+    // refuse aux inputs get the second layout
+    const AUDIO_IO_LAYOUTS: &'static [AudioIOLayout] = &[
+        AudioIOLayout {
+            main_input_channels: None,
+            main_output_channels: NonZeroU32::new(2),
+            aux_input_ports: &[new_nonzero_u32(2)],
+            names: PortNames { aux_inputs: &["Sidechain"], ..PortNames::const_default() },
+            ..AudioIOLayout::const_default()
+        },
+        AudioIOLayout {
+            main_input_channels: None,
+            main_output_channels: NonZeroU32::new(2),
+            ..AudioIOLayout::const_default()
+        },
+    ];
     // MidiCCs: pitch bend, mod wheel, sustain pedal, channel pressure
     const MIDI_INPUT: MidiConfig = MidiConfig::MidiCCs;
     const SAMPLE_ACCURATE_AUTOMATION: bool = true;
@@ -324,6 +338,7 @@ impl Plugin for McpSynth {
 
     fn initialize(&mut self, _layout: &AudioIOLayout, config: &BufferConfig, _ctx: &mut impl InitContext<Self>) -> bool {
         self.synth = Synth::new(config.sample_rate, 32);
+        self.key = vec![0.0; config.max_buffer_size as usize];
         // drop whatever is queued for the old sample rate; the worker recompiles on the rate change
         while self.patch_rx.pop().is_ok() {}
         self.shared.sample_rate.store(config.sample_rate.to_bits(), Ordering::Relaxed);
@@ -343,7 +358,7 @@ impl Plugin for McpSynth {
         self.synth.all_notes_off();
     }
 
-    fn process(&mut self, buffer: &mut Buffer, _aux: &mut AuxiliaryBuffers, context: &mut impl ProcessContext<Self>) -> ProcessStatus {
+    fn process(&mut self, buffer: &mut Buffer, aux: &mut AuxiliaryBuffers, context: &mut impl ProcessContext<Self>) -> ProcessStatus {
         while let Ok(p) = self.patch_rx.pop() {
             if let Some(old) = self.synth.set_patch(p) {
                 if let Err(rtrb::PushError::Full(old)) = self.trash_tx.push(old) {
@@ -365,6 +380,17 @@ impl Plugin for McpSynth {
         self.synth.set_transport(if transport.playing { transport.pos_beats() } else { None });
 
         let len = buffer.samples();
+        // the sidechain's peak per sample (stereo-linked, as the compressor's own detector); none connected = silence
+        let has_key = match aux.inputs.first_mut() {
+            Some(sc) if len <= self.key.len() => {
+                let ch = sc.as_slice_immutable();
+                for i in 0..len {
+                    self.key[i] = ch.iter().fold(0.0f32, |m, c| m.max(c.get(i).map_or(0.0, |v| v.abs())));
+                }
+                true
+            }
+            _ => false,
+        };
         let channels = buffer.as_slice();
         let (left, right) = channels.split_at_mut(1);
         let (l, r) = (&mut *left[0], &mut *right[0]);
@@ -392,7 +418,8 @@ impl Plugin for McpSynth {
                 next = context.next_event();
             }
             let end = next.map(|e| (e.timing() as usize).min(len)).unwrap_or(len).max(pos + 1);
-            self.synth.process(&mut l[pos..end], &mut r[pos..end]);
+            let key: &[f32] = if has_key { &self.key[pos..end] } else { &[] };
+            self.synth.process_keyed(&mut l[pos..end], &mut r[pos..end], key);
             pos = end;
         }
         // distortion's oversampling delays the sound: tell the host, so it can line the track up

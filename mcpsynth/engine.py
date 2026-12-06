@@ -1465,6 +1465,26 @@ def render_length(patch: Patch, notes: list[Note], tempo_bpm: float = 120.0) -> 
     return int(min(note_end + tail + 0.1, MAX_SECONDS) * SR)
 
 
+KICK_S = 0.5
+"""Ghost kick (offline sidechain): a 45 Hz sine with a pitch drop from 155 Hz, decaying over 0.1 s, cut at 0.5 s."""
+KICK_AUDIBLE = 0.5
+"""The ghost kick's level in the render when kick_audible (-6 dB)."""
+
+
+def ghost_kick(total: int, period_s: float, sr: int = SR) -> np.ndarray:
+    """A kick every period_s from sample 0 (each at floor(k * period_s * sr + 0.5)), as float32 values (the plugin's
+    sidechain arrives as f32)."""
+    t = np.arange(int(KICK_S * sr)) / sr
+    hit = 0.8 * np.exp(-t / 0.1) * np.sin(2 * np.pi * (45 * t + 4.4 * (1 - np.exp(-t / 0.04))))
+    out = np.zeros(total)
+    k = 0
+    while (s := math.floor(k * period_s * sr + 0.5)) < total:
+        e = min(total, s + len(hit))
+        out[s:e] += hit[:e - s]
+        k += 1
+    return out.astype(np.float32).astype(np.float64)
+
+
 def render(patch: Patch, notes: list[Note], tempo_bpm: float = 120.0, controllers=None) -> np.ndarray:
     """controllers: optional schema.Controllers (mod wheel, aftertouch, pitch bend held still for the render)."""
     if not notes:
@@ -1497,8 +1517,13 @@ def render(patch: Patch, notes: list[Note], tempo_bpm: float = 120.0, controller
 
     mix *= INTERNAL_GAIN
     tracks = fx_lfo_tracks(patch, global_lfos, total)
+    kick = None
+    if controllers is not None and controllers.sidechain_kick:
+        from .schema import sync_seconds
+        kick = ghost_kick(total, sync_seconds(controllers.sidechain_kick, tempo_bpm))
+    key = None if kick is None else np.abs(kick)
     for i, effect in enumerate(effects):
-        mix = fxmod.apply(effect, mix, SR, patch.seed, tempo_bpm, tracks.get(i))
+        mix = fxmod.apply(effect, mix, SR, patch.seed, tempo_bpm, tracks.get(i), key)
 
     # DC blocker (5 Hz highpass), as on any real synth output: asymmetric waveshaping (fold, drive) shifts the average
     b, a = signal.butter(1, 5, "highpass", fs=SR)
@@ -1509,6 +1534,8 @@ def render(patch: Patch, notes: list[Note], tempo_bpm: float = 120.0, controller
         mid, side = (mix[0] + mix[1]) / 2, (mix[0] - mix[1]) / 2 * w
         mix = np.stack([mid + side, mid - side])
     mix *= db(patch.master.level_db)
+    if kick is not None and controllers.kick_audible:
+        mix = mix + KICK_AUDIBLE * kick
 
     return trim_tail(mix, notes).astype(np.float32)
 

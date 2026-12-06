@@ -141,6 +141,11 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     injected into the FDN. The heads read at least the shortest line ago, so the Python reference (block-wise
     FDN) and Rust (per sample) compute the same loop. Feedback = 7 x shimmer x mean line length / decay: the
     measured runaway point is ~9x at every decay, size and interval.
+16. **Compressor sidechain (done):** compressor `sidechain: true` keys the gain computer from a stereo aux input
+    ("Sidechain"; a second layout without it for hosts that refuse aux ports), its peak taken per sample in the
+    plugin and passed down with the buffer (no allocation: sized at initialize). Offline renders take
+    `controllers.sidechain_kick` (a sync length): both engines synthesize the same ghost kick into the key, and
+    mix it in at -6 dB unless `kick_audible` is false, so pumping golden-tests and can be auditioned.
 
 ## Next (todo)
 
@@ -153,7 +158,6 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
   shared presets first.
 - **Custom wavetables:** import single-cycle WAVs or wavetable files as an oscillator source (and ship them with
   shared presets).
-- **Compressor sidechain:** a second audio input so another track (a kick) can duck the synth.
 - **MPE:** per-finger pitch bend, pressure and slide from expressive controllers.
 - **Audio to patch (experimental):** the user points the agent at an audio file; the agent builds a patch that
   sounds like it.

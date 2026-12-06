@@ -338,6 +338,7 @@ class Compressor(Strict):
     knee_db: float = Field(6.0, ge=0, le=24)
     makeup_db: float = Field(0.0, ge=-12, le=24, description="Gain after compression (compression makes it quieter).")
     mix: float = Field(1.0, ge=0, le=1, description="< 1 = parallel compression: keeps the transients.")
+    sidechain: bool = Field(False, description="Key it from the plugin's sidechain input instead of the synth's own sound: route a kick track there in the DAW and the synth ducks on every hit (pumping). Offline renders: controllers.sidechain_kick plays a ghost kick into it.")
 
 
 class Widener(Strict):
@@ -676,6 +677,8 @@ class Controllers(Strict):
     mod_wheel: float = Field(0.0, ge=0, le=1)
     aftertouch: float = Field(0.0, ge=0, le=1)
     pitch_bend: float = Field(0.0, ge=-1, le=1, description="-1..1 = down/up by voice.bend_range semitones.")
+    sidechain_kick: Optional[str] = Field(None, pattern=SYNC_PATTERN, description="A ghost kick into the sidechain input on this grid from the start ('1/4' = four on the floor), for compressors with sidechain: true.")
+    kick_audible: bool = Field(True, description="Mix the ghost kick into the render (at -6 dB), to hear the pump in context.")
 
 
 class Note(Strict):

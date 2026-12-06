@@ -486,6 +486,8 @@ pub enum Effect {
         makeup_db: f64,
         #[serde(default = "one")]
         mix: f64,
+        #[serde(default)]
+        sidechain: bool,
     },
     Widener {
         #[serde(default = "fx_w_width")]
