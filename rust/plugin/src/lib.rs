@@ -6,6 +6,7 @@
 //!   sample rate changes. It is the only thread that compiles, so compiling never blocks the GUI or audio.
 //! - GUI (editor.rs): reads the worker's snapshot, performs user actions (load / save / reject / rename).
 
+mod community;
 mod editor;
 mod focus;
 pub mod protocol;

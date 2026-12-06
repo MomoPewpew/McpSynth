@@ -5,6 +5,7 @@
 //! - Test bin: save (warns if the library root already has that name) / reject.
 //! Icons must exist in egui's bundled fonts (a missing glyph renders as an empty box).
 
+use crate::community::{self, CEntry, Community};
 use crate::focus::{KeyboardGrab, ParentTracking};
 use crate::protocol::{self, base_of, parent_of, Entry, Loaded};
 use crate::{Shared, SynthParams};
@@ -94,6 +95,9 @@ struct UiState {
     expanded: HashSet<String>,
     export: Arc<ExportState>,
     keyboard: KeyboardGrab,
+    community: Community,
+    /// left panel shows the community library instead of the user's
+    tab_community: bool,
 }
 
 enum Action {
@@ -708,6 +712,94 @@ fn apply(st: &mut UiState, shared: &Shared, id: &str, lib: &[Entry], folders: &[
 }
 
 /// Name of the row a rename would start on.
+enum CAction {
+    Load(CEntry),
+    Save(CEntry),
+}
+
+fn community_panel(ui: &mut egui::Ui, st: &mut UiState, shared: &Shared, cur: &Loaded) {
+    let hint = |ui: &mut egui::Ui| {
+        ui.separator();
+        ui.label(egui::RichText::new("Made something good? Ask your agent to share it, or open a pull request:").color(DIM).small());
+        ui.hyperlink(community::REPO_URL);
+    };
+    if !st.community.enabled {
+        ui.add_space(6.0);
+        ui.label("Presets shared by McpSynth users, free to use (CC0). Browsing downloads the list and the presets you click from GitHub; nothing else is sent.");
+        ui.add_space(6.0);
+        if ui.button("Allow network access").clicked() {
+            st.community.set_enabled(true);
+        }
+        hint(ui);
+        return;
+    }
+    st.community.ensure_index(ui.ctx());
+    ui.horizontal(|ui| {
+        ui.add(egui::TextEdit::singleline(&mut st.community.search).hint_text("search name, tags, description, category").desired_width(ui.available_width() - 90.0));
+        if icon_button(ui, "⟳", "Reload the list") {
+            st.community.refresh();
+        }
+        if ui.small_button("Offline").on_hover_text("Turn off network access").clicked() {
+            st.community.set_enabled(false);
+        }
+    });
+    let (index, loading, error) = {
+        let f = st.community.state.lock().unwrap();
+        (f.index.clone(), f.loading, f.error.clone())
+    };
+    if let Some(err) = error {
+        ui.label(egui::RichText::new(err).color(WARN));
+        if ui.button("Retry").clicked() {
+            st.community.refresh();
+        }
+    }
+    if loading {
+        ui.spinner();
+    }
+    let words: Vec<String> = st.community.search.to_lowercase().split_whitespace().map(String::from).collect();
+    let mut act = None;
+    let list_h = (ui.available_height() - 50.0).max(60.0);
+    egui::ScrollArea::vertical().id_salt("community_scroll").max_height(list_h).show(ui, |ui| {
+        for e in index.iter().flatten() {
+            let hay = format!("{} {} {} {}", e.name, e.description, e.category, e.tags.join(" ")).to_lowercase();
+            if !words.iter().all(|w| hay.contains(w.as_str())) {
+                continue;
+            }
+            ui.horizontal(|ui| {
+                let is_loaded = cur.source == "community" && cur.name == e.name;
+                let txt = if is_loaded { egui::RichText::new(&e.name).strong() } else { egui::RichText::new(&e.name) };
+                let tip = format!("{}\n\n{}  ·  by {}", e.description, e.tags.join(", "), if e.author.is_empty() { "?" } else { &e.author });
+                if ui.selectable_label(is_loaded, txt).on_hover_text(tip).clicked() {
+                    act = Some(CAction::Load(e.clone()));
+                }
+                ui.label(egui::RichText::new(&e.category).color(DIM).small());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if icon_button(ui, ICON_SAVE, "Save to my library") {
+                        act = Some(CAction::Save(e.clone()));
+                    }
+                });
+            });
+        }
+    });
+    hint(ui);
+    match act {
+        Some(CAction::Load(e)) => match community::download(&e) {
+            Ok((dir, file)) => loaded(st, load(shared, "community", dir, &file, &e.name)),
+            Err(err) => st.message = Some(err),
+        },
+        Some(CAction::Save(e)) => match community::download(&e).and_then(|(dir, file)| {
+            protocol::import_to_library(&dir.join(&file), &e.name).map_err(|err| err.to_string())
+        }) {
+            Ok(rel) => {
+                st.notice = Some(format!("Saved \"{}\" to your library ({rel})", e.name));
+                shared.dirty.store(true, Ordering::Relaxed);
+            }
+            Err(err) => st.message = Some(err),
+        },
+        None => {}
+    }
+}
+
 fn current_name(key: &Key, lib: &[Entry], test: &[Entry]) -> Option<String> {
     match key {
         Key::Lib(rel) => lib.iter().find(|e| &e.file == rel).map(|e| e.name.clone()),
@@ -732,6 +824,8 @@ pub fn create(params: Arc<SynthParams>, shared: Arc<Shared>) -> Option<Box<dyn E
         expanded: HashSet::new(),
         export: Arc::new(ExportState::default()),
         keyboard: KeyboardGrab::new(parent.clone()),
+        community: Community::new(),
+        tab_community: false,
     };
     let editor_state = params.editor_state.clone();
     let inner = create_egui_editor(
@@ -835,8 +929,19 @@ pub fn create(params: Arc<SynthParams>, shared: Arc<Shared>) -> Option<Box<dyn E
             egui::SidePanel::left("library").resizable(true).default_width(370.0).show(ctx, |ui| {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.heading("Library");
-                    ui.label(egui::RichText::new(format!("{}", snap.library.len())).color(DIM));
+                    if ui.selectable_label(!st.tab_community, egui::RichText::new("Library").heading()).clicked() {
+                        st.tab_community = false;
+                    }
+                    if ui.selectable_label(st.tab_community, egui::RichText::new("Community").heading()).clicked() {
+                        st.tab_community = true;
+                    }
+                });
+                if st.tab_community {
+                    community_panel(ui, st, &shared, &loaded);
+                    return;
+                }
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(format!("{} presets", snap.library.len())).color(DIM));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if let Some(err) = reveal_button(ui, protocol::library_dir(), "library") {
                             st.message = Some(err);

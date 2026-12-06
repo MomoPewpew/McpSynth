@@ -60,6 +60,9 @@ in a sentence or two how it got there.
   pressure for pads…).
 - **Voices**: polyphonic, mono or legato, with glide; chord memory; a tempo-synced arpeggiator (up, down,
   up-down, as played, random, chord; 1-4 octaves; gate).
+- **Community presets**: browse and audition presets shared by other users in the plugin's Community tab
+  (opt-in network) or through your agent; share your own with a pull request to
+  [McpSynth-presets](https://github.com/MomoPewpew/McpSynth-presets) (your agent can open it for you).
 - **Microtuning**: any equal division or Scala-style scale (cents or ratios) per preset, plus per-note tuning from
   the host (CLAP / VST3 note expressions).
 - **Effects**: EQ; distortion (soft, hard, fold, bitcrush; oversampled); chorus; phaser; flanger; tempo-synced

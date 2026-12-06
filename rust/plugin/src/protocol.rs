@@ -201,6 +201,14 @@ fn move_file(src: &Path, dst: &Path) -> std::io::Result<()> {
     })
 }
 
+/// Copy a preset file (e.g. a downloaded community preset) into the library root. Returns the new relative path.
+pub fn import_to_library(src: &Path, patch_name: &str) -> std::io::Result<String> {
+    std::fs::create_dir_all(library_dir())?;
+    let rel = free_preset_path("", patch_name);
+    std::fs::copy(src, library_dir().join(&rel))?;
+    Ok(rel)
+}
+
 /// Move a test-bin preset into the library root, named after the patch. Returns the new relative path.
 /// A preset with the same name may already exist (the GUI warns first); both are kept.
 pub fn save_to_library(instance_id: &str, file: &str, patch_name: &str) -> std::io::Result<String> {

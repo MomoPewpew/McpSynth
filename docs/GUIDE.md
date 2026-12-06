@@ -48,6 +48,13 @@ Each instance has a **test bin** (right side) and shows the shared **library** (
   matrix, voice modes, effects, macros). Effects run on the plugin's whole output, after all voices. Delays and synced
   LFOs follow the song tempo in the DAW. Clicking a preset sets its macro knobs to their `value`s. `unsupported_in_plugin` would list anything the plugin can't play.
 
+### Community library
+`search_community` searches presets shared by McpSynth users (github.com/MomoPewpew/McpSynth-presets): good starting
+points when the user asks for sounds; render, adapt and send them like your own, and say which ones came from the
+community. `share_preset` opens a pull request adding a preset, **only when the user asks to share**: never offer,
+suggest or ask about sharing. Shared presets are CC0 (public domain): mention it if the user may not know. The
+plugin's Community tab lets the user browse the same library.
+
 ### Making N variations that belong together
 
 Vary the **architecture**, not just knob values: one FM bell, one formant wavetable choir, one noise-based

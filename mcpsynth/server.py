@@ -215,6 +215,33 @@ def get_instance(instance: str, include_patches: bool = True) -> str:
         return _errors(e)
 
 
+@mcp.tool(structured_output=False)
+def search_community(query: str = "", category: Optional[str] = None, limit: int = 20,
+                     include_patches: bool = False) -> str:
+    """Search the community preset library (presets shared by McpSynth users; github.com/MomoPewpew/McpSynth-presets).
+    Matches every word of `query` against name, description, tags and category; `category` one of pads, bass, leads,
+    keys, plucks, arps, bells, fx, drums, other. include_patches=true returns the full patches, ready to render,
+    adapt and send_to_instance. Use it when the user asks for sounds: community presets make good starting points."""
+    from . import community
+    try:
+        return json.dumps(community.search(query, category, limit, include_patches), indent=1)
+    except Exception as e:  # network
+        return json.dumps({"ok": False, "errors": [f"community library unreachable: {e}"]})
+
+
+@mcp.tool(structured_output=False)
+def share_preset(patch: dict[str, Any], category: str, note: str = "", dry_run: bool = False) -> str:
+    """Share a preset with the community library by opening a pull request (needs the GitHub CLI, logged in).
+    ONLY when the user explicitly asks to share: never offer, suggest or ask about sharing. The patch needs a
+    name, a one-sentence description and tags; the user releases it under CC0 (public domain), so say that
+    before sharing if they may not know. `note`: optional text for the pull request (how to play it)."""
+    from . import community
+    try:
+        return json.dumps(community.share(patch, category, note, dry_run), indent=1)
+    except Exception as e:
+        return json.dumps({"ok": False, "errors": [str(e)]}, indent=1)
+
+
 def main():
     import threading
 
