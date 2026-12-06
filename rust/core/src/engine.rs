@@ -32,7 +32,10 @@ const S_MACRO: usize = 10; // 10..14 = macro1..macro4
 const S_WHEEL: usize = S_MACRO + MAX_MACROS;
 const S_AT: usize = S_WHEEL + 1;
 const S_SLIDE: usize = S_AT + 1;
-const N_SRC: usize = S_SLIDE + 1;
+const S_RELV: usize = S_SLIDE + 1;
+const N_SRC: usize = S_RELV + 1;
+/// voice-end reports kept for the host (polyphonic modulation) between drains
+const MAX_ENDED: usize = 64;
 /// constant 1: the `via` of routes that have none
 const S_ONE: usize = N_SRC;
 /// Pitch bend glides over this (MIDI sends it in steps); mod wheel and aftertouch use MACRO_SMOOTH_S.
@@ -328,6 +331,8 @@ fn env_next(e: &Envelope, scale: [f64; 3], run: &mut EnvRun, t: u64, off: Option
         if t >= o {
             if !run.releasing {
                 run.releasing = true;
+                // the release time may have changed at key-up (release velocity)
+                run.step_r = (-1.0 / (sr * (e.release_s as f64 * scale[2] / 4.6))).exp();
                 run.rel_level = if o > 0 { last } else { start };
                 run.r = 1.0;
             } else {
@@ -1052,6 +1057,8 @@ pub struct CompiledPatch {
     /// decay/release multipliers per envelope slot (amp, env1, env2, osc envelopes)
     /// some route changes this envelope's times (amp, env1, env2) / this LFO's rate
     env_time_modded: [bool; 3],
+    /// per envelope: the summed amounts of release_velocity -> its release time (applied at key-up)
+    relv_env: [f64; 3],
     lfo_rate_modded: [bool; MAX_LFOS],
     any_retrig_rate: bool,
     /// both filters hear the oscillators; outputs blended by filter_mix
@@ -1124,6 +1131,7 @@ fn parse_source(s: &str) -> Option<usize> {
         "mod_wheel" => S_WHEEL,
         "aftertouch" => S_AT,
         "slide" => S_SLIDE,
+        "release_velocity" => S_RELV,
         _ if s.starts_with("macro") => {
             let n: usize = s.strip_prefix("macro")?.parse().ok()?;
             if !(1..=MAX_MACROS).contains(&n) {
@@ -1602,13 +1610,16 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
         oscs,
         filters,
         lfos,
-        routes,
+        routes: routes.clone(),
         modded,
         mono: v.mode != "poly",
         legato: v.mode == "legato",
         glide_tau: if v.mode != "poly" { v.glide_s as f64 / 4.6 } else { 0.0 },
         glide_always: v.glide_mode == "always",
         env_time_modded: std::array::from_fn(|e| modded[T_ENVT + e * 3..T_ENVT + e * 3 + 3].iter().any(|&m| m)),
+        relv_env: std::array::from_fn(|e| {
+            routes.iter().filter(|r| r.src == S_RELV && r.tgt == T_ENVT + e * 3 + 2).map(|r| r.amount).sum()
+        }),
         lfo_rate_modded: std::array::from_fn(|i| modded[T_LFO_RATE + i]),
         any_retrig_rate,
         parallel: patch.filter_routing == "parallel",
@@ -1772,6 +1783,15 @@ struct Voice {
     ch: u8,
     /// per-note expressions from the host (poly aftertouch, note expressions): X_PRESS..X_PAN
     nexpr: [Ramp; 5],
+    /// release_velocity after key-up (-1 slow .. +1 fast)
+    rv: f64,
+    /// per envelope: its release-time modulation (octaves) read at key-down; release_velocity joins at key-up
+    env_rel_m: [f64; 3],
+    /// the host's voice id (CLAP), for polyphonic modulation and voice-end reports
+    vid: Option<i32>,
+    /// polyphonic modulation: per-voice offsets of the macro knobs (normalized), and whether any arrived
+    moff: [Ramp; MAX_MACROS],
+    poly: bool,
     target: f64,
     glide_from: f64,
     glide_t0: u64,
@@ -1815,6 +1835,11 @@ impl Default for Voice {
             expr_tune: 0.0,
             ch: 0,
             nexpr: [Ramp::hold(0.0), Ramp::hold(0.0), Ramp::hold(0.0), Ramp::hold(1.0), Ramp::hold(0.0)],
+            rv: 0.0,
+            env_rel_m: [0.0; 3],
+            vid: None,
+            moff: [Ramp::default(); MAX_MACROS],
+            poly: false,
             target: 0.0,
             glide_from: 0.0,
             glide_t0: 0,
@@ -1907,6 +1932,14 @@ pub struct Synth {
     /// channel of the note being started, and the last channel each key was played on (mono returns to held keys)
     cur_ch: u8,
     key_ch: [u8; 128],
+    /// the host's voice id of the note being started, and of each key's latest note
+    cur_vid: Option<i32>,
+    key_vid: [Option<i32>; 128],
+    /// each key's last release velocity (-1..1), for releases the sustain pedal delays
+    key_rv: [f64; 128],
+    /// voices that ended since the last drain: (voice id, channel, key, sample in the block)
+    ended: [(i32, u8, u8, u32); MAX_ENDED],
+    n_ended: usize,
     /// sustain pedal down, and keys released while it was (they sound until the pedal comes up)
     sustain: bool,
     sustained: [bool; 128],
@@ -1958,6 +1991,11 @@ impl Synth {
             chan: [[Ramp::default(); 3]; 16],
             cur_ch: 0,
             key_ch: [0; 128],
+            cur_vid: None,
+            key_vid: [None; 128],
+            key_rv: [0.0; 128],
+            ended: [(0, 0, 0, 0); MAX_ENDED],
+            n_ended: 0,
             sustain: false,
             sustained: [false; 128],
             arp_sus: [(0.0, 0); 128],
@@ -2165,8 +2203,13 @@ impl Synth {
     }
 
     fn swap_now(&mut self, p: Box<CompiledPatch>) -> Option<Box<CompiledPatch>> {
-        for v in self.voices.iter_mut() {
+        for i in 0..self.voices.len() {
+            let v = &mut self.voices[i];
+            let (was, vid, ch, n) = (v.active, v.vid, v.ch, v.note);
             v.active = false;
+            if was {
+                self.push_ended(vid, ch, n, 0); // held keys come back with the same id: take_ended skips those
+            }
         }
         self.stack_len = 0;
         self.mono_used = false;
@@ -2216,8 +2259,12 @@ impl Synth {
         }
         held[..n].sort_unstable();
         for &(_, k) in &held[..n] {
+            self.cur_ch = self.key_ch[k as usize];
+            self.cur_vid = self.key_vid[k as usize];
             self.start_key(k, self.keys_down[k as usize].0);
         }
+        self.cur_ch = 0;
+        self.cur_vid = None;
     }
 
     /// Delay the loaded patch adds (distortion oversampling: OS_LATENCY samples per distortion effect).
@@ -2257,6 +2304,7 @@ impl Synth {
             pitch: p.key_pitch[note as usize & 127],
             target: p.key_pitch[note as usize & 127],
             ch: self.cur_ch,
+            vid: self.cur_vid,
             ..Voice::default()
         };
         for (oi, osc) in p.oscs.iter().enumerate() {
@@ -2278,9 +2326,51 @@ impl Synth {
 
     /// A key on MIDI channel `ch` (0-15): on 1-15 the note follows that channel's expression (MPE).
     pub fn note_on_ch(&mut self, note: u8, vel: f32, ch: u8) {
+        self.note_on_vid(note, vel, ch, None);
+    }
+
+    /// As `note_on_ch`, with the host's voice id (CLAP): polyphonic modulation addresses the note's voices by it.
+    pub fn note_on_vid(&mut self, note: u8, vel: f32, ch: u8, vid: Option<i32>) {
         self.cur_ch = ch & 15;
+        self.cur_vid = vid;
         self.key_on(note, vel);
         self.cur_ch = 0;
+        self.cur_vid = None;
+    }
+
+    /// Polyphonic modulation (CLAP): macro `m` (0-3) of the voices with this id sits `offset` (normalized) off the
+    /// knob.
+    pub fn poly_modulate(&mut self, vid: i32, m: usize, offset: f32) {
+        if m >= MAX_MACROS || !offset.is_finite() {
+            return;
+        }
+        let len = (EXPR_RAMP_S * self.sr as f64) as u64;
+        let now = self.clock;
+        for v in self.voices.iter_mut().filter(|v| v.active && v.vid == Some(vid)) {
+            let r = &mut v.moff[m];
+            *r = Ramp { from: r.at(now), to: offset.clamp(-1.0, 1.0) as f64, start: now, len };
+            v.poly = true;
+        }
+    }
+
+    fn push_ended(&mut self, vid: Option<i32>, ch: u8, note: u8, t: u32) {
+        if let (Some(id), true) = (vid, self.n_ended < MAX_ENDED) {
+            self.ended[self.n_ended] = (id, ch, note, t);
+            self.n_ended += 1;
+        }
+    }
+
+    /// Voices that ended since the last call (stolen, finished, cut), once per host voice id and only when no
+    /// voice with that id still sounds: f(voice id, channel, key, sample in the last processed block).
+    pub fn take_ended(&mut self, mut f: impl FnMut(i32, u8, u8, u32)) {
+        for i in 0..self.n_ended {
+            let (id, ch, note, t) = self.ended[i];
+            let dup = self.ended[..i].iter().any(|e| e.0 == id);
+            if !dup && !self.voices.iter().any(|v| v.active && v.vid == Some(id)) {
+                f(id, ch, note, t);
+            }
+        }
+        self.n_ended = 0;
     }
 
     fn key_on(&mut self, note: u8, vel: f32) {
@@ -2328,7 +2418,7 @@ impl Synth {
         for &iv in &chord[..len] {
             let k = note as i32 + iv;
             if (0..128).contains(&k) {
-                self.release_note(k as u8);
+                self.release_note(k as u8, self.key_rv[note as usize]);
             }
         }
     }
@@ -2363,7 +2453,7 @@ impl Synth {
                 let k = self.arp_offs[i].1;
                 self.arp_offs.copy_within(i + 1..self.arp_noffs, i);
                 self.arp_noffs -= 1;
-                self.release_note(k);
+                self.release_note(k, 0.0);
             } else {
                 i += 1;
             }
@@ -2468,7 +2558,7 @@ impl Synth {
             self.arp_offs[self.arp_noffs] = (self.clock + gate, note);
             self.arp_noffs += 1;
         } else {
-            self.release_note(note);
+            self.release_note(note, 0.0);
         }
     }
 
@@ -2477,6 +2567,7 @@ impl Synth {
         let ord = self.note_counter;
         self.note_counter += 1;
         self.key_ch[note as usize & 127] = self.cur_ch;
+        self.key_vid[note as usize & 127] = self.cur_vid;
         if p.mono {
             self.mono_on(note, vel, ord);
             return;
@@ -2486,6 +2577,11 @@ impl Synth {
             Some(i) => i,
             None => (0..self.voices.len()).min_by_key(|&i| self.voices[i].age).unwrap_or(0),
         };
+        let old = &self.voices[idx];
+        if old.active {
+            let (vid, ch, n) = (old.vid, old.ch, old.note);
+            self.push_ended(vid, ch, n, 0);
+        }
         self.voices[idx] = self.fresh_voice(note, vel, ord);
     }
 
@@ -2498,8 +2594,18 @@ impl Synth {
     }
 
     pub fn note_off(&mut self, note: u8) {
+        self.note_off_vel(note, 0.5);
+    }
+
+    /// Key-up with its release velocity (0..1; 0.5 = normal): source release_velocity = (vel - 0.5) x 2.
+    pub fn note_off_vel(&mut self, note: u8, vel: f32) {
         let Some(kd) = self.keys_down.get_mut(note as usize).map(std::mem::take) else { return };
+        let rv = if vel.is_finite() { (vel.clamp(0.0, 1.0) as f64 - 0.5) * 2.0 } else { 0.0 };
+        self.key_rv[note as usize] = rv;
         if self.patch.as_deref().is_some_and(|p| p.arp.is_some()) {
+            // the arpeggiator plays its own notes: the host's voice for this key ends here
+            let (vid, ch) = (self.key_vid[note as usize], self.key_ch[note as usize]);
+            self.push_ended(vid, ch, note, 0);
             if self.sustain && kd.0 > 0.0 {
                 self.arp_sus[note as usize] = kd;
             } else if !self.arp_pool_any() {
@@ -2516,10 +2622,10 @@ impl Synth {
         self.release_key(note);
     }
 
-    fn release_note(&mut self, note: u8) {
+    fn release_note(&mut self, note: u8, rv: f64) {
         let Some(p) = self.patch.as_deref() else { return };
         if p.mono {
-            self.mono_off(note);
+            self.mono_off(note, rv);
             return;
         }
         let tail = self.tail();
@@ -2528,13 +2634,19 @@ impl Synth {
                 let off = v.t.max(v.seg_on + 1);
                 v.off = Some(off);
                 v.kill_at = Some(off + tail);
+                v.rv = rv;
             }
         }
     }
 
     pub fn all_notes_off(&mut self) {
-        for v in self.voices.iter_mut() {
+        for i in 0..self.voices.len() {
+            let v = &mut self.voices[i];
+            let (was, vid, ch, n) = (v.active, v.vid, v.ch, v.note);
             v.active = false;
+            if was {
+                self.push_ended(vid, ch, n, 0);
+            }
         }
         self.stack_len = 0;
         self.sustain = false;
@@ -2579,7 +2691,7 @@ impl Synth {
         }
     }
 
-    fn mono_off(&mut self, note: u8) {
+    fn mono_off(&mut self, note: u8, rv: f64) {
         let Some(idx) = (0..self.stack_len).rev().find(|&k| self.stack[k].0 == note) else { return };
         let was_top = idx == self.stack_len - 1;
         self.stack.copy_within(idx + 1..self.stack_len, idx);
@@ -2598,6 +2710,7 @@ impl Synth {
             let off = v.t.max(v.seg_on + 1);
             v.off = Some(off);
             v.kill_at = Some(off + tail);
+            v.rv = rv;
         }
     }
 
@@ -2618,6 +2731,17 @@ impl Synth {
         v.kill_at = None;
         v.note = note;
         v.ch = self.key_ch[note as usize & 127];
+        let vid = self.key_vid[note as usize & 127];
+        if v.vid != vid {
+            // the host's old voice no longer sounds here; its modulation goes with it
+            if let (Some(id), true) = (v.vid, self.n_ended < MAX_ENDED) {
+                self.ended[self.n_ended] = (id, v.ch, v.note, 0);
+                self.n_ended += 1;
+            }
+            v.vid = vid;
+            v.moff = [Ramp::default(); MAX_MACROS];
+            v.poly = false;
+        }
         v.target = kp;
         if glide {
             v.glide_from = v.pitch; // where the voice was on the previous sample
@@ -2758,6 +2882,8 @@ impl Synth {
             }
         }
         let chan = self.chan;
+        let mut ended = self.ended;
+        let mut n_ended = self.n_ended;
         let voice_bufs = self.voices.iter_mut().zip(self.combs.iter_mut()).zip(self.strings.chunks_mut(MAX_OSCS * OSC_BUF));
         for ((v, combs), strings) in voice_bufs.filter(|((v, _), _)| v.active) {
             let vel_gain = v.vel.max(1e-6).powf(vel_exp);
@@ -2766,6 +2892,10 @@ impl Synth {
                 if let Some(k) = v.kill_at {
                     if v.t >= k {
                         v.active = false;
+                        if let (Some(id), true) = (v.vid, n_ended < MAX_ENDED) {
+                            ended[n_ended] = (id, v.ch, v.note, i as u32);
+                            n_ended += 1;
+                        }
                         break;
                     }
                 }
@@ -2792,6 +2922,13 @@ impl Synth {
                 src[S_KEY] = (pitch - 60.0) / 12.0;
                 src[S_RAND] = v.note_rand;
                 src[S_MACRO..S_MACRO + MAX_MACROS].copy_from_slice(&mcur);
+                if v.poly {
+                    // polyphonic modulation: this voice's knobs sit off the shared ones
+                    for (m, r) in v.moff.iter().enumerate() {
+                        src[S_MACRO + m] = (mcur[m] + r.at(abs)).clamp(0.0, 1.0);
+                    }
+                }
+                src[S_RELV] = if offrel.is_some_and(|o| trel >= o) { v.rv } else { 0.0 };
                 src[S_WHEEL] = ccur[0];
                 // per-note expression (MPE channel, host note expression) or the whole keyboard's, whichever is higher
                 let cx = &chan[v.ch as usize & 15];
@@ -2821,6 +2958,13 @@ impl Synth {
                         m[r.tgt - T_ENVT] += r.value(&src);
                     }
                     v.env_scale = std::array::from_fn(|e| std::array::from_fn(|j| 2f64.powf(m[e * 3 + j].clamp(-8.0, 8.0))));
+                    v.env_rel_m = [m[2], m[5], m[8]];
+                }
+                // key-up: release_velocity joins the release times
+                if offrel == Some(trel) && p.relv_env.iter().any(|&a| a != 0.0) {
+                    for e in 0..3 {
+                        v.env_scale[e][2] = 2f64.powf((v.env_rel_m[e] + p.relv_env[e] * v.rv).clamp(-8.0, 8.0));
+                    }
                 }
                 let a = env_next(amp_env, v.env_scale[0], &mut v.env_run[E_AMP], trel, offrel, v.env_start[E_AMP], v.env_last[E_AMP], sr);
                 v.env_last[E_AMP] = a;
@@ -3626,6 +3770,8 @@ impl Synth {
                 v.t += 1;
             }
         }
+        self.ended = ended;
+        self.n_ended = n_ended;
         // effects in list order, on the sum of all voices
         if !fx.is_empty() {
             for i in c0..c1 {
@@ -3698,6 +3844,9 @@ pub struct Note {
     pub dur: f64,
     #[serde(default = "vel")]
     pub vel: f32,
+    /// key-up velocity (0.5 = normal)
+    #[serde(default = "half")]
+    pub release_vel: f32,
     /// MPE curves: [[seconds from the note's start, value], ...] (pressure 0..1, slide 0..1, bend semitones)
     #[serde(default)]
     pub pressure: Option<Vec<(f64, f64)>>,
@@ -3708,6 +3857,9 @@ pub struct Note {
 }
 fn one() -> f64 {
     1.0
+}
+fn half() -> f32 {
+    0.5
 }
 fn vel() -> f32 {
     0.8
@@ -3755,7 +3907,7 @@ pub fn render(patch: Patch, notes: &[Note], sr: f32, seconds: f64, controllers: 
     // (sample, order: 0 off / 1 expression / 2 on, event)
     enum Ev {
         On(u8, f32, u8),
-        Off(u8),
+        Off(u8, f32),
         Ramp(u8, usize, f64, f64, u64),
     }
     let mut events: Vec<(usize, u8, Ev)> = Vec::new();
@@ -3789,7 +3941,7 @@ pub fn render(patch: Patch, notes: &[Note], sr: f32, seconds: f64, controllers: 
             }
         }
         events.push((s, 2, Ev::On(k, n.vel, ch)));
-        events.push((s + gate, 0, Ev::Off(k)));
+        events.push((s + gate, 0, Ev::Off(k, n.release_vel)));
     }
     events.sort_by_key(|e| (e.0, e.1)); // offs, then expression, then ons at the same sample (stable)
     let kick = controllers.sidechain_kick.map(|b| ghost_kick(total, b * 60.0 / tempo_bpm, sr as f64));
@@ -3808,7 +3960,7 @@ pub fn render(patch: Patch, notes: &[Note], sr: f32, seconds: f64, controllers: 
             }
             match ev.next().unwrap().2 {
                 Ev::On(k, v, ch) => synth.note_on_ch(k, v, ch),
-                Ev::Off(k) => synth.note_off(k),
+                Ev::Off(k, rv) => synth.note_off_vel(k, rv),
                 Ev::Ramp(ch, kind, from, to, len) => synth.ramp_channel(ch, kind, from, to, len),
             }
         }
@@ -4156,6 +4308,49 @@ mod tests {
         assert!((ch2 / both - 0.7071).abs() < 0.02, "{}", ch2 / both);
         assert!((key72 / both - 0.7071).abs() < 0.02, "{}", key72 / both);
         assert!(all / both < 0.02, "{}", all / both);
+    }
+
+    #[test]
+    fn poly_modulation_moves_one_voice() {
+        // macro1 -> amp.level -40 dB; the host turns macro1 up on voice 7 only: that note goes quiet, the other stays
+        let json = r#"{"oscillators": [{"type": "va", "wave": "sine", "random_phase": false}],
+                       "envelopes": {"amp": {"attack_s": 0.001, "sustain": 1.0, "release_s": 0.01}},
+                       "macros": [{"name": "Duck", "value": 0}],
+                       "modulation": [{"source": "macro1", "target": "amp.level", "amount": -40}]}"#;
+        let rms = |poly: bool| {
+            let mut s = synth_with(json);
+            s.note_on_vid(60, 1.0, 0, Some(7));
+            s.note_on_vid(72, 1.0, 0, Some(8));
+            if poly {
+                s.poly_modulate(7, 0, 1.0);
+            }
+            let (mut l, mut r) = (vec![0.0f32; 9600], vec![0.0f32; 9600]);
+            s.process(&mut l, &mut r);
+            (l[4800..].iter().map(|v| (v * v) as f64).sum::<f64>() / 4800.0).sqrt()
+        };
+        let ratio = rms(true) / rms(false);
+        assert!((ratio - 0.7071).abs() < 0.02, "{ratio}");
+    }
+
+    #[test]
+    fn ended_voices_are_reported_once() {
+        let json = r#"{"oscillators": [{"type": "va", "wave": "sine"}], "voice": {"chord": [0, 7]},
+                       "envelopes": {"amp": {"attack_s": 0.001, "release_s": 0.01}}}"#;
+        let mut s = synth_with(json);
+        s.note_on_vid(60, 1.0, 0, Some(3));
+        s.note_on_vid(64, 1.0, 0, None);
+        let (mut l, mut r) = (vec![0.0f32; 4800], vec![0.0f32; 4800]);
+        s.process(&mut l, &mut r);
+        let mut got = Vec::new();
+        s.take_ended(|id, _, n, _| got.push((id, n)));
+        assert!(got.is_empty());
+        s.note_off(60);
+        s.note_off(64);
+        s.process(&mut l, &mut r);
+        s.take_ended(|id, _, n, _| got.push((id, n)));
+        // both chord voices of id 3 ended; reported once; the id-less note not at all
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0].0, 3);
     }
 
     #[test]

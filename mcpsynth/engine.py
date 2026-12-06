@@ -387,6 +387,11 @@ class VoicePlan:
     def __init__(self, start: int, pitch: np.ndarray, segs: list, vel: np.ndarray, note_ord: np.ndarray, expr=None):
         self.start, self.pitch, self.segs, self.vel, self.note_ord = start, pitch, segs, vel, note_ord
         self.expr = expr  # None, or per sample (pressure, slide, bend semitones): the notes' MPE curves
+        self.rel = [0.0] * len(segs)  # per segment: the release_velocity source after its key-up (-1..1)
+
+
+def rel_bipolar(release_vel: float) -> float:
+    return (release_vel - 0.5) * 2.0
 
 
 EXPR_KINDS = ("pressure", "slide", "bend")
@@ -432,7 +437,7 @@ def note_events(notes: list[Note], chord=(), exmap=None) -> list[tuple[int, bool
                 if exmap is not None and has_expr(nt):
                     exmap[j] = (on, nt)
                 ev.append((on, True, k, nt.vel, j))
-                ev.append((off, False, k, 0.0, j))
+                ev.append((off, False, k, nt.release_vel, j))
                 j += 1
     ev.sort(key=lambda e: (e[0], e[1]))
     return ev
@@ -548,6 +553,7 @@ def _mono_plans(patch: Patch, events: list, tail: int, exmap: dict) -> list[Voic
                     on, nt = exmap[o]
                     expr[:, s0:s1] = expr_curves(nt, on, c["start"] + np.arange(s0, s1))
         plans.append(VoicePlan(c["start"], pitch, segs, _step(n, segs, c["vel"]), _step(n, segs, c["ord"]), expr))
+        plans[-1].rel = list(c["rv"])
         return float(pitch[n - 1])
 
     def change_to(t, midi, vel, ordn, retrig, glide):
@@ -557,6 +563,7 @@ def _mono_plans(patch: Patch, events: list, tail: int, exmap: dict) -> list[Voic
             if cur["segs"] and cur["segs"][-1][1] is None:
                 cur["segs"][-1] = (cur["segs"][-1][0], rel)  # cut short by the retrigger
             cur["segs"].append((rel, None))
+            cur["rv"].append(0.0)
             cur["vel"].append(vel)
             cur["ord"].append(ordn)
         cur["changes"].append((rel, kp[midi], glide and v.glide_s > 0, ordn))
@@ -570,7 +577,8 @@ def _mono_plans(patch: Patch, events: list, tail: int, exmap: dict) -> list[Voic
             held = bool(stack)
             stack.append((midi, vel, ordn))
             if cur is None:
-                cur = {"start": t, "segs": [], "vel": [], "ord": [], "changes": [], "off": None, "from": last_pitch}
+                cur = {"start": t, "segs": [], "vel": [], "ord": [], "changes": [], "off": None, "from": last_pitch,
+                       "rv": []}
                 change_to(t, midi, vel, ordn, True, v.glide_mode == "always")
             elif held:
                 change_to(t, midi, vel, ordn, v.mode == "mono", True)
@@ -591,6 +599,7 @@ def _mono_plans(patch: Patch, events: list, tail: int, exmap: dict) -> list[Voic
                 rel = t - cur["start"]
                 on = cur["segs"][-1][0]
                 cur["segs"][-1] = (on, max(rel, on + 1))
+                cur["rv"][-1] = rel_bipolar(vel)
                 cur["off"] = cur["start"] + max(rel, on + 1)
     if cur is not None:
         end = (cur["off"] + tail) if cur["off"] is not None else max(e[0] for e in events) + tail
@@ -618,6 +627,7 @@ def plan_voices(patch: Patch, notes: list[Note], bpm: float = 120.0) -> list[Voi
     if patch.voice.mode != "poly":
         return _mono_plans(patch, events, tail, exmap)
     offs = {e[4]: e[0] for e in events if not e[1]}
+    offs_rv = {e[4]: e[3] for e in events if not e[1]}
     kp = key_pitches(patch)
     plans = []
     for t, is_on, midi, vel, ordn in events:
@@ -629,6 +639,8 @@ def plan_voices(patch: Patch, notes: list[Note], bpm: float = 120.0) -> list[Voi
         if ordn in exmap:
             expr = expr_curves(exmap[ordn][1], t, t + np.arange(n))
         plans.append(VoicePlan(t, np.full(n, kp[midi]), [(0, gate)], np.full(n, vel), np.full(n, ordn), expr))
+        if not patch.arp:
+            plans[-1].rel = [rel_bipolar(offs_rv[ordn])]
     return plans
 
 
@@ -656,6 +668,12 @@ def render_voice(patch: Patch, plan: VoicePlan, vi: int, global_lfos: list, bpm:
         sources["aftertouch"] = np.maximum(sources["aftertouch"], plan.expr[0])
         sources["slide"] = np.maximum(sources["slide"], plan.expr[1])
     seg_end = [segs[k + 1][0] if k + 1 < len(segs) else n for k in range(len(segs))]
+    # release velocity: 0 while the key is down, the key-up's value after it
+    relv = np.zeros(n)
+    for k, (on, off) in enumerate(segs):
+        end = min(seg_end[k], n)
+        relv[min(max(off, on + 1), end):end] = plan.rel[k]
+    sources["release_velocity"] = relv
 
     def retrig_lfo(li, l, mult=None):
         """A retriggered LFO, restarting at every key-down; mult: per-sample rate multiplier (rate modulation)."""
@@ -689,11 +707,16 @@ def render_voice(patch: Patch, plan: VoicePlan, vi: int, global_lfos: list, bpm:
         if not any(m.target.startswith(name + ".") for m in patch.modulation):
             return None
         out = []
-        for on, _ in segs:
+        # release_velocity -> release time: read at key-up (it is 0 at key-down)
+        rel_amt = sum(m.amount for m in patch.modulation if m.source == "release_velocity" and m.target == name + ".release")
+        for k, (on, _) in enumerate(segs):
             sc = []
             for prm in ("attack", "decay", "release"):
                 v = mods.get(f"{name}.{prm}", n)
-                sc.append(float(env_time_mult(v[on] if isinstance(v, np.ndarray) else v)))
+                v = v[on] if isinstance(v, np.ndarray) else v
+                if prm == "release":
+                    v = v + rel_amt * plan.rel[k]
+                sc.append(float(env_time_mult(v)))
             out.append(tuple(sc))
         return out
 

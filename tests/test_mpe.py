@@ -77,3 +77,33 @@ def test_arp_ignores_curves():
 def test_curve_validation(bad):
     with pytest.raises(ValidationError):
         Note(note=60, **bad)
+
+
+# ---- release velocity
+
+def test_release_velocity_sets_release_time():
+    p = Patch.model_validate({**SINE, "envelopes": {"amp": {"attack_s": 0.001, "sustain": 1.0, "release_s": 1.0}},
+                              "modulation": [{"source": "release_velocity", "target": "amp_env.release", "amount": -2}]})
+    tail = lambda rv: rms(engine.render(p, [Note(note=60, dur=0.5, release_vel=rv)])[0][int(0.7 * SR):int(0.8 * SR)])
+    normal, fast, slow = tail(0.5), tail(1.0), tail(0.0)
+    assert fast < normal * 0.2 and slow > normal * 1.5
+    # keys held: no effect, whatever the release velocity
+    held = lambda rv: rms(engine.render(p, [Note(note=60, dur=0.5, release_vel=rv)])[0][int(0.2 * SR):int(0.4 * SR)])
+    assert held(1.0) == pytest.approx(held(0.0))
+
+
+def test_release_velocity_source_is_zero_until_key_up():
+    p = Patch.model_validate({**SINE, "envelopes": {"amp": {"attack_s": 0.001, "sustain": 1.0, "release_s": 2.0}},
+                              "modulation": [{"source": "release_velocity", "target": "pitch", "amount": 12}]})
+    x = engine.render(p, [Note(note=57, dur=0.5, release_vel=1.0)])[0]
+    assert abs(peak_hz(x[int(0.1 * SR):int(0.45 * SR)]) - 220) < 1
+    assert abs(peak_hz(x[int(0.55 * SR):int(0.9 * SR)]) - 440) < 1
+
+
+@pytest.mark.parametrize("route", [
+    {"source": "release_velocity", "target": "amp_env.attack", "amount": 1},
+    {"source": "release_velocity", "target": "env1.release", "amount": 1, "via": "velocity"},
+])
+def test_release_velocity_only_reaches_release_times(route):
+    with pytest.raises(ValidationError):
+        Patch.model_validate({**SINE, "envelopes": {"amp": {}, "env1": {}}, "modulation": [route]})

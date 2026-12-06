@@ -94,8 +94,13 @@ impl SynthParams {
     }
 }
 
-fn macro_param(name: &str) -> FloatParam {
+/// A macro knob; `poly` = its polyphonic modulation id (CLAP hosts can move it per voice).
+/// Polyphony: voices the engine runs.
+const VOICES: usize = 32;
+
+fn macro_param(name: &str, poly: u32) -> FloatParam {
     FloatParam::new(name, 0.5, FloatRange::Linear { min: 0.0, max: 1.0 })
+        .with_poly_modulation_id(poly)
         .with_unit(" %")
         .with_value_to_string(formatters::v2s_f32_percentage(0))
         .with_string_to_value(formatters::s2v_f32_percentage())
@@ -115,10 +120,10 @@ impl Default for SynthParams {
             .with_unit(" dB")
             .with_value_to_string(formatters::v2s_f32_gain_to_db(1))
             .with_string_to_value(formatters::s2v_f32_gain_to_db()),
-            macro1: macro_param("Macro 1"),
-            macro2: macro_param("Macro 2"),
-            macro3: macro_param("Macro 3"),
-            macro4: macro_param("Macro 4"),
+            macro1: macro_param("Macro 1", 0),
+            macro2: macro_param("Macro 2", 1),
+            macro3: macro_param("Macro 3", 2),
+            macro4: macro_param("Macro 4", 3),
         }
     }
 }
@@ -155,7 +160,7 @@ impl Default for McpSynth {
         Self {
             params,
             shared,
-            synth: Synth::new(48000.0, 32),
+            synth: Synth::new(48000.0, VOICES),
             patch_rx,
             trash_tx,
             worker_ends: Some((patch_tx, trash_rx)),
@@ -336,8 +341,9 @@ impl Plugin for McpSynth {
         editor::create(self.params.clone(), self.shared.clone())
     }
 
-    fn initialize(&mut self, _layout: &AudioIOLayout, config: &BufferConfig, _ctx: &mut impl InitContext<Self>) -> bool {
-        self.synth = Synth::new(config.sample_rate, 32);
+    fn initialize(&mut self, _layout: &AudioIOLayout, config: &BufferConfig, ctx: &mut impl InitContext<Self>) -> bool {
+        self.synth = Synth::new(config.sample_rate, VOICES);
+        ctx.set_current_voice_capacity(VOICES as u32);
         self.key = vec![0.0; config.max_buffer_size as usize];
         // drop whatever is queued for the old sample rate; the worker recompiles on the rate change
         while self.patch_rx.pop().is_ok() {}
@@ -404,8 +410,17 @@ impl Plugin for McpSynth {
                 }
                 match ev {
                     // MPE: channel 1 (0 here) speaks for the whole keyboard, channels 2-16 for the notes on them
-                    NoteEvent::NoteOn { note, velocity, channel, .. } => self.synth.note_on_ch(note, velocity, channel),
-                    NoteEvent::NoteOff { note, .. } => self.synth.note_off(note),
+                    NoteEvent::NoteOn { note, velocity, channel, voice_id, .. } => {
+                        self.synth.note_on_vid(note, velocity, channel, voice_id)
+                    }
+                    // release velocity; keyboards that don't measure it send 0 or 64: both mean "normal"
+                    NoteEvent::NoteOff { note, velocity, .. } => {
+                        self.synth.note_off_vel(note, if velocity > 0.0 { velocity } else { 0.5 })
+                    }
+                    // CLAP polyphonic modulation of the macro knobs (ids 0-3)
+                    NoteEvent::PolyModulation { voice_id, poly_modulation_id, normalized_offset, .. } => {
+                        self.synth.poly_modulate(voice_id, poly_modulation_id as usize, normalized_offset)
+                    }
                     NoteEvent::MidiPitchBend { value, channel, .. } => self.synth.channel_bend(channel, value * 2.0 - 1.0),
                     NoteEvent::MidiChannelPressure { pressure, channel, .. } => self.synth.channel_pressure(channel, pressure),
                     NoteEvent::MidiCC { cc: 74, value, channel, .. } => self.synth.channel_slide(channel, value),
@@ -425,6 +440,11 @@ impl Plugin for McpSynth {
             let end = next.map(|e| (e.timing() as usize).min(len)).unwrap_or(len).max(pos + 1);
             let key: &[f32] = if has_key { &self.key[pos..end] } else { &[] };
             self.synth.process_keyed(&mut l[pos..end], &mut r[pos..end], key);
+            // tell the host which voices ended (it frees their polyphonic modulation)
+            self.synth.take_ended(|vid, channel, note, t| {
+                let timing = (pos + t as usize).min(len - 1) as u32;
+                context.send_event(NoteEvent::VoiceTerminated { timing, voice_id: Some(vid), channel, note });
+            });
             pos = end;
         }
         // distortion's oversampling delays the sound: tell the host, so it can line the track up
@@ -455,6 +475,9 @@ impl ClapPlugin for McpSynth {
     const CLAP_MANUAL_URL: Option<&'static str> = None;
     const CLAP_SUPPORT_URL: Option<&'static str> = None;
     const CLAP_FEATURES: &'static [ClapFeature] = &[ClapFeature::Instrument, ClapFeature::Synthesizer, ClapFeature::Stereo];
+    // the macro knobs can be modulated per voice (Bitwig and other CLAP hosts)
+    const CLAP_POLY_MODULATION_CONFIG: Option<PolyModulationConfig> =
+        Some(PolyModulationConfig { max_voice_capacity: VOICES as u32, supports_overlapping_voices: false });
 }
 
 impl Vst3Plugin for McpSynth {

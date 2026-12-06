@@ -238,7 +238,8 @@ class Macro(Strict):
 
 ENV_NAMES = ("amp_env", "env1", "env2")
 ENV_TIME_PARAMS = ("attack", "decay", "release")
-MOD_SOURCES_STATIC = ("amp_env", "env1", "env2", "velocity", "key", "note_random", "mod_wheel", "aftertouch", "slide")
+MOD_SOURCES_STATIC = ("amp_env", "env1", "env2", "velocity", "key", "note_random", "mod_wheel", "aftertouch", "slide",
+                      "release_velocity")
 GLOBAL_CONTROLLERS = ("mod_wheel", "aftertouch", "slide")
 
 # target -> (unit description, kind)
@@ -293,7 +294,7 @@ FX_TARGETS = {
 
 
 class Mod(Strict):
-    source: str = Field(..., description="lfo1..lfo4, macro1..macro4, amp_env, env1, env2, velocity, key, note_random, mod_wheel, aftertouch (pressure: per note with MPE or poly aftertouch), slide (MPE's forward/back finger slide, CC74)")
+    source: str = Field(..., description="lfo1..lfo4, macro1..macro4, amp_env, env1, env2, velocity, key, note_random, mod_wheel, aftertouch (pressure: per note with MPE or poly aftertouch), slide (MPE's forward/back finger slide, CC74), release_velocity (how fast the key came up: -1 slow .. +1 fast, 0 while held)")
     target: str = Field(..., description="e.g. filter1.cutoff, osc2.position, pitch, amp.level")
     amount: float = Field(..., ge=-96, le=96, description="In the target's mod unit (see TARGET_UNITS).")
     quantize: bool = Field(False, description="Round this route's contribution to whole target units (e.g. pitch steps in semitones).")
@@ -625,6 +626,10 @@ class Patch(Strict):
             else:
                 used = [m.source] + ([m.via] if m.via else [])
                 head = m.target.partition(".")[0]
+                if "release_velocity" in used and head in ENV_NAMES and \
+                        (not m.target.endswith(".release") or m.via):
+                    errors.append(f"{where}: release_velocity arrives at key-up, so of an envelope's times it can only "
+                                  f"change the release, and without via")
                 if head in ENV_NAMES and any(u in ENV_NAMES for u in used):
                     errors.append(f"{where}: envelope times are read at key-down; envelopes can't modulate them")
                 if head.startswith("lfo") and head[3:].isdigit():
@@ -754,6 +759,7 @@ class Note(Strict):
     start: float = Field(0.0, ge=0, le=60)
     dur: float = Field(1.0, gt=0, le=60, description="Seconds the key is held (release comes after).")
     vel: float = Field(0.8, ge=0, le=1)
+    release_vel: float = Field(0.5, ge=0, le=1, description="Key-up velocity (0.5 = normal; 1 = lifted fast). Source release_velocity = (release_vel - 0.5) x 2.")
     pressure: Optional[list[tuple[float, float]]] = Field(
         None, max_length=256, description="MPE: the note's pressure over time, [[seconds from the note's start, 0..1], ...] "
         "(linear between points, held before the first and after the last). Drives the aftertouch source.")

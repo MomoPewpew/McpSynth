@@ -176,13 +176,19 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     plugin (3 golden cases, -113 dB). Per-note bend gets no extra band-limiting headroom (large upward bends on
     bright oscillators can alias a little). Raw MIDI 2.0 (UMP, profiles, property exchange) isn't exposed by nih-plug.
 
+21. **Release velocity and polyphonic modulation (done):** source `release_velocity` = (key-up velocity - 0.5) x 2,
+    0 while held (note-offs with velocity 0 count as 0.5: most keyboards send 0 or 64). Routes to an envelope's
+    release are added at key-up (on top of the key-down value; envelopes recompute their release step then);
+    other targets see it after key-up. Notes carry `release_vel` offline (2 golden cases). The four macro
+    parameters carry CLAP poly modulation ids 0-3: per-voice offsets (5 ms ramps) on top of the shared knob, for
+    every route of that macro except effects. Voices remember the host's voice id; stolen, finished, cut and
+    mono-switched voices are reported back (VoiceTerminated) once per id, when no voice with that id sounds.
+
 ## Next (todo)
 
 - **Granular from samples or live input:** the granular oscillator reads wavetables today; a sample (once the
   sampler settles how samples travel with presets) or the plugin's audio input could become grain sources.
 - **Sampler:** playing recorded audio. Presets would no longer be pure JSON: decide how samples travel with
   shared presets first.
-- **Polyphonic modulation** (CLAP hosts like Bitwig): the host moves a macro per voice.
-- **Release velocity:** how fast a key comes up, as a source (release time, a piano's damper).
 - **Audio to patch (experimental):** the user points the agent at an audio file; the agent builds a patch that
   sounds like it.

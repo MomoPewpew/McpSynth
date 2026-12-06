@@ -285,7 +285,9 @@ also makes `smooth_random` differ per note: organic). The jumps of `square`, `sa
 Sources: `lfo1`..`lfo4` (bipolar -1..1), `amp_env`, `env1`, `env2` (0..1), `velocity` (0..1),
 `key` (octaves from C4, bipolar), `note_random` (fixed random -1..1 per note: per-note variation),
 `macro1`..`macro4` (the knob positions, 0..1; see Macros), `mod_wheel`, `aftertouch` and `slide` (the player's
-keyboard, 0..1; `aftertouch` and `slide` are per note on MPE controllers; see Performance controls).
+keyboard, 0..1; `aftertouch` and `slide` are per note on MPE controllers; see Performance controls),
+`release_velocity` (how fast the key came up: -1 slow .. +1 fast, 0 while held and on keyboards that don't measure
+it).
 
 Targets and the unit of `amount`:
 | target | amount unit |
@@ -364,6 +366,8 @@ user has the knob now. "Variations of this, with the knobs where I have them": c
 patch's `macros` before varying it. Saving from the test bin (💾) keeps the user's knob positions, and the 💾 on the
 loaded library preset writes them in as its new starting positions.
 The plugin's knobs are host parameters "Macro 1".."Macro 4" (automation lanes keep those generic names).
+CLAP hosts with polyphonic modulation (Bitwig) can move a macro per note (e.g. a per-note random or envelope on
+*Brightness*); every route from that macro follows, per voice (effects stay on the shared knob).
 
 ### Performance controls (mod wheel, aftertouch, pitch bend, MPE)
 The player's mod wheel and aftertouch (key pressure) are sources `mod_wheel` and `aftertouch`, 0..1, at rest at 0.
@@ -387,6 +391,11 @@ to add (an MPE player starts every note at 0 pressure). Good habits:
 - Vibrato needs no LFO on an MPE controller: the finger's wobble is the per-note bend.
 Ordinary keyboards: `aftertouch` is channel pressure (all notes) or polyphonic aftertouch (per key); `slide` is CC74.
 Hosts' per-note volume and pan expressions scale and pan the note directly.
+**Release velocity**: `release_velocity` arrives at key-up. Route it to an envelope's `release` (octaves, read at
+key-up: `{"source": "release_velocity", "target": "amp_env.release", "amount": -1.5}` = lift fast for a short
+release, slowly for a long one) or to anything that should change after key-up (a release filter fall). It can't
+change attack/decay times. Offline: `"release_vel": 0..1` per note (0.5 = normal). Pianos, plucks and pads benefit.
+
 Hear it offline: give notes curves, `[[seconds from the note's start, value], ...]` (linear between points):
 `{"note": "C4", "dur": 2, "pressure": [[0, 0], [0.6, 1], [2, 0.3]], "slide": [[0, 0.2], [1.5, 0.8]],
 "bend": [[0, 0], [1, 0], [1.4, 2]]}` (bend in semitones). Curves follow the note's voice in mono/legato; the

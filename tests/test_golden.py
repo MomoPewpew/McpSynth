@@ -565,6 +565,26 @@ CASES = {
                           "modulation": [{"source": "slide", "target": "filter1.cutoff", "amount": -2}]},
                          [{"note": 60, "dur": 1.0, "bend": [[0, 0], [1, 1]], "slide": [[0, 0], [0.5, 1]]},
                           {"note": 65, "start": 0.5, "dur": 0.8}]),
+    # release velocity: sets the release time at key-up, and moves the filter after it
+    "release_velocity_poly": ({"oscillators": [{"type": "va", "wave": "saw", **FP}],
+                               "filters": [{"type": "lowpass", "cutoff_hz": 1500}],
+                               "envelopes": {"amp": {"attack_s": 0.01, "sustain": 0.8, "release_s": 0.6},
+                                             "env1": {"attack_s": 0.2, "release_s": 0.5}},
+                               "modulation": [{"source": "release_velocity", "target": "amp_env.release", "amount": -1.5},
+                                              {"source": "release_velocity", "target": "env1.release", "amount": 1},
+                                              {"source": "env1", "target": "filter1.cutoff", "amount": 1},
+                                              {"source": "release_velocity", "target": "filter1.cutoff", "amount": -1,
+                                               "via": "amp_env"},
+                                              {"source": "lfo1", "target": "amp_env.release", "amount": 0.5}],
+                               "lfos": [{"shape": "sine", "rate_hz": 3}]},
+                              [{"note": 48, "dur": 0.5, "release_vel": 1.0}, {"note": 55, "start": 0.2, "dur": 0.5, "release_vel": 0.1},
+                               {"note": 60, "start": 0.4, "dur": 0.4}, {"note": 64, "start": 1.0, "dur": 0.3, "release_vel": 0.7}]),
+    "release_velocity_mono": ({"oscillators": [{"type": "va", "wave": "square", **FP}],
+                               "voice": {"mode": "mono"},
+                               "envelopes": {"amp": {"attack_s": 0.01, "sustain": 0.7, "release_s": 0.8}},
+                               "modulation": [{"source": "release_velocity", "target": "amp_env.release", "amount": -2}]},
+                              [{"note": 50, "dur": 0.6, "release_vel": 0.0}, {"note": 53, "start": 0.4, "dur": 0.4, "release_vel": 1.0},
+                               {"note": 57, "start": 1.5, "dur": 0.3, "release_vel": 0.95}]),
 }
 
 
