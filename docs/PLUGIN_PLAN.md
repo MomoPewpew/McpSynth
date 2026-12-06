@@ -136,6 +136,11 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     band-limited table for its own pitch. At most 32 grains per voice and oscillator (preallocated; a 33rd is
     skipped in both engines), level normalized by the overlap that can sound. Rust runs the window by a rotating
     phasor and the phase by addition (Python evaluates both directly; same to ~1e-12).
+15. **Shimmer reverb (done):** reverb `shimmer` / `shimmer_semitones` and target `fxN.shimmer`. The wet output,
+    lowpassed at 5 kHz, is read back by two read heads crossfading over 80 ms (a delay-line pitch shifter) and
+    injected into the FDN. The heads read at least the shortest line ago, so the Python reference (block-wise
+    FDN) and Rust (per sample) compute the same loop. Feedback = 7 x shimmer x mean line length / decay: the
+    measured runaway point is ~9x at every decay, size and interval.
 
 ## Next (todo)
 
@@ -150,6 +155,5 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
   shared presets).
 - **Compressor sidechain:** a second audio input so another track (a kick) can duck the synth.
 - **MPE:** per-finger pitch bend, pressure and slide from expressive controllers.
-- **Shimmer reverb:** a reverb with an octave-up pitch shift in its feedback.
 - **Audio to patch (experimental):** the user points the agent at an audio file; the agent builds a patch that
   sounds like it.

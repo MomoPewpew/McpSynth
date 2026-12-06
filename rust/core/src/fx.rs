@@ -323,7 +323,25 @@ impl Allpass {
     }
 }
 
+/// Shimmer pitch shifter: two read heads crossfading across this window (as Python `SHIM_WINDOW_S`).
+const SHIM_WINDOW_S: f64 = 0.08;
+/// The shimmer feedback is lowpassed here first.
+const SHIM_LP_HZ: f64 = 5000.0;
+/// Shimmer feedback at shimmer 1 = SHIM_K x mean line length / decay (Python `SHIM_K`).
+const SHIM_K: f64 = 7.0;
+
 struct Reverb {
+    /// shimmer amount (modulatable), pitch ratio, window and shortest line (samples), mean line length (s), decay (s)
+    shim: f64,
+    shim_ratio: f64,
+    shim_w: f64,
+    shim_d0: f64,
+    shim_lm: f64,
+    shim_decay: f64,
+    /// lowpass of the wet output, and its ring (indexed by absolute sample)
+    shim_p: f64,
+    shim_z: [f64; 2],
+    shim_buf: [Vec<f64>; 2],
     pre: usize,
     pre_buf: [Vec<f64>; 2],
     diff: Vec<Allpass>,
@@ -357,6 +375,29 @@ impl Reverb {
             src = ap.process(src);
         }
         let inj_scale = 1.0 / (K as f64 / 2.0).sqrt();
+        // shimmer: the lowpassed wet output, read back through two crossfading pitch-shifting heads (at least the
+        // shortest line ago, as Python's blocks); written every sample so a shimmer that rises later has history
+        let mut shim = [0.0; 2];
+        let ring = self.shim_buf[0].len() as i64;
+        if self.shim > 0.0 {
+            let fb = self.shim * SHIM_K * self.shim_lm / self.shim_decay;
+            let rate = (self.shim_ratio - 1.0).abs() / self.shim_w;
+            let ph = (n as f64 * rate).rem_euclid(1.0);
+            for j in [0.0, 0.5] {
+                let f = (ph + j).rem_euclid(1.0);
+                let dl = self.shim_d0 + self.shim_w * if self.shim_ratio > 1.0 { 1.0 - f } else { f };
+                let g = (PI * f).sin().powi(2);
+                let pos = n as f64 - dl;
+                let i0 = pos.floor();
+                let fr = pos - i0;
+                let i0 = i0 as i64;
+                for ch in 0..2 {
+                    let at = |i: i64| if i >= 0 { self.shim_buf[ch][i.rem_euclid(ring) as usize] } else { 0.0 };
+                    shim[ch] += g * (at(i0) * (1.0 - fr) + at(i0 + 1) * fr);
+                }
+            }
+            shim = [shim[0] * fb, shim[1] * fb];
+        }
         let t = n as f64 / sr;
         let idx = self.big_l + n;
         let mut y = [0.0; K];
@@ -389,7 +430,7 @@ impl Reverb {
         }
         let slot = (idx % self.ring as u64) as usize;
         for i in 0..K {
-            let inj = if i < K / 2 { src[0] } else { src[1] } * inj_scale;
+            let inj = if i < K / 2 { src[0] * inj_scale + shim[0] } else { src[1] * inj_scale + shim[1] };
             self.lines[i * self.ring + slot] = inj + v[i] / 4.0;
         }
         // stereo taps: signs_l = +-+-..., signs_r = ++--...
@@ -403,6 +444,11 @@ impl Reverb {
         let mid = (wl + wr) / 2.0;
         let side = (wl - wr) / 2.0 * self.width;
         let wet = [(mid + side) * 0.9, (mid - side) * 0.9];
+        let slot = (n as i64).rem_euclid(ring) as usize;
+        for ch in 0..2 {
+            self.shim_z[ch] = (1.0 - self.shim_p) * wet[ch] + self.shim_p * self.shim_z[ch];
+            self.shim_buf[ch][slot] = self.shim_z[ch];
+        }
         [(1.0 - self.mix) * x[0] + self.mix * wet[0], (1.0 - self.mix) * x[1] + self.mix * wet[1]]
     }
 }
@@ -555,7 +601,8 @@ pub const FX_DECAY: usize = 3;
 pub const FX_OUTPUT: usize = 4;
 pub const FX_WIDTH: usize = 5;
 pub const FX_THRESHOLD: usize = 6;
-pub const N_FX_PARAMS: usize = 7;
+pub const FX_SHIMMER: usize = 7;
+pub const N_FX_PARAMS: usize = 8;
 
 /// Parse an fx target parameter ("mix", "drive", ...) for an effect type; None if that effect doesn't have it.
 pub fn fx_param(e: &Effect, param: &str) -> Option<usize> {
@@ -566,7 +613,7 @@ pub fn fx_param(e: &Effect, param: &str) -> Option<usize> {
         ("feedback", Effect::Delay { .. } | Effect::Phaser { .. } | Effect::Flanger { .. }) => true,
         ("width", Effect::Widener { .. }) => true,
         ("threshold", Effect::Compressor { .. }) => true,
-        ("decay", Effect::Reverb { .. }) => true,
+        ("decay" | "shimmer", Effect::Reverb { .. }) => true,
         ("output", Effect::Distortion { .. }) => true,
         _ => false,
     };
@@ -577,6 +624,7 @@ pub fn fx_param(e: &Effect, param: &str) -> Option<usize> {
         "output" => FX_OUTPUT,
         "width" => FX_WIDTH,
         "threshold" => FX_THRESHOLD,
+        "shimmer" => FX_SHIMMER,
         _ => FX_DECAY,
     })
 }
@@ -600,7 +648,9 @@ impl Fx {
             Effect::Delay { feedback, mix, .. } | Effect::Phaser { feedback, mix, .. } | Effect::Flanger { feedback, mix, .. } => {
                 (base[FX_MIX], base[FX_FEEDBACK]) = (*mix as f64, *feedback as f64)
             }
-            Effect::Reverb { decay_s, mix, .. } => (base[FX_MIX], base[FX_DECAY]) = (*mix as f64, *decay_s as f64),
+            Effect::Reverb { decay_s, mix, shimmer, .. } => {
+                (base[FX_MIX], base[FX_DECAY], base[FX_SHIMMER]) = (*mix as f64, *decay_s as f64, *shimmer as f64)
+            }
             Effect::Compressor { threshold_db, mix, .. } => (base[FX_MIX], base[FX_THRESHOLD]) = (*mix as f64, *threshold_db as f64),
             Effect::Widener { width, .. } => base[FX_WIDTH] = *width as f64,
         }
@@ -674,7 +724,7 @@ impl Fx {
                     buf: [vec![0.0; len], vec![0.0; len]],
                 })
             }
-            Effect::Reverb { decay_s, size, predelay_ms, damping_hz, width, mix } => {
+            Effect::Reverb { decay_s, size, predelay_ms, damping_hz, width, mix, shimmer, shimmer_semitones } => {
                 let pre = samples(*predelay_ms as f64 / 1000.0, sr);
                 let scale = 0.35 + 1.1 * *size as f64;
                 let lengths: [f64; K] = std::array::from_fn(|i| (FDN_MS[i] * scale * sr / 1000.0).round());
@@ -682,7 +732,20 @@ impl Fx {
                 let max_len = lengths.iter().cloned().fold(0.0, f64::max) as usize;
                 let big_l = max_len + depth + 2;
                 let ring = big_l + 4;
+                let w = SHIM_WINDOW_S * sr;
+                let d0 = lengths.iter().cloned().fold(f64::MAX, f64::min);
+                let lm = lengths.iter().sum::<f64>() / K as f64 / sr;
+                let shim_ring = (d0 + w) as usize + 4;
                 Kind::Reverb(Box::new(Reverb {
+                    shim: *shimmer as f64,
+                    shim_ratio: 2f64.powf(*shimmer_semitones as f64 / 12.0),
+                    shim_w: w,
+                    shim_d0: d0,
+                    shim_lm: lm,
+                    shim_decay: *decay_s as f64,
+                    shim_p: onepole(SHIM_LP_HZ, sr),
+                    shim_z: [0.0; 2],
+                    shim_buf: [vec![0.0; shim_ring], vec![0.0; shim_ring]],
                     pre,
                     pre_buf: [vec![0.0; pre], vec![0.0; pre]],
                     diff: DIFF_MS.iter().map(|ms| Allpass::new(((ms * sr / 1000.0) as usize).max(1))).collect(),
@@ -780,6 +843,8 @@ impl Fx {
                 let decay = (b[FX_DECAY] + d[FX_DECAY]).clamp(0.2, 30.0);
                 let len = r.lengths;
                 r.g = std::array::from_fn(|i| 10f64.powf(-3.0 * len[i] / (sr * decay)));
+                r.shim_decay = decay;
+                r.shim = (b[FX_SHIMMER] + d[FX_SHIMMER]).clamp(0.0, 1.0);
             }
         }
     }

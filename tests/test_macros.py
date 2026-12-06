@@ -17,7 +17,7 @@ def patch(macros, mods, **kw):
     ([{"source": "macro1", "target": "fx1.mix", "amount": 0.2}], [], "define it in 'macros' first"),
     ([{"source": "lfo1", "target": "fx1.mix", "amount": 0.2}], [], "free-running LFOs"),
     ([{"source": "macro1", "target": "fx2.mix", "amount": 0.2}], [{"name": "S"}], "no modulatable parameters"),
-    ([{"source": "macro1", "target": "fx1.drive", "amount": 1}], [{"name": "S"}], "supports ['decay', 'mix']"),
+    ([{"source": "macro1", "target": "fx1.drive", "amount": 1}], [{"name": "S"}], "supports ['decay', 'mix', 'shimmer']"),
 ])
 def test_invalid(mods, macros, msg):
     extra = {"lfos": [{"retrigger": True}]} if mods[0]["source"] == "lfo1" else {}  # per-note: not on effects

@@ -223,6 +223,7 @@ TARGET_UNITS = {
     "fxN.output": "dB, distortion output level (compensate drive); macros or free LFOs",
     "fxN.feedback": "feedback units (0..0.95), delay only; macros or free LFOs",
     "fxN.decay": "seconds, reverb only; macros or free LFOs",
+    "fxN.shimmer": "shimmer amount (0..1), reverb only; macros or free LFOs",
     "fxN.width": "stereo width (0..2), widener only; macros or free LFOs",
     "fxN.threshold": "dB, compressor only; macros or free LFOs",
 }
@@ -234,6 +235,7 @@ FX_TARGETS = {
     "output": ("output_db", {"distortion": (-24.0, 12.0)}),
     "feedback": ("feedback", {"delay": (0.0, 0.95), "phaser": (-0.9, 0.9), "flanger": (-0.95, 0.95)}),
     "decay": ("decay_s", {"reverb": (0.2, 30.0)}),
+    "shimmer": ("shimmer", {"reverb": (0.0, 1.0)}),
     "width": ("width", {"widener": (0.0, 2.0)}),
     "threshold": ("threshold_db", {"compressor": (-60.0, 0.0)}),
 }
@@ -298,6 +300,8 @@ class Reverb(Strict):
     damping_hz: float = Field(6000.0, ge=500, le=20000, description="High frequencies above this decay faster.")
     width: float = Field(1.0, ge=0, le=1)
     mix: float = Field(0.3, ge=0, le=1)
+    shimmer: float = Field(0.0, ge=0, le=1, description="Pitch-shifted feedback: the tail climbs by shimmer_semitones each time round (0 = a plain reverb, 0.5 = a clear halo, 1 = a rising wash).")
+    shimmer_semitones: float = Field(12.0, ge=-24, le=24, description="The shimmer's shift: 12 = an octave up (classic), 7 = a fifth, 19 = an octave and a fifth, -12 = down.")
 
 
 class Phaser(Strict):

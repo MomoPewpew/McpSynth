@@ -213,6 +213,7 @@ default_fn!(white, String, "white".into());
 default_fn!(two_64, f64, 2.0);
 default_fn!(f06_64, f64, 0.6);
 default_fn!(f02_64, f64, 0.2);
+default_fn!(f12_64, f64, 12.0);
 default_fn!(one_64, f64, 1.0);
 default_fn!(f08_64, f64, 0.8);
 default_fn!(g_density, f64, 20.0);
@@ -433,6 +434,10 @@ pub enum Effect {
         width: f64,
         #[serde(default = "f03")]
         mix: f64,
+        #[serde(default)]
+        shimmer: f64,
+        #[serde(default = "f12_64")]
+        shimmer_semitones: f64,
     },
     Phaser {
         #[serde(default = "fx_p_rate")]

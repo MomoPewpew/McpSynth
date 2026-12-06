@@ -211,6 +211,27 @@ def _hadamard(k: int) -> np.ndarray:
     return h / np.sqrt(k)
 
 
+SHIM_WINDOW_S = 0.08
+"""Shimmer pitch shifter: two read heads crossfading across this window."""
+SHIM_LP_HZ = 5000.0
+"""The shimmer feedback is lowpassed here first, so octave-climbing content can't alias back down."""
+SHIM_K = 7.0
+"""Shimmer feedback at shimmer 1 = SHIM_K x mean line length (s) / decay (s): the reverb's loss per pass. Measured,
+the tail runs away above ~9x at every decay and size; 7 is a long, slowly fading wash."""
+
+
+def _shim_taps(t: np.ndarray, ratio: float, W: float, D0: int):
+    """The two read heads of the shifter at absolute samples t: delays (2, n) and crossfade gains (2, n)."""
+    rate = abs(ratio - 1) / W
+    ph = (t * rate) % 1.0
+    ds, gs = [], []
+    for j in (0.0, 0.5):
+        f = (ph + j) % 1.0
+        ds.append(D0 + W * ((1 - f) if ratio > 1 else f))  # up: the head runs toward the present
+        gs.append(np.sin(np.pi * f) ** 2)
+    return np.stack(ds), np.stack(gs)
+
+
 def reverb(e: Reverb, x, sr, tr=None):
     n = x.shape[-1]
     pre = int(e.predelay_ms * sr / 1000 + 0.5)
@@ -237,8 +258,35 @@ def reverb(e: Reverb, x, sr, tr=None):
     y = np.zeros((k, n))       # line outputs
     b, a = _onepole(e.damping_hz, sr)
     zi = np.zeros((k, 1))
+    signs_l = np.tile([1, -1], k // 2)
+    signs_r = np.tile([1, 1, -1, -1], k // 4)
+    shimmer = np.broadcast_to(np.asarray(_p(e, "shimmer", tr), dtype=np.float64), (n,))
+    shim = bool(np.any(shimmer > 0))
+    if shim:  # the shifter reads the wet output at least one block (B samples) back: only computed samples
+        W = SHIM_WINDOW_S * sr
+        ratio = 2 ** (e.shimmer_semitones / 12)
+        sb = np.zeros((2, n))
+        sbl, sal = _onepole(SHIM_LP_HZ, sr)
+        szi = np.zeros((2, 1))
+        lm = float(np.mean(lengths)) / sr
+        fbs = shimmer * SHIM_K * lm / np.broadcast_to(decay, (n,))  # per sample: shimmer and decay may move
     for n0 in range(0, n, B):
         n1 = min(n0 + B, n)
+        if shim:
+            tt = np.arange(n0, n1)
+            ds, gs = _shim_taps(tt.astype(np.float64), ratio, W, B)
+            for c in range(2):
+                acc = np.zeros(n1 - n0)
+                for j in range(2):
+                    pos = tt - ds[j]
+                    i0 = np.floor(pos).astype(np.int64)
+                    fr = pos - i0
+                    ok0, ok1 = i0 >= 0, i0 + 1 >= 0
+                    va = np.where(ok0, sb[c, np.maximum(i0, 0)], 0.0)
+                    vb = np.where(ok1, sb[c, np.maximum(i0 + 1, 0)], 0.0)
+                    acc += gs[j] * (va * (1 - fr) + vb * fr)
+                lo, hi = (0, k // 2) if c == 0 else (k // 2, k)
+                inj[lo:hi, n0:n1] += fbs[n0:n1] * acc
         t = np.arange(n0, n1) / sr
         for i in range(k):
             m = depth * 0.5 * (1 + np.sin(2 * np.pi * (rates[i] * t + phases[i])))
@@ -248,9 +296,12 @@ def reverb(e: Reverb, x, sr, tr=None):
             y[i, n0:n1] = s[i, i0] * (1 - fr) + s[i, i0 + 1] * fr
         damped, zi = signal.lfilter(b, a, y[:, n0:n1], axis=-1, zi=zi)
         s[:, L + n0:L + n1] = inj[:, n0:n1] + H @ (g[:, n0:n1] * damped)
+        if shim:  # this block's wet output, lowpassed, for the shifter
+            bl = signs_l @ y[:, n0:n1] / np.sqrt(k)
+            br = signs_r @ y[:, n0:n1] / np.sqrt(k)
+            bm, bs = (bl + br) / 2, (bl - br) / 2 * e.width
+            sb[:, n0:n1], szi = signal.lfilter(sbl, sal, np.stack([bm + bs, bm - bs]) * 0.9, axis=-1, zi=szi)
 
-    signs_l = np.tile([1, -1], k // 2)
-    signs_r = np.tile([1, 1, -1, -1], k // 4)
     wl = signs_l @ y / np.sqrt(k)
     wr = signs_r @ y / np.sqrt(k)
     mid, side = (wl + wr) / 2, (wl - wr) / 2 * e.width

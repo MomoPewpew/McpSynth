@@ -309,6 +309,7 @@ Targets and the unit of `amount`:
 | `fxN.output` | dB (distortion output level: pair with drive so a *Grit* knob doesn't get louder) |
 | `fxN.feedback` | feedback units (delay, phaser, flanger) |
 | `fxN.decay` | seconds (reverb) |
+| `fxN.shimmer` | shimmer amount 0..1 (reverb) |
 | `fxN.width` | stereo width (widener, 0..2) |
 | `fxN.threshold` | dB (compressor: a *Squash* knob; pair with `fxN.mix` or makeup for level) |
 
@@ -368,6 +369,11 @@ scale another modulation instead of adding to a target:
 - `chorus`: rate_hz 0.4, depth_ms 3, delay_ms 12, voices 1-4, mix 0.4. Width and shimmer.
 - `delay`: time_s or `sync` (e.g. `"1/8d"`, overrides time_s), feedback 0..0.95, ping_pong, tone_hz (darker repeats when lower), mix.
 - `reverb`: decay_s (RT60), size 0..1, predelay_ms, damping_hz, width, mix.
+  - `shimmer` 0..1 (0) + `shimmer_semitones` -24..24 (12): a pitch shifter inside the reverb's feedback, so the
+    tail climbs by that interval each time round: a glassy halo over held chords. Ear-tested on a soft pad with a
+    6 s reverb: 0.3 = a faint sparkle, 0.6 = a clear halo, 0.9 = a long rising wash; all three are useful. 12 =
+    octaves (classic), 7 / 19 = fifths, -12 = a darkening fall. Stable at any decay and size (the feedback is
+    scaled to the reverb's loss per pass). Target `fxN.shimmer` (macros, free LFOs): a *Halo* knob.
 - `phaser`: rate_hz 0.3 or `sync` (one sweep per note length), stages 2/4/6/8/12 (6), center_hz 700, depth 0..1
   (1 = ±2 octaves), feedback -0.9..0.9 (0.4; higher = ringing, vocal notches), mix 0.5 (1 = deepest). Slow (0.1-0.3 Hz)
   on pads and strings; 4+ Hz synced on chords = a pulsing swirl.
