@@ -188,6 +188,61 @@ class GranularOsc(OscBase):
     shape: float = Field(0.0, ge=0, le=1, description="Grain envelope: 0 = smooth (Hann), 1 = percussive (sharp attack, long fade).")
 
 
+MAX_ZONES = 2048
+MAX_LAYERS = 4
+"""A note plays at most this many zones of one sampler at once (the first that match, in list order)."""
+
+
+class SampleZone(Strict):
+    """One sample mapped to a key and velocity range (an SFZ region). Positions are in frames of the sample file."""
+    sample: str = Field(..., pattern=r"^[0-9a-f]{32}$", description="The sample's id in the sample store (from import_sample / import_sfz).")
+    root: float = Field(60.0, ge=-24, le=151, description="The MIDI note the sample sounds at when played back unchanged.")
+    lo_key: int = Field(0, ge=0, le=127)
+    hi_key: int = Field(127, ge=0, le=127)
+    lo_vel: float = Field(0.0, ge=0, le=1)
+    hi_vel: float = Field(1.0, ge=0, le=1)
+    tune_cents: float = Field(0.0, ge=-4800, le=4800)
+    gain_db: float = Field(0.0, ge=-96, le=24)
+    pan: float = Field(0.0, ge=-1, le=1)
+    keytrack: float = Field(1.0, ge=0, le=2, description="1 = the pitch follows the keys; 0 = every key plays the sample at its own pitch (drums).")
+    offset: int = Field(0, ge=0, description="Start this many frames into the sample.")
+    loop: Literal["none", "forward", "sustain"] = Field("none", description="none = play once to the end; forward = loop loop_start..loop_end for as long as the voice sounds; sustain = loop while the key is held, then play on to the end.")
+    loop_start: int = Field(0, ge=0)
+    loop_end: int = Field(0, ge=0, description="First frame after the loop.")
+    rand_lo: float = Field(0.0, ge=0, le=1, description="Random variations: the zone plays when the note's random number (0..1) is in [rand_lo, rand_hi).")
+    rand_hi: float = Field(1.0, ge=0, le=1)
+    seq_length: int = Field(1, ge=1, le=64, description="Round robin: notes cycle through seq_length steps; this zone plays on step seq_position.")
+    seq_position: int = Field(1, ge=1, le=64)
+
+    @model_validator(mode="after")
+    def _ranges(self):
+        if self.lo_key > self.hi_key or self.lo_vel > self.hi_vel or self.rand_lo > self.rand_hi:
+            raise ValueError("zone: lo_key/lo_vel/rand_lo must not exceed hi_key/hi_vel/rand_hi")
+        if self.loop != "none" and self.loop_end <= self.loop_start:
+            raise ValueError("zone: a looping zone needs loop_end > loop_start")
+        if self.seq_position > self.seq_length:
+            raise ValueError("zone: seq_position must be within seq_length")
+        return self
+
+
+class SamplerOsc(OscBase):
+    """Sampler: plays recorded samples, mapped to keys and velocities (zones), through the filters, envelopes and
+    modulation like any oscillator. Samples live in the sample store (import_sample, import_sfz)."""
+    type: Literal["sampler"]
+    instrument: Optional[str] = Field(None, pattern=r"^[0-9a-f]{32}$", description="An imported instrument's zone map in the sample store (from import_sfz). Give this or zones.")
+    zones: Optional[list[SampleZone]] = Field(None, min_length=1, max_length=MAX_ZONES, description="Zones listed here (a few hand-mapped samples). Give this or instrument.")
+
+    @model_validator(mode="after")
+    def _sampler(self):
+        if (self.instrument is None) == (self.zones is None):
+            raise ValueError("sampler: give either instrument (an imported zone map) or zones")
+        if self.unison.voices != 1:
+            raise ValueError("sampler: unison must stay 1 (layer zones instead)")
+        if self.fm_from or self.ring_with or self.sync_to:
+            raise ValueError("sampler: fm_from, ring_with and sync_to aren't available on samplers")
+        return self
+
+
 class NoiseOsc(Strict):
     type: Literal["noise"]
     color: Literal["white", "pink", "brown"] = "white"
@@ -197,7 +252,8 @@ class NoiseOsc(Strict):
     amp_env: Optional[Envelope] = Field(None, description="Own envelope for this oscillator's level (on top of envelopes.amp).")
 
 
-Oscillator = Annotated[Union[VAOsc, WavetableOsc, FMOsc, PhysicalOsc, GranularOsc, NoiseOsc], Field(discriminator="type")]
+Oscillator = Annotated[Union[VAOsc, WavetableOsc, FMOsc, PhysicalOsc, GranularOsc, SamplerOsc, NoiseOsc],
+                       Field(discriminator="type")]
 
 
 # --------------------------------------------------------------------------- filter / env / lfo
@@ -554,12 +610,16 @@ class Patch(Strict):
                     errors.append(f"{where}: filter FM works on ladder and comb filters")
                 elif f.fm_from > len(self.oscillators):
                     errors.append(f"{where}: there are only {len(self.oscillators)} oscillators")
-                elif self.oscillators[f.fm_from - 1].type == "noise":
+                elif self.oscillators[f.fm_from - 1].type in ("noise", "sampler"):
                     errors.append(f"{where}: osc{f.fm_from} is noise; use a va, wavetable or fm oscillator")
         names = [t.name for t in self.wavetables]
         if len(set(names)) < len(names):
             errors.append("wavetables: names must be different")
         for oi, osc in enumerate(self.oscillators):
+            for fld in ("fm_from", "ring_with", "sync_to"):
+                k = getattr(osc, fld, None)
+                if k and k <= len(self.oscillators) and self.oscillators[k - 1].type == "sampler":
+                    errors.append(f"oscillators.{oi}.{fld}: osc{k} is a sampler; samplers can't drive other oscillators")
             if osc.type in ("wavetable", "granular") and osc.table not in WAVETABLES and osc.table not in names:
                 errors.append(f"oscillators.{oi}.table: '{osc.table}' is neither a built-in table ({', '.join(WAVETABLES)}) "
                               + (f"nor one of the patch's wavetables ({', '.join(names)})" if names else "nor defined in the patch's wavetables"))
@@ -681,7 +741,7 @@ class Patch(Strict):
             osc = self.oscillators[n - 1]
             allowed = {"level", "pan"}
             if osc.type != "noise":
-                allowed |= {"pitch"} if osc.type == "physical" else {"pitch", "detune"}
+                allowed |= {"pitch"} if osc.type in ("physical", "sampler") else {"pitch", "detune"}
             if osc.type == "va":
                 allowed.add("pulse_width")
             if osc.type == "wavetable":

@@ -184,6 +184,19 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     every route of that macro except effects. Voices remember the host's voice id; stolen, finished, cut and
     mono-switched voices are reported back (VoiceTerminated) once per id, when no voice with that id sounds.
 
+22. **Sampler (done):** oscillator `sampler`: zones (key / velocity ranges, root, tune, gain, pan, keytrack,
+    offset, loop none / forward / sustain, random variations, round robin; up to 4 layers per note), either inline
+    or as an imported instrument's zone map. Samples and zone maps live in `~/.mcpsynth/samples` named by sha256
+    (first 32 hex digits), so presets stay small; the user chose this over embedding or original paths. WAV only
+    in the store (PCM 8-32 / float, header rate respected: some packs retune by rate); FLAC etc. convert on import
+    through the optional soundfile package. Playback: 4-point Catmull-Rom, unwrapped positions with loops wrapped
+    by fmod, identical arithmetic in both engines (3 golden cases, ~-110 dB). The worker loads samples at compile
+    time (shared between patches and instances by a weak cache); a missing sample drops its zones with a notice.
+    `import_sfz` reads control/global/master/group/region with #define/#include, maps the common opcodes, keeps
+    `max_layers` velocity layers (widened), evaluates locc/hicc at default controller values, and skips release
+    triggers. serde_json now parses floats exactly (float_roundtrip), so note times agree to the sample.
+    Not yet: release-triggered samples, disk streaming (a full 16-layer grand needs GBs of RAM), sample sharing.
+
 ## Next (todo)
 
 - **Granular from samples or live input:** the granular oscillator reads wavetables today; a sample (once the

@@ -27,6 +27,30 @@ _t = np.arange(2048) / 2048
 _IMPORTED = tables.encode_cycles([np.tanh(d * np.sin(2 * np.pi * _t)) + 0.3 * np.sin(6 * np.pi * _t + d)
                                   for d in (1, 3, 9)])
 
+
+def _make_samples() -> dict:
+    """Synthetic samples in a private sample store (both engines read MCPSYNTH_SAMPLE_DIR): stereo 24-bit at
+    44.1 kHz, mono 16-bit at 48 kHz, mono 24-bit at an off-standard 47 kHz."""
+    import tempfile
+    from mcpsynth import samples
+    d = Path(tempfile.mkdtemp(prefix="mcpsynth-golden-samples-"))
+    os.environ["MCPSYNTH_SAMPLE_DIR"] = str(d)
+
+    def tone(sr, secs, f0, chans, decay):
+        t = np.arange(int(sr * secs)) / sr
+        x = sum(np.sin(2 * np.pi * f0 * k * t + 0.3 * k) / k ** 1.3 for k in range(1, 12)) * np.exp(-decay * t) * 0.4
+        return np.stack([x, np.roll(x, 7) * 0.9][:chans])
+    out = {}
+    for name, (sr, secs, f0, ch, dec, bits) in {"a": (44100, 1.5, 220.0, 2, 1.5, 24), "b": (48000, 0.8, 440.0, 1, 0.3, 16),
+                                               "c": (47000, 1.0, 330.0, 1, 3.0, 24)}.items():
+        p = d / f"{name}.wav"
+        p.write_bytes(samples.write_wav_bytes(tone(sr, secs, f0, ch, dec), sr, bits))
+        out[name] = samples.import_file(p)[0]
+    return out
+
+
+SMP = _make_samples()
+
 CASES = {
     "va_saw_unison": ({"oscillators": [{"type": "va", "wave": "saw", **FP, "unison": {"voices": 3, "detune_cents": 20, "spread": 0.7}}]}, "chord"),
     "va_square_tri": ({"oscillators": [{"type": "va", "wave": "square", **FP}, {"type": "va", "wave": "triangle", "semitones": 12, "level_db": -12, **FP}]}, "melody"),
@@ -565,6 +589,36 @@ CASES = {
                           "modulation": [{"source": "slide", "target": "filter1.cutoff", "amount": -2}]},
                          [{"note": 60, "dur": 1.0, "bend": [[0, 0], [1, 1]], "slide": [[0, 0], [0.5, 1]]},
                           {"note": 65, "start": 0.5, "dur": 0.8}]),
+    # sampler: zones by key and velocity, loops, round robin, random layers, off-standard sample rates
+    "sampler_zones": ({"oscillators": [{"type": "sampler", "zones": [
+                           {"sample": SMP["a"], "root": 57, "hi_key": 59, "tune_cents": 12, "pan": -0.3},
+                           {"sample": SMP["b"], "root": 69, "lo_key": 60, "hi_vel": 0.6, "loop": "forward",
+                            "loop_start": 4800, "loop_end": 4800 + 9600, "gain_db": -3},
+                           {"sample": SMP["c"], "root": 64, "lo_key": 60, "lo_vel": 0.6, "offset": 300}]}],
+                       "envelopes": {"amp": {"attack_s": 0.005, "sustain": 1.0, "release_s": 0.3}},
+                       "lfos": [{"shape": "sine", "rate_hz": 5}, {"shape": "triangle", "rate_hz": 0.7}],
+                       "modulation": [{"source": "lfo1", "target": "osc1.pitch", "amount": 0.2},
+                                      {"source": "lfo2", "target": "osc1.pan", "amount": 0.5}],
+                       "filters": [{"type": "lowpass", "cutoff_hz": 6000}]},
+                      [{"note": 50, "dur": 1.0, "vel": 0.9}, {"note": 57, "start": 0.2, "dur": 0.5, "vel": 0.5},
+                       {"note": 64, "start": 0.4, "dur": 1.2, "vel": 0.3}, {"note": 71, "start": 0.6, "dur": 0.8, "vel": 0.9},
+                       {"note": 62, "start": 0.9, "dur": 0.5, "vel": 0.75}]),
+    "sampler_sustain_legato": ({"oscillators": [{"type": "sampler", "semitones": -12, "zones": [
+                                    {"sample": SMP["b"], "root": 69, "loop": "sustain", "loop_start": 1000,
+                                     "loop_end": 1000 + 4363}]}],
+                                "voice": {"mode": "legato", "glide_s": 0.1},
+                                "envelopes": {"amp": {"attack_s": 0.01, "sustain": 1.0, "release_s": 0.6}}},
+                               [{"note": 69, "dur": 1.2}, {"note": 72, "start": 0.5, "dur": 0.4},
+                                {"note": 64, "start": 1.6, "dur": 0.5, "bend": [[0, 0], [0.4, 2]]}]),
+    "sampler_roundrobin": ({"oscillators": [{"type": "sampler", "zones": [
+                                {"sample": SMP["a"], "root": 57, "keytrack": 0, "seq_length": 2, "seq_position": 1},
+                                {"sample": SMP["c"], "root": 64, "keytrack": 0.5, "seq_length": 2, "seq_position": 2,
+                                 "rand_hi": 0.5},
+                                {"sample": SMP["b"], "root": 69, "keytrack": 0.5, "seq_length": 2, "seq_position": 2,
+                                 "rand_lo": 0.5}]}],
+                            "voice": {"chord": [0, 12]},
+                            "envelopes": {"amp": {"attack_s": 0.001, "sustain": 1.0, "release_s": 0.1}}},
+                           [{"note": 40 + 3 * i, "start": 0.15 * i, "dur": 0.12} for i in range(8)]),
     # release velocity: sets the release time at key-up, and moves the filter after it
     "release_velocity_poly": ({"oscillators": [{"type": "va", "wave": "saw", **FP}],
                                "filters": [{"type": "lowpass", "cutoff_hz": 1500}],

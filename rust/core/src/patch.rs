@@ -202,6 +202,15 @@ pub enum Oscillator {
         #[serde(default)]
         shape: f64,
     },
+    Sampler {
+        #[serde(flatten)]
+        common: OscCommon,
+        /// an imported zone map in the sample store, or zones listed here
+        #[serde(default)]
+        instrument: Option<String>,
+        #[serde(default)]
+        zones: Option<Vec<SampleZoneDef>>,
+    },
     Noise {
         #[serde(default = "white")]
         color: String,
@@ -611,6 +620,50 @@ default_fn!(arp_up, String, "up".into());
 default_fn!(arp_rate, String, "1/16".into());
 default_fn!(poly, String, "poly".into());
 default_fn!(f48, f64, 48.0);
+default_fn!(f60_64, f64, 60.0);
+default_fn!(k127, i64, 127);
+default_fn!(loop_none, String, "none".into());
+
+/// One sample mapped to keys and velocities (Python: schema.SampleZone). Positions in frames of the sample file.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct SampleZoneDef {
+    pub sample: String,
+    #[serde(default = "f60_64")]
+    pub root: f64,
+    #[serde(default)]
+    pub lo_key: i64,
+    #[serde(default = "k127")]
+    pub hi_key: i64,
+    #[serde(default)]
+    pub lo_vel: f64,
+    #[serde(default = "one_64")]
+    pub hi_vel: f64,
+    #[serde(default)]
+    pub tune_cents: f64,
+    #[serde(default)]
+    pub gain_db: f64,
+    #[serde(default)]
+    pub pan: f64,
+    #[serde(default = "one_64")]
+    pub keytrack: f64,
+    #[serde(default)]
+    pub offset: u64,
+    #[serde(default = "loop_none")]
+    #[serde(rename = "loop")]
+    pub loop_mode: String,
+    #[serde(default)]
+    pub loop_start: u64,
+    #[serde(default)]
+    pub loop_end: u64,
+    #[serde(default)]
+    pub rand_lo: f64,
+    #[serde(default = "one_64")]
+    pub rand_hi: f64,
+    #[serde(default = "one_i64")]
+    pub seq_length: i64,
+    #[serde(default = "one_i64")]
+    pub seq_position: i64,
+}
 default_fn!(legato, String, "legato".into());
 
 impl Default for Voice {
@@ -809,8 +862,8 @@ mod tests {
 
     #[test]
     fn unknown_types_ask_for_an_update() {
-        let e = Patch::parse(r#"{"oscillators": [{"type": "sampler"}]}"#).unwrap_err();
-        assert!(e.starts_with("uses 'sampler', which needs a newer McpSynth"), "{e}");
+        let e = Patch::parse(r#"{"oscillators": [{"type": "theremin"}]}"#).unwrap_err();
+        assert!(e.starts_with("uses 'theremin', which needs a newer McpSynth"), "{e}");
         let e = Patch::parse(r#"{"oscillators": [{"type": "physical", "exciter": "breath"}]}"#).unwrap_err();
         assert!(e.starts_with("uses 'breath', which needs a newer McpSynth"), "{e}");
         let e = Patch::parse(r#"{"oscillators": 3}"#).unwrap_err();

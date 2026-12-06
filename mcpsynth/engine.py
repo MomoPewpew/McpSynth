@@ -17,7 +17,7 @@ from . import fx as fxmod
 from . import tables
 from .rand import GLOBAL, TAG_LFO, TAG_NOTE_RANDOM, hash_uniform
 from .notes import hz_to_midi, midi_to_hz, to_midi
-from .schema import (Envelope, FMOsc, GranularOsc, LFO, NoiseOsc, Note, Patch, PhysicalOsc, VAOsc, WavetableOsc,
+from .schema import (Envelope, FMOsc, GranularOsc, LFO, NoiseOsc, Note, Patch, PhysicalOsc, SamplerOsc, VAOsc, WavetableOsc,
                      sync_seconds)
 
 SR = int(os.environ.get("MCPSYNTH_SR", "48000"))
@@ -388,6 +388,7 @@ class VoicePlan:
         self.start, self.pitch, self.segs, self.vel, self.note_ord = start, pitch, segs, vel, note_ord
         self.expr = expr  # None, or per sample (pressure, slide, bend semitones): the notes' MPE curves
         self.rel = [0.0] * len(segs)  # per segment: the release_velocity source after its key-up (-1..1)
+        self.keys = [0] * len(segs)  # per segment: the key it was struck on (samplers pick their zones by it)
 
 
 def rel_bipolar(release_vel: float) -> float:
@@ -554,6 +555,7 @@ def _mono_plans(patch: Patch, events: list, tail: int, exmap: dict) -> list[Voic
                     expr[:, s0:s1] = expr_curves(nt, on, c["start"] + np.arange(s0, s1))
         plans.append(VoicePlan(c["start"], pitch, segs, _step(n, segs, c["vel"]), _step(n, segs, c["ord"]), expr))
         plans[-1].rel = list(c["rv"])
+        plans[-1].keys = list(c["keys"])
         return float(pitch[n - 1])
 
     def change_to(t, midi, vel, ordn, retrig, glide):
@@ -564,6 +566,7 @@ def _mono_plans(patch: Patch, events: list, tail: int, exmap: dict) -> list[Voic
                 cur["segs"][-1] = (cur["segs"][-1][0], rel)  # cut short by the retrigger
             cur["segs"].append((rel, None))
             cur["rv"].append(0.0)
+            cur["keys"].append(midi)
             cur["vel"].append(vel)
             cur["ord"].append(ordn)
         cur["changes"].append((rel, kp[midi], glide and v.glide_s > 0, ordn))
@@ -578,7 +581,7 @@ def _mono_plans(patch: Patch, events: list, tail: int, exmap: dict) -> list[Voic
             stack.append((midi, vel, ordn))
             if cur is None:
                 cur = {"start": t, "segs": [], "vel": [], "ord": [], "changes": [], "off": None, "from": last_pitch,
-                       "rv": []}
+                       "rv": [], "keys": []}
                 change_to(t, midi, vel, ordn, True, v.glide_mode == "always")
             elif held:
                 change_to(t, midi, vel, ordn, v.mode == "mono", True)
@@ -639,6 +642,7 @@ def plan_voices(patch: Patch, notes: list[Note], bpm: float = 120.0) -> list[Voi
         if ordn in exmap:
             expr = expr_curves(exmap[ordn][1], t, t + np.arange(n))
         plans.append(VoicePlan(t, np.full(n, kp[midi]), [(0, gate)], np.full(n, vel), np.full(n, ordn), expr))
+        plans[-1].keys = [midi]
         if not patch.arp:
             plans[-1].rel = [rel_bipolar(offs_rv[ordn])]
     return plans
@@ -780,6 +784,10 @@ def render_voice(patch: Patch, plan: VoicePlan, vi: int, global_lfos: list, bpm:
                 bc(2.0 ** np.clip(mods.get(f"{key}.grain", n), -10, 10)), bc(pan), frames_for)
             out[0] += cloud[0] * level
             out[1] += cloud[1] * level
+            continue
+        if isinstance(osc, SamplerOsc):
+            out += sampler_wave(osc, oi, n, segs, plan, patch.seed, note_pitch, osc.semitones + osc.cents / 100,
+                                pitch_mod, pan) * level
             continue
         if isinstance(osc, PhysicalOsc):
             freq = np.broadcast_to(midi_to_hz(base_pitch + pitch_mod), (n,))
@@ -944,6 +952,92 @@ keeps high feedback from flipping between two states (the DX7 trick)."""
 
 TAG_PHYS = 24  # + oscillator index: exciter noise
 TAG_GRAIN = 32  # + oscillator index: grain parameters
+TAG_SAMPLER = 40  # + oscillator index: a note's random number for zone variations
+
+
+def pick_zones(osc: SamplerOsc, key: int, vel: float, u: float, ordn: int) -> list:
+    """The zones a note plays: key, velocity, random number and round-robin step match; the first MAX_LAYERS."""
+    from .schema import MAX_LAYERS
+    out = []
+    for z in sampler_zones(osc):
+        if z.lo_key <= key <= z.hi_key and z.lo_vel <= vel <= z.hi_vel and z.rand_lo <= u < z.rand_hi \
+                and ordn % z.seq_length + 1 == z.seq_position:
+            out.append(z)
+            if len(out) == MAX_LAYERS:
+                break
+    return out
+
+
+def sampler_zones(osc: SamplerOsc):
+    if osc.zones is not None:
+        return osc.zones
+    from . import samples
+    return samples.load_zones(osc.instrument)
+
+
+def zone_loop(z, frames: int) -> tuple:
+    """(mode, start, end) with the loop clipped to the sample; a loop with nothing left in it plays once."""
+    le = min(z.loop_end, frames)
+    if z.loop == "none" or le <= z.loop_start:
+        return "none", 0, 0
+    return z.loop, z.loop_start, le
+
+
+def sampler_wave(osc: SamplerOsc, oi: int, n: int, segs: list, plan, seed: int, note_pitch, offset: float, pitch_mod,
+                 pan) -> np.ndarray:
+    """Stereo sampler output for one voice. Each key-down picks its zones; each zone reads its sample from `offset`
+    at 2^((note - root) x keytrack + tune + pitch mods) x (sample rate / output rate) frames per output sample, with
+    4-point Catmull-Rom interpolation, looping as the zone says. Rust: engine.rs, OscKind::Sampler (same arithmetic)."""
+    from . import samples
+    out = np.zeros((2, n))
+    note_pitch = np.broadcast_to(np.asarray(note_pitch, dtype=np.float64), (n,))
+    pm = np.broadcast_to(np.asarray(pitch_mod, dtype=np.float64), (n,))
+    pan = np.broadcast_to(np.asarray(pan, dtype=np.float64), (n,))
+    for k, (on, off) in enumerate(segs):
+        end = min(segs[k + 1][0] if k + 1 < len(segs) else n, n)
+        if on >= end:
+            continue
+        ordn = int(plan.note_ord[on])
+        u = (float(hash_uniform(seed, TAG_SAMPLER + oi, ordn, 0)[0]) + 1.0) / 2.0
+        for z in pick_zones(osc, plan.keys[k], float(plan.vel[on]), u, ordn):
+            w = samples.load(z.sample)
+            frames = w.data.shape[1]
+            m = end - on
+            rate = w.sr / SR
+            ex = (note_pitch[on:end] - z.root) * z.keytrack + z.tune_cents / 100 + offset + pm[on:end]
+            inc = 2.0 ** (ex / 12) * rate
+            p = np.cumsum(np.concatenate(([float(z.offset)], inc[:-1])))
+            mode, ls, le = zone_loop(z, frames)
+            if mode == "none":
+                mp = p
+            else:
+                wrap = lambda q: np.where(q >= le, ls + np.mod(q - ls, le - ls), q)  # noqa: E731
+                mp = wrap(p)
+                r = min(max(off, on + 1), end) - on
+                if mode == "sustain" and r < m:
+                    # key-up: the loop lets go; play on from where it was
+                    mp[r:] = np.cumsum(np.concatenate(([float(wrap(p[r:r + 1])[0])], inc[r:m - 1])))
+            i0 = np.floor(mp).astype(np.int64)
+            f = mp - i0
+            ys = []
+            for c in range(w.data.shape[0]):
+                x = w.data[c]
+
+                def tap(j):
+                    ok = (j >= 0) & (j < frames)
+                    return np.where(ok, x[np.clip(j, 0, frames - 1)].astype(np.float64), 0.0)
+                xm1, x0, x1, x2 = tap(i0 - 1), tap(i0), tap(i0 + 1), tap(i0 + 2)
+                c1 = 0.5 * (x1 - xm1)
+                c2 = xm1 - 2.5 * x0 + 2.0 * x1 - 0.5 * x2
+                c3 = 0.5 * (x2 - xm1) + 1.5 * (x0 - x1)
+                y = ((c3 * f + c2) * f + c1) * f + x0
+                ys.append(np.where(mp < frames, y, 0.0))
+            yl, yr = ys[0], ys[-1]
+            g = db(z.gain_db)
+            gl, gr = _pan_gains(pan[on:end] + z.pan)
+            out[0, on:end] += yl * g * gl
+            out[1, on:end] += yr * g * gr
+    return out
 MAX_GRAINS = 32
 """Grains sounding at once per voice and oscillator: a grain that would be the 33rd is skipped."""
 GRAIN_GAIN = 1.5

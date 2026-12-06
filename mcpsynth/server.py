@@ -165,6 +165,39 @@ def import_wavetable(path: str, name: str, frame_size: int = 2048, max_frames: i
 
 
 @mcp.tool(structured_output=False)
+def import_sample(path: str, max_seconds: Optional[float] = None) -> str:
+    """Copy an audio file (WAV built in; FLAC/OGG/AIFF need the soundfile package) into the sample store for a
+    sampler oscillator. Returns {"sample": id, "seconds", "sample_rate", "channels", "root_estimate" (a rough MIDI
+    note of its pitch, or null when it has none; trust a note name in the file name over it), "loops" (from the file, frames)}. Use the id in a zone:
+    {"type": "sampler", "zones": [{"sample": id, "root": 60, ...}]}. max_seconds trims (with a fade)."""
+    from . import samples
+    try:
+        h, w = samples.import_file(path, max_seconds=max_seconds)
+    except Exception as e:  # unreadable or unsupported file
+        return json.dumps({"ok": False, "errors": [str(e)]})
+    return json.dumps({"ok": True, "sample": h, "seconds": round(w.data.shape[1] / w.sr, 3), "sample_rate": w.sr,
+                       "channels": w.data.shape[0], "root_estimate": samples.estimate_root(w),
+                       "loops": [list(lp) for lp in w.loops]})
+
+
+@mcp.tool(structured_output=False)
+def import_sfz(path: str, max_layers: Optional[int] = 4, max_seconds: Optional[float] = None,
+               lowest_key: int = 0, highest_key: int = 127) -> str:
+    """Import an SFZ instrument (multi-sampled pianos, drums, anything) into the sample store. Returns
+    {"instrument": id, "zones", "samples", "memory_mb", "keys", "notes", "hints"}; play it with
+    {"type": "sampler", "instrument": id} as an oscillator (filters, envelopes, modulation work as usual).
+    max_layers keeps that many velocity layers (null = all; each costs memory: a grand piano is ~150 MB per layer).
+    max_seconds trims long samples; lowest_key/highest_key keep part of the range. hints: the SFZ's own amp release
+    and velocity tracking, to copy into envelopes.amp.release_s and master.velocity_sensitivity."""
+    from . import sfz
+    try:
+        r = sfz.import_sfz(path, max_layers=max_layers, max_seconds=max_seconds, keys=(lowest_key, highest_key))
+    except Exception as e:  # unreadable SFZ, no playable regions
+        return json.dumps({"ok": False, "errors": [str(e)]})
+    return json.dumps({"ok": True, **r})
+
+
+@mcp.tool(structured_output=False)
 def play(paths: list[str], gap_s: float = 0.6) -> str:
     """Play one or more WAVs on the user's speakers, one after another (never overlapping), so THEY can judge.
     Starting a new playback stops the current one. Tell the user the order, then ask for their opinion."""

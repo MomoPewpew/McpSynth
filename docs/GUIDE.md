@@ -192,6 +192,30 @@ Use `synth_guide(section="schema")` for the exact JSON Schema.
     **Shimmer**: basic table, position 0.15, density 80, grain 150 ms, pitch_spread 12 snapped to fifths,
     pan_spread 1; amp A 0.8, R 2; reverb 6 s, mix 0.4. Sparse random-semitone droplets sound unmusical: keep
     random pitches snapped to octaves/fifths, or small.
+- **sampler**: plays recorded samples, mapped to keys and velocities, through the filters, envelopes and
+  modulation like any oscillator. Samples live in the user's **sample store** (`~/.mcpsynth/samples`, by content
+  id), so presets stay small; a sampler preset only works where its samples are (don't offer it to the community
+  library unless the samples are the user's own to share).
+  - Get samples in: `import_sfz(path)` for an SFZ instrument (multi-sampled pianos, drums, orchestral: returns an
+    `instrument` id, the zone count, `memory_mb`, notes and hints) or `import_sample(path)` for one file (returns a
+    `sample` id, its length, a rough `root_estimate` and any loops in the file). WAV is built in; FLAC/OGG need
+    the `soundfile` Python package. `max_layers` (default 4) keeps that many velocity layers: each costs memory
+    (a grand piano is ~150 MB per layer, held in RAM while the preset is loaded); `max_seconds` trims long tails.
+  - Use: `{"type": "sampler", "instrument": "<id>"}`, or zones listed inline: `"zones": [{"sample": "<id>",
+    "root": 60, "lo_key": 0, "hi_key": 127, "lo_vel": 0, "hi_vel": 1, ...}]`. Zone fields: `root` (MIDI note the
+    sample sounds at), key range `lo_key`/`hi_key`, velocity range `lo_vel`/`hi_vel` (0..1), `tune_cents`,
+    `gain_db`, `pan`, `keytrack` (1 = follows the keys, 0 = one pitch for every key: drums), `offset` (frames to
+    skip), `loop` none | forward | sustain (loop while held, then play on to the end) with `loop_start` /
+    `loop_end` (frames; end = first frame after the loop), random variations `rand_lo`/`rand_hi` (a note plays
+    the zones whose range holds its random number), round robin `seq_length`/`seq_position`. A note plays up to 4
+    matching zones (layers), in list order.
+  - The amp envelope still shapes every note: for natural instruments use attack 0.001, sustain 1, and a release
+    like the SFZ's hint (piano ~0.5-1 s; drums a long release so one-shots ring out). Velocity layers already
+    carry the dynamics, so `master.velocity_sensitivity` 0.2-0.4 (the SFZ's `amp_veltrack` hint) rather than the
+    default. Pitch modulation, bends, glide and filters work; level 0 dB is usually right (samples are recorded
+    hot). Targets: level, pan, pitch. Unison 1; no fm_from, ring_with or sync, and it can't be their source.
+  - Samples play back with 4-point interpolation: transposing far up from a zone's root dulls and aliases a
+    little, so keep zones within a few semitones of their roots (SFZ instruments already are).
 
 ### Oscillator interactions (va, wavetable, fm)
 One oscillator can shape another. The source is always an EARLIER oscillator (by number, from 1), never noise

@@ -9,6 +9,7 @@
 
 use crate::fx::{fx_param, Fx, N_FX_PARAMS};
 use crate::patch::{Body, Envelope, GrainSnap, Material, Oscillator, Patch, PhysExciter, PhysModel};
+use crate::samples::{self, SampleData};
 use crate::tables::{self, NoteTable, NoteTables};
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
@@ -391,6 +392,59 @@ fn env_next(e: &Envelope, scale: [f64; 3], run: &mut EnvRun, t: u64, off: Option
 
 const TAG_PHYS: u64 = 24; // + oscillator index: exciter noise
 const TAG_GRAIN: u64 = 32; // + oscillator index: grain parameters
+const TAG_SAMPLER: u64 = 40; // + oscillator index: a note's random number for zone variations
+/// a note plays at most this many zones of one sampler (Python: schema.MAX_LAYERS)
+const MAX_LAYERS: usize = 4;
+const LOOP_NONE: u8 = 0;
+const LOOP_FORWARD: u8 = 1;
+const LOOP_SUSTAIN: u8 = 2;
+
+/// A sampler zone, compiled (Python: schema.SampleZone, engine.zone_loop).
+struct CZone {
+    data: Arc<SampleData>,
+    root: f64,
+    lo_key: i64,
+    hi_key: i64,
+    lo_vel: f64,
+    hi_vel: f64,
+    /// semitones
+    tune: f64,
+    gain: f64,
+    pan: f64,
+    keytrack: f64,
+    offset: f64,
+    mode: u8,
+    ls: f64,
+    le: f64,
+    rand_lo: f64,
+    rand_hi: f64,
+    seq_len: u64,
+    seq_pos: u64,
+    /// sample rate / output rate
+    rate: f64,
+}
+
+impl CZone {
+    /// A looping zone's read position for an unwrapped position q.
+    #[inline]
+    fn wrap(&self, q: f64) -> f64 {
+        if q >= self.le {
+            self.ls + (q - self.ls) % (self.le - self.ls)
+        } else {
+            q
+        }
+    }
+}
+
+/// A voice's sampler playback: the zones its key-down picked, and where each reads (unwrapped while looping).
+#[derive(Clone, Copy, Default)]
+struct SampState {
+    n: usize,
+    z: [usize; MAX_LAYERS],
+    pos: [f64; MAX_LAYERS],
+    looping: [bool; MAX_LAYERS],
+    live: [bool; MAX_LAYERS],
+}
 /// Grains per voice and oscillator (Python: MAX_GRAINS) and the cloud's level (GRAIN_GAIN).
 const MAX_GRAINS: usize = 32;
 const GRAIN_GAIN: f64 = 1.5;
@@ -905,6 +959,7 @@ enum OscKind {
     Noise { color: NoiseColor, stereo: bool },
     Phys(PhysSpec),
     Granular(GranSpec),
+    Sampler(Arc<Vec<CZone>>),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1225,6 +1280,7 @@ fn parse_target(t: &str) -> Option<usize> {
 /// Build everything the audio thread needs. Allocates; call off the audio thread.
 pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
     let mut oscs = Vec::new();
+    let mut missing: Vec<String> = Vec::new();
     for (oi, osc) in patch.oscillators.iter().take(MAX_OSCS).enumerate() {
         let (common, kind, table_spec) = match osc {
             Oscillator::Va { common, wave, pulse_width } => {
@@ -1354,6 +1410,57 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
                 }),
                 Some((table.clone(), tables::all_positions())),
             ),
+            Oscillator::Sampler { common, instrument, zones } => {
+                // load the samples now (never on the audio thread); a missing one drops its zones, with a notice
+                let zones: Vec<crate::patch::SampleZoneDef> = match (zones, instrument) {
+                    (Some(z), _) => z.clone(),
+                    (None, Some(id)) => samples::load_zones(id).unwrap_or_else(|e| {
+                        missing.push(e);
+                        Vec::new()
+                    }),
+                    (None, None) => Vec::new(),
+                };
+                let mut cz = Vec::with_capacity(zones.len());
+                for z in &zones {
+                    let data = match samples::load(&z.sample) {
+                        Ok(d) => d,
+                        Err(e) => {
+                            if !missing.contains(&e) {
+                                missing.push(e);
+                            }
+                            continue;
+                        }
+                    };
+                    let le = (z.loop_end as usize).min(data.frames);
+                    let looping = z.loop_mode != "none" && le > z.loop_start as usize;
+                    cz.push(CZone {
+                        rate: data.sr / sr as f64,
+                        root: z.root,
+                        lo_key: z.lo_key,
+                        hi_key: z.hi_key,
+                        lo_vel: z.lo_vel,
+                        hi_vel: z.hi_vel,
+                        tune: z.tune_cents / 100.0,
+                        gain: db(z.gain_db),
+                        pan: z.pan,
+                        keytrack: z.keytrack,
+                        offset: z.offset as f64,
+                        mode: match (looping, z.loop_mode.as_str()) {
+                            (false, _) => LOOP_NONE,
+                            (true, "sustain") => LOOP_SUSTAIN,
+                            _ => LOOP_FORWARD,
+                        },
+                        ls: if looping { z.loop_start as f64 } else { 0.0 },
+                        le: if looping { le as f64 } else { 0.0 },
+                        rand_lo: z.rand_lo,
+                        rand_hi: z.rand_hi,
+                        seq_len: z.seq_length.max(1) as u64,
+                        seq_pos: z.seq_position.max(1) as u64,
+                        data,
+                    });
+                }
+                (common, OscKind::Sampler(Arc::new(cz)), None)
+            }
             Oscillator::Noise { color, level_db, pan, stereo, amp_env } => {
                 let c = match color.as_str() {
                     "pink" => NoiseColor::Pink,
@@ -1388,7 +1495,7 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
                 continue;
             }
         };
-        let phys = matches!(kind, OscKind::Phys(_) | OscKind::Granular(_)); // one voice, no phase to modulate
+        let phys = matches!(kind, OscKind::Phys(_) | OscKind::Granular(_) | OscKind::Sampler(_)); // one voice, no phase
         let u = if phys { 1 } else { (common.unison.voices as usize).clamp(1, MAX_UNISON) };
         let mut detunes = [0.0; MAX_UNISON];
         let mut spreads = [0.0; MAX_UNISON];
@@ -1463,13 +1570,13 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
         if let Some(k) = oscs[i].sync_to {
             if !matches!(oscs[i].kind, OscKind::Table { .. })
                 || oscs[k].sync_to.is_some()
-                || matches!(oscs[k].kind, OscKind::Noise { .. } | OscKind::Phys(_) | OscKind::Granular(_))
+                || matches!(oscs[k].kind, OscKind::Noise { .. } | OscKind::Phys(_) | OscKind::Granular(_) | OscKind::Sampler(_))
             {
                 oscs[i].sync_to = None;
             }
         }
         for src in [oscs[i].fm_from, oscs[i].ring_with].into_iter().flatten() {
-            if matches!(oscs[src].kind, OscKind::Noise { .. } | OscKind::Granular(_)) {
+            if matches!(oscs[src].kind, OscKind::Noise { .. } | OscKind::Granular(_) | OscKind::Sampler(_)) {
                 oscs[i].fm_from = oscs[i].fm_from.filter(|&k| k != src);
                 oscs[i].ring_with = oscs[i].ring_with.filter(|&k| k != src);
             }
@@ -1580,7 +1687,8 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
     }
 
     let v = &patch.voice;
-    let unsupported = patch.unsupported();
+    let mut unsupported = patch.unsupported();
+    unsupported.append(&mut missing);
     let any_retrig_rate = lfos.iter().enumerate().any(|(i, l)| l.retrigger && modded[T_LFO_RATE + i]);
     let arp = patch.arp.as_ref().map(|a| CompiledArp {
         mode: match a.mode.as_str() {
@@ -1815,6 +1923,7 @@ struct Voice {
     brown: [[f32; 2]; MAX_OSCS],
     phys: [PhysState; MAX_OSCS],
     grains: [GranState; MAX_OSCS],
+    samp: [SampState; MAX_OSCS],
     filters: [FilterState; MAX_FILTERS],
 }
 
@@ -1858,6 +1967,7 @@ impl Default for Voice {
             brown: [[0.0; 2]; MAX_OSCS],
             phys: [PhysState::default(); MAX_OSCS],
             grains: [GranState::default(); MAX_OSCS],
+            samp: [SampState::default(); MAX_OSCS],
             filters: [FilterState::default(); MAX_FILTERS],
         }
     }
@@ -3146,6 +3256,75 @@ impl Synth {
                                 };
                                 l += s * gl;
                                 r += s * gr;
+                            }
+                        }
+                        OscKind::Sampler(zones) => {
+                            // recorded samples (Python: sampler_wave, same arithmetic)
+                            let st = &mut v.samp[oi];
+                            if trel == 0 {
+                                // key-down: the zones this key, velocity, random number and round-robin step pick
+                                let u = (hash_uniform(seed, TAG_SAMPLER + oi as u64, v.ord, 0) + 1.0) / 2.0;
+                                let key = v.note as i64;
+                                st.n = 0;
+                                for (zi, z) in zones.iter().enumerate() {
+                                    if z.lo_key <= key
+                                        && key <= z.hi_key
+                                        && z.lo_vel <= v.vel
+                                        && v.vel <= z.hi_vel
+                                        && z.rand_lo <= u
+                                        && u < z.rand_hi
+                                        && v.ord % z.seq_len + 1 == z.seq_pos
+                                    {
+                                        st.z[st.n] = zi;
+                                        st.pos[st.n] = z.offset;
+                                        st.looping[st.n] = z.mode != LOOP_NONE;
+                                        st.live[st.n] = true;
+                                        st.n += 1;
+                                        if st.n == MAX_LAYERS {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            let note = osc.fixed_midi.unwrap_or(pitch);
+                            let pm = tg[T_PITCH] + bend + tg[to + O_PITCH];
+                            let released = offrel == Some(trel);
+                            for j in 0..st.n {
+                                if !st.live[j] {
+                                    continue;
+                                }
+                                let z = &zones[st.z[j]];
+                                if released && z.mode == LOOP_SUSTAIN && st.looping[j] {
+                                    // key-up: the loop lets go; play on from where it was
+                                    st.pos[j] = z.wrap(st.pos[j]);
+                                    st.looping[j] = false;
+                                }
+                                let m = if st.looping[j] { z.wrap(st.pos[j]) } else { st.pos[j] };
+                                let d = &z.data;
+                                if m >= d.frames as f64 {
+                                    st.live[j] = false;
+                                    continue;
+                                }
+                                let i0 = m.floor();
+                                let f = m - i0;
+                                let i0 = i0 as i64;
+                                let mut y = [0.0f64; 2];
+                                for (c, x) in d.ch.iter().enumerate() {
+                                    let tap = |k: i64| if k >= 0 && (k as usize) < d.frames { x[k as usize] as f64 } else { 0.0 };
+                                    let (xm1, x0, x1, x2) = (tap(i0 - 1), tap(i0), tap(i0 + 1), tap(i0 + 2));
+                                    let c1 = 0.5 * (x1 - xm1);
+                                    let c2 = xm1 - 2.5 * x0 + 2.0 * x1 - 0.5 * x2;
+                                    let c3 = 0.5 * (x2 - xm1) + 1.5 * (x0 - x1);
+                                    y[c] = ((c3 * f + c2) * f + c1) * f + x0;
+                                }
+                                if d.ch.len() == 1 {
+                                    y[1] = y[0];
+                                }
+                                let ex = (note - z.root) * z.keytrack + z.tune + osc.offset + pm;
+                                st.pos[j] += 2f64.powf(ex / 12.0) * z.rate;
+                                let (gl, gr) = pan_gains(pan + z.pan);
+                                l += y[0] * z.gain * gl * level;
+                                r += y[1] * z.gain * gr * level;
                             }
                         }
                         OscKind::Granular(gs) => {
