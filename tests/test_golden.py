@@ -269,6 +269,25 @@ CASES = {
                                  "modulation": [{"source": "lfo1", "target": "filter1.vowel", "amount": 0.4},
                                                 {"source": "lfo2", "target": "filter_mix", "amount": 0.3},
                                                 {"source": "key", "target": "filter1.cutoff", "amount": 0.3}]}, "chord"),
+
+    # ---- more effects
+    "fx_phaser_flanger": ({"oscillators": [{"type": "va", "wave": "saw", **FP, "unison": {"voices": 2, "detune_cents": 8}}],
+                           "fx": [{"type": "phaser", "rate_hz": 0.7, "stages": 8, "feedback": 0.6, "mix": 0.8},
+                                  {"type": "flanger", "sync": "1/2", "delay_ms": 1.5, "depth_ms": 3, "feedback": -0.7}]}, "chord"),
+    "fx_dynamics": ({"oscillators": [{"type": "va", "wave": "square", **FP}],
+                     "envelopes": {"amp": {"attack_s": 0.001, "decay_s": 0.25, "sustain": 0.3, "release_s": 0.2}},
+                     "fx": [{"type": "compressor", "threshold_db": -24, "ratio": 5, "attack_ms": 15, "release_ms": 120, "makeup_db": 8, "mix": 0.8},
+                            {"type": "widener", "width": 1.8, "mono_below_hz": 150},
+                            {"type": "compressor", "mode": "limiter", "threshold_db": -6, "attack_ms": 0.5, "release_ms": 50, "knee_db": 0}]}, "plucks"),
+    "macros_fx_new": ({"oscillators": [{"type": "va", "wave": "saw", **FP}],
+                       "macros": [{"name": "Motion", "value": 0.7}, {"name": "Squash", "value": 0.4}],
+                       "fx": [{"type": "phaser", "feedback": 0.2}, {"type": "flanger", "feedback": 0.1},
+                              {"type": "compressor", "threshold_db": -10}, {"type": "widener", "width": 1}],
+                       "modulation": [{"source": "macro1", "target": "fx1.feedback", "amount": 0.5},
+                                      {"source": "macro1", "target": "fx2.feedback", "amount": -0.8},
+                                      {"source": "macro1", "target": "fx4.width", "amount": 0.8},
+                                      {"source": "macro2", "target": "fx3.threshold", "amount": -20},
+                                      {"source": "macro2", "target": "fx3.mix", "amount": -0.3}]}, "melody"),
 }
 
 

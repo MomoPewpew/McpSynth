@@ -59,8 +59,8 @@ in a sentence or two how it got there.
   aftertouch as modulation sources the agent wires per sound (vibrato on the wheel for leads, filter swells on
   pressure for pads…).
 - **Voices**: polyphonic, mono or legato, with glide.
-- **Effects**: EQ; distortion (soft, hard, fold, bitcrush; oversampled); chorus; tempo-synced delay with ping-pong;
-  a lush 16-line reverb.
+- **Effects**: EQ; distortion (soft, hard, fold, bitcrush; oversampled); chorus; phaser; flanger; tempo-synced
+  delay with ping-pong; a lush 16-line reverb; compressor/limiter; stereo widener.
 - **Lightweight**: a typical voice uses about 0.3% of one CPU core.
 
 Patches are plain JSON in physical units (Hz, seconds, dB, semitones). The full format is the agent's manual,

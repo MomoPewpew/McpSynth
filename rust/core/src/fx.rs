@@ -407,6 +407,132 @@ impl Reverb {
     }
 }
 
+// ------------------------------------------------------------------ phaser, flanger
+
+const PHASER_MAX_STAGES: usize = 12;
+const FLANGER_MAX_MS: f64 = 22.0; // delay_ms <= 10 + depth_ms <= 10, plus margin
+
+fn sweep_rate(rate: f64, sync_beats: Option<f64>, bpm: f64) -> f64 {
+    sync_beats.map_or(rate, |b| bpm / (b * 60.0))
+}
+
+struct Phaser {
+    rate: f64,
+    sync_beats: Option<f64>,
+    stages: usize,
+    center: f64,
+    depth: f64,
+    feedback: f64,
+    mix: f64,
+    zx: [[f64; PHASER_MAX_STAGES]; 2],
+    zy: [[f64; PHASER_MAX_STAGES]; 2],
+    last: [f64; 2],
+}
+
+impl Phaser {
+    fn process(&mut self, x: [f64; 2], n: u64, sr: f64, bpm: f64) -> [f64; 2] {
+        let t = n as f64 / sr;
+        let rate = sweep_rate(self.rate, self.sync_beats, bpm);
+        let mut out = [0.0; 2];
+        for ch in 0..2 {
+            let fc = (self.center * 2f64.powf(2.0 * self.depth * (TAU * (rate * t + 0.25 * ch as f64)).sin())).min(0.45 * sr);
+            let k = (std::f64::consts::PI * fc / sr).tan();
+            let a = (k - 1.0) / (k + 1.0);
+            let mut u = x[ch] + self.feedback * self.last[ch];
+            for s in 0..self.stages {
+                let y = a * u + self.zx[ch][s] - a * self.zy[ch][s];
+                self.zx[ch][s] = u;
+                self.zy[ch][s] = y;
+                u = y;
+            }
+            self.last[ch] = u;
+            out[ch] = x[ch] * (1.0 - self.mix / 2.0) + u * (self.mix / 2.0);
+        }
+        out
+    }
+}
+
+struct Flanger {
+    rate: f64,
+    sync_beats: Option<f64>,
+    delay_ms: f64,
+    depth_ms: f64,
+    feedback: f64,
+    mix: f64,
+    buf: [Vec<f64>; 2],
+}
+
+impl Flanger {
+    fn process(&mut self, x: [f64; 2], n: u64, sr: f64, bpm: f64) -> [f64; 2] {
+        let len = self.buf[0].len() as u64;
+        let t = n as f64 / sr;
+        let rate = sweep_rate(self.rate, self.sync_beats, bpm);
+        let mut out = [0.0; 2];
+        for ch in 0..2 {
+            let d = (self.delay_ms + self.depth_ms * 0.5 * (1.0 + (TAU * (rate * t + 0.25 * ch as f64)).sin())) * sr / 1000.0;
+            let p = n as f64 - d;
+            let j = p.floor();
+            let fr = p - j;
+            let get = |i: f64| if i >= 0.0 { self.buf[ch][(i as u64 % len) as usize] } else { 0.0 };
+            let (a, b) = (get(j), get(j + 1.0));
+            let y = a + (b - a) * fr;
+            self.buf[ch][(n % len) as usize] = x[ch] + self.feedback * y;
+            out[ch] = x[ch] * (1.0 - self.mix / 2.0) + y * (self.mix / 2.0);
+        }
+        out
+    }
+}
+
+// ------------------------------------------------------------------ dynamics, width
+
+struct Compressor {
+    att: f64,
+    rel: f64,
+    slope: f64,
+    threshold: f64,
+    knee: f64,
+    makeup: f64,
+    mix: f64,
+    g: f64,
+}
+
+impl Compressor {
+    fn process(&mut self, x: [f64; 2]) -> [f64; 2] {
+        let peak = x[0].abs().max(x[1].abs());
+        let over = 20.0 * peak.max(1e-9).log10() - self.threshold;
+        let gr = if 2.0 * over < -self.knee {
+            0.0
+        } else if self.knee > 0.0 && 2.0 * over.abs() <= self.knee {
+            self.slope * (over + self.knee / 2.0).powi(2) / (2.0 * self.knee)
+        } else {
+            self.slope * over
+        };
+        self.g = if gr < self.g { self.att * self.g + (1.0 - self.att) * gr } else { self.rel * self.g + (1.0 - self.rel) * gr };
+        let gain = 10f64.powf((self.g + self.makeup) / 20.0);
+        [x[0] * (1.0 - self.mix) + x[0] * gain * self.mix, x[1] * (1.0 - self.mix) + x[1] * gain * self.mix]
+    }
+}
+
+struct Widener {
+    width: f64,
+    /// one-pole lowpass coefficient for the side signal's low end (None = full-range side)
+    p: Option<f64>,
+    lp: f64,
+}
+
+impl Widener {
+    fn process(&mut self, x: [f64; 2]) -> [f64; 2] {
+        let mid = (x[0] + x[1]) / 2.0;
+        let mut side = (x[0] - x[1]) / 2.0;
+        if let Some(p) = self.p {
+            self.lp = (1.0 - p) * side + p * self.lp;
+            side -= self.lp;
+        }
+        side *= self.width;
+        [mid + side, mid - side]
+    }
+}
+
 // ------------------------------------------------------------------ chain
 
 enum Kind {
@@ -415,6 +541,10 @@ enum Kind {
     Chorus(Chorus),
     Delay(Delay),
     Reverb(Box<Reverb>),
+    Phaser(Box<Phaser>),
+    Flanger(Flanger),
+    Compressor(Compressor),
+    Widener(Widener),
 }
 
 /// Effect parameters macros can move (Python `FX_TARGETS`): index into `Fx::modulate`'s deltas.
@@ -423,15 +553,19 @@ pub const FX_DRIVE: usize = 1;
 pub const FX_FEEDBACK: usize = 2;
 pub const FX_DECAY: usize = 3;
 pub const FX_OUTPUT: usize = 4;
-pub const N_FX_PARAMS: usize = 5;
+pub const FX_WIDTH: usize = 5;
+pub const FX_THRESHOLD: usize = 6;
+pub const N_FX_PARAMS: usize = 7;
 
 /// Parse an fx target parameter ("mix", "drive", ...) for an effect type; None if that effect doesn't have it.
 pub fn fx_param(e: &Effect, param: &str) -> Option<usize> {
     let ok = match (param, e) {
-        ("mix", Effect::Eq { .. }) => false,
+        ("mix", Effect::Eq { .. } | Effect::Widener { .. }) => false,
         ("mix", _) => true,
         ("drive", Effect::Distortion { .. }) => true,
-        ("feedback", Effect::Delay { .. }) => true,
+        ("feedback", Effect::Delay { .. } | Effect::Phaser { .. } | Effect::Flanger { .. }) => true,
+        ("width", Effect::Widener { .. }) => true,
+        ("threshold", Effect::Compressor { .. }) => true,
         ("decay", Effect::Reverb { .. }) => true,
         ("output", Effect::Distortion { .. }) => true,
         _ => false,
@@ -441,6 +575,8 @@ pub fn fx_param(e: &Effect, param: &str) -> Option<usize> {
         "drive" => FX_DRIVE,
         "feedback" => FX_FEEDBACK,
         "output" => FX_OUTPUT,
+        "width" => FX_WIDTH,
+        "threshold" => FX_THRESHOLD,
         _ => FX_DECAY,
     })
 }
@@ -454,13 +590,20 @@ pub struct Fx {
 
 impl Fx {
     pub fn new(e: &Effect, sr: f64) -> Self {
-        let base = match e {
-            Effect::Eq { .. } => [0.0; N_FX_PARAMS],
-            Effect::Distortion { drive_db, mix, output_db, .. } => [*mix as f64, *drive_db as f64, 0.0, 0.0, *output_db as f64],
-            Effect::Chorus { mix, .. } => [*mix as f64, 0.0, 0.0, 0.0, 0.0],
-            Effect::Delay { feedback, mix, .. } => [*mix as f64, 0.0, *feedback as f64, 0.0, 0.0],
-            Effect::Reverb { decay_s, mix, .. } => [*mix as f64, 0.0, 0.0, *decay_s as f64, 0.0],
-        };
+        let mut base = [0.0; N_FX_PARAMS];
+        match e {
+            Effect::Eq { .. } => {}
+            Effect::Distortion { drive_db, mix, output_db, .. } => {
+                (base[FX_MIX], base[FX_DRIVE], base[FX_OUTPUT]) = (*mix as f64, *drive_db as f64, *output_db as f64)
+            }
+            Effect::Chorus { mix, .. } => base[FX_MIX] = *mix as f64,
+            Effect::Delay { feedback, mix, .. } | Effect::Phaser { feedback, mix, .. } | Effect::Flanger { feedback, mix, .. } => {
+                (base[FX_MIX], base[FX_FEEDBACK]) = (*mix as f64, *feedback as f64)
+            }
+            Effect::Reverb { decay_s, mix, .. } => (base[FX_MIX], base[FX_DECAY]) = (*mix as f64, *decay_s as f64),
+            Effect::Compressor { threshold_db, mix, .. } => (base[FX_MIX], base[FX_THRESHOLD]) = (*mix as f64, *threshold_db as f64),
+            Effect::Widener { width, .. } => base[FX_WIDTH] = *width as f64,
+        }
         let kind = match e {
             Effect::Eq { low_cut_hz, high_cut_hz, low_shelf_db, high_shelf_db } => {
                 let mut stages = [None; 4];
@@ -557,6 +700,47 @@ impl Fx {
                     mix: *mix as f64,
                 }))
             }
+            Effect::Phaser { rate_hz, sync, stages, center_hz, depth, feedback, mix } => Kind::Phaser(Box::new(Phaser {
+                rate: *rate_hz as f64,
+                sync_beats: sync.as_deref().and_then(crate::engine::sync_beats),
+                stages: (*stages as usize).clamp(1, PHASER_MAX_STAGES),
+                center: *center_hz as f64,
+                depth: *depth as f64,
+                feedback: *feedback as f64,
+                mix: *mix as f64,
+                zx: [[0.0; PHASER_MAX_STAGES]; 2],
+                zy: [[0.0; PHASER_MAX_STAGES]; 2],
+                last: [0.0; 2],
+            })),
+            Effect::Flanger { rate_hz, sync, delay_ms, depth_ms, feedback, mix } => {
+                let len = (FLANGER_MAX_MS / 1000.0 * sr) as usize + 4;
+                Kind::Flanger(Flanger {
+                    rate: *rate_hz as f64,
+                    sync_beats: sync.as_deref().and_then(crate::engine::sync_beats),
+                    delay_ms: (*delay_ms as f64).clamp(0.5, 10.0),
+                    depth_ms: (*depth_ms as f64).clamp(0.0, 10.0),
+                    feedback: *feedback as f64,
+                    mix: *mix as f64,
+                    buf: [vec![0.0; len], vec![0.0; len]],
+                })
+            }
+            Effect::Compressor { mode, threshold_db, ratio, attack_ms, release_ms, knee_db, makeup_db, mix } => {
+                Kind::Compressor(Compressor {
+                    att: (-1.0 / (*attack_ms as f64 / 1000.0 * sr)).exp(),
+                    rel: (-1.0 / (*release_ms as f64 / 1000.0 * sr)).exp(),
+                    slope: if mode == "limiter" { -1.0 } else { 1.0 / (*ratio as f64).max(1.0) - 1.0 },
+                    threshold: *threshold_db as f64,
+                    knee: *knee_db as f64,
+                    makeup: *makeup_db as f64,
+                    mix: *mix as f64,
+                    g: 0.0,
+                })
+            }
+            Effect::Widener { width, mono_below_hz } => Kind::Widener(Widener {
+                width: *width as f64,
+                p: (*mono_below_hz > 0.0).then(|| onepole(*mono_below_hz as f64, sr)),
+                lp: 0.0,
+            }),
         };
         Self { kind, base }
     }
@@ -578,6 +762,19 @@ impl Fx {
                 x.mix = mix;
                 x.feedback = (b[FX_FEEDBACK] + d[FX_FEEDBACK]).clamp(0.0, 0.95);
             }
+            Kind::Phaser(x) => {
+                x.mix = mix;
+                x.feedback = (b[FX_FEEDBACK] + d[FX_FEEDBACK]).clamp(-0.9, 0.9);
+            }
+            Kind::Flanger(x) => {
+                x.mix = mix;
+                x.feedback = (b[FX_FEEDBACK] + d[FX_FEEDBACK]).clamp(-0.95, 0.95);
+            }
+            Kind::Compressor(x) => {
+                x.mix = mix;
+                x.threshold = (b[FX_THRESHOLD] + d[FX_THRESHOLD]).clamp(-60.0, 0.0);
+            }
+            Kind::Widener(x) => x.width = (b[FX_WIDTH] + d[FX_WIDTH]).clamp(0.0, 2.0),
             Kind::Reverb(r) => {
                 r.mix = mix;
                 let decay = (b[FX_DECAY] + d[FX_DECAY]).clamp(0.2, 30.0);
@@ -602,6 +799,10 @@ impl Fx {
             Kind::Chorus(c) => c.process(x, n, sr),
             Kind::Delay(d) => d.process(x, n, sr, bpm),
             Kind::Reverb(r) => r.process(x, n, sr),
+            Kind::Phaser(p) => p.process(x, n, sr, bpm),
+            Kind::Flanger(f) => f.process(x, n, sr, bpm),
+            Kind::Compressor(c) => c.process(x),
+            Kind::Widener(w) => w.process(x),
         }
     }
 }

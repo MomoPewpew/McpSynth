@@ -175,15 +175,19 @@ TARGET_UNITS = {
     "fxN.output": "dB, distortion output level (compensate drive); macro sources only",
     "fxN.feedback": "feedback units (0..0.95), delay only; macro sources only",
     "fxN.decay": "seconds, reverb only; macro sources only",
+    "fxN.width": "stereo width (0..2), widener only; macro sources only",
+    "fxN.threshold": "dB, compressor only; macro sources only",
 }
 
 # fx target param -> (effect field, effect types that have it, lowest, highest)
 FX_TARGETS = {
-    "mix": ("mix", ("distortion", "chorus", "delay", "reverb"), 0.0, 1.0),
-    "drive": ("drive_db", ("distortion",), 0.0, 48.0),
-    "output": ("output_db", ("distortion",), -24.0, 12.0),
-    "feedback": ("feedback", ("delay",), 0.0, 0.95),
-    "decay": ("decay_s", ("reverb",), 0.2, 30.0),
+    "mix": ("mix", {t: (0.0, 1.0) for t in ("distortion", "chorus", "delay", "reverb", "phaser", "flanger", "compressor")}),
+    "drive": ("drive_db", {"distortion": (0.0, 48.0)}),
+    "output": ("output_db", {"distortion": (-24.0, 12.0)}),
+    "feedback": ("feedback", {"delay": (0.0, 0.95), "phaser": (-0.9, 0.9), "flanger": (-0.95, 0.95)}),
+    "decay": ("decay_s", {"reverb": (0.2, 30.0)}),
+    "width": ("width", {"widener": (0.0, 2.0)}),
+    "threshold": ("threshold_db", {"compressor": (-60.0, 0.0)}),
 }
 
 
@@ -248,7 +252,50 @@ class Reverb(Strict):
     mix: float = Field(0.3, ge=0, le=1)
 
 
-Effect = Annotated[Union[EQ, Distortion, Chorus, Delay, Reverb], Field(discriminator="type")]
+class Phaser(Strict):
+    """Swept all-pass notches: a moving, hollow whoosh. Stereo (the right channel sweeps a quarter cycle later)."""
+    type: Literal["phaser"]
+    rate_hz: float = Field(0.3, ge=0.01, le=10)
+    sync: Optional[str] = Field(None, pattern=SYNC_PATTERN, description="Overrides rate_hz: one sweep per note length. " + SYNC_HELP)
+    stages: Literal[2, 4, 6, 8, 12] = Field(6, description="All-pass stages: half as many notches. More = deeper, more vocal.")
+    center_hz: float = Field(700.0, ge=100, le=4000, description="Middle of the sweep.")
+    depth: float = Field(0.7, ge=0, le=1, description="Sweep width: 1 = +-2 octaves around center_hz.")
+    feedback: float = Field(0.4, ge=-0.9, le=0.9, description="Sharper, ringing notches (negative = different notch spacing).")
+    mix: float = Field(0.5, ge=0, le=1, description="1 = deepest notches.")
+
+
+class Flanger(Strict):
+    """A short swept delay with feedback: the jet-plane comb."""
+    type: Literal["flanger"]
+    rate_hz: float = Field(0.2, ge=0.01, le=10)
+    sync: Optional[str] = Field(None, pattern=SYNC_PATTERN, description="Overrides rate_hz: one sweep per note length. " + SYNC_HELP)
+    delay_ms: float = Field(2.0, ge=0.5, le=10)
+    depth_ms: float = Field(1.5, ge=0, le=10)
+    feedback: float = Field(0.5, ge=-0.95, le=0.95, description="Resonance of the comb; negative = hollower.")
+    mix: float = Field(0.5, ge=0, le=1, description="1 = deepest comb.")
+
+
+class Compressor(Strict):
+    """Evens out the level (stereo-linked). As the last effect with mode 'limiter' it catches peaks."""
+    type: Literal["compressor"]
+    mode: Literal["compressor", "limiter"] = Field("compressor", description="limiter: infinite ratio (nothing passes threshold for long).")
+    threshold_db: float = Field(-18.0, ge=-60, le=0)
+    ratio: float = Field(4.0, ge=1, le=20)
+    attack_ms: float = Field(10.0, ge=0.1, le=200, description="Slow attack (20-50 ms) lets the transient through: punch.")
+    release_ms: float = Field(150.0, ge=5, le=2000)
+    knee_db: float = Field(6.0, ge=0, le=24)
+    makeup_db: float = Field(0.0, ge=-12, le=24, description="Gain after compression (compression makes it quieter).")
+    mix: float = Field(1.0, ge=0, le=1, description="< 1 = parallel compression: keeps the transients.")
+
+
+class Widener(Strict):
+    """Mid/side width. Keep bass centered with mono_below_hz."""
+    type: Literal["widener"]
+    width: float = Field(1.5, ge=0, le=2, description="0 = mono, 1 = unchanged, 2 = very wide.")
+    mono_below_hz: float = Field(0.0, ge=0, le=500, description="Side signal below this is removed (0 = off; 120-200 keeps bass mono).")
+
+
+Effect = Annotated[Union[EQ, Distortion, Chorus, Delay, Reverb, Phaser, Flanger, Compressor, Widener], Field(discriminator="type")]
 
 
 # --------------------------------------------------------------------------- patch
@@ -420,7 +467,7 @@ class Patch(Strict):
             if not 1 <= n <= len(self.fx):
                 return f"'{t}': there are only {len(self.fx)} effects"
             kind = self.fx[n - 1].type
-            allowed = sorted(k for k, (_, types, _, _) in FX_TARGETS.items() if kind in types)
+            allowed = sorted(k for k, (_, types) in FX_TARGETS.items() if kind in types)
             if param not in allowed:
                 return f"'{t}': {kind} supports {allowed}" if allowed else f"'{t}': {kind} has no modulatable parameters"
             return None
@@ -435,9 +482,10 @@ class Patch(Strict):
         out = []
         for i, e in enumerate(self.fx):
             upd = {}
-            for param, (field, types, lo, hi) in FX_TARGETS.items():
+            for param, (field, types) in FX_TARGETS.items():
                 if e.type not in types:
                     continue
+                lo, hi = types[e.type]
                 d = sum(m.amount * vals[m.source] * (vals[m.via] if m.via else 1.0)
                         for m in self.modulation if m.target == f"fx{i + 1}.{param}")
                 if d:

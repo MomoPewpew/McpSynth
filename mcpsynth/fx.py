@@ -7,7 +7,7 @@ import math
 import numpy as np
 from scipy import signal
 
-from .schema import EQ, Chorus, Delay, Distortion, Reverb, sync_seconds
+from .schema import EQ, Chorus, Compressor, Delay, Distortion, Flanger, Phaser, Reverb, Widener, sync_seconds
 
 
 def delay_time(e: Delay, bpm: float) -> float:
@@ -23,8 +23,10 @@ def tail_seconds(effects, bpm: float = 120.0) -> float:
             t += delay_time(e, bpm) * (1 + math.log(1e-4) / math.log(e.feedback))
         elif isinstance(e, Delay):
             t += delay_time(e, bpm)
-        elif isinstance(e, Chorus):
+        elif isinstance(e, (Chorus, Phaser)):
             t += 0.05
+        elif isinstance(e, Flanger):
+            t += 0.02 + 0.03 * abs(e.feedback) / (1 - abs(e.feedback))
     return min(t, 30.0)
 
 
@@ -39,6 +41,14 @@ def apply(e, x: np.ndarray, sr: int, seed: int, bpm: float = 120.0) -> np.ndarra
         return delay(e, x, sr, bpm)
     if isinstance(e, Reverb):
         return reverb(e, x, sr)
+    if isinstance(e, Phaser):
+        return phaser(e, x, sr, bpm)
+    if isinstance(e, Flanger):
+        return flanger(e, x, sr, bpm)
+    if isinstance(e, Compressor):
+        return compressor(e, x, sr)
+    if isinstance(e, Widener):
+        return widener(e, x, sr)
     raise ValueError(f"unknown effect {e}")
 
 
@@ -228,3 +238,99 @@ def reverb(e: Reverb, x, sr):
     mid, side = (wl + wr) / 2, (wl - wr) / 2 * e.width
     wet = np.stack([mid + side, mid - side]) * 0.9
     return (1 - e.mix) * x + e.mix * wet
+
+
+# --------------------------------------------------------------------------- phaser, flanger
+
+def _sweep_rate(e, bpm: float) -> float:
+    return 1.0 / sync_seconds(e.sync, bpm) if e.sync else e.rate_hz
+
+
+def phaser(e: Phaser, x, sr, bpm: float = 120.0):
+    """First-order all-pass stages swept by a sine (right channel a quarter cycle later), with feedback."""
+    n = x.shape[-1]
+    t = np.arange(n) / sr
+    rate = _sweep_rate(e, bpm)
+    wet = np.empty_like(x)
+    for ch in range(2):
+        fc = np.minimum(e.center_hz * 2 ** (2 * e.depth * np.sin(2 * np.pi * (rate * t + 0.25 * ch))), 0.45 * sr)
+        k = np.tan(np.pi * fc / sr)
+        a = ((k - 1) / (k + 1)).tolist()
+        xs = x[ch].tolist()
+        zx = [0.0] * e.stages
+        zy = [0.0] * e.stages
+        last = 0.0
+        out = [0.0] * n
+        fb = e.feedback
+        for i in range(n):
+            u = xs[i] + fb * last
+            ai = a[i]
+            for s in range(e.stages):
+                y = ai * u + zx[s] - ai * zy[s]
+                zx[s] = u
+                zy[s] = y
+                u = y
+            last = u
+            out[i] = u
+        wet[ch] = out
+    return x * (1 - e.mix / 2) + wet * (e.mix / 2)
+
+
+def flanger(e: Flanger, x, sr, bpm: float = 120.0):
+    """Swept short delay (right channel a quarter cycle later) with feedback, read with linear interpolation."""
+    n = x.shape[-1]
+    t = np.arange(n) / sr
+    rate = _sweep_rate(e, bpm)
+    wet = np.empty_like(x)
+    for ch in range(2):
+        d = ((e.delay_ms + e.depth_ms * 0.5 * (1 + np.sin(2 * np.pi * (rate * t + 0.25 * ch)))) * sr / 1000).tolist()
+        xs = x[ch].tolist()
+        w = [0.0] * n
+        out = [0.0] * n
+        fb = e.feedback
+        for i in range(n):
+            p = i - d[i]
+            j = math.floor(p)
+            fr = p - j
+            a = w[j] if j >= 0 else 0.0
+            b = w[j + 1] if j + 1 >= 0 else 0.0
+            y = a + (b - a) * fr
+            w[i] = xs[i] + fb * y
+            out[i] = y
+        wet[ch] = out
+    return x * (1 - e.mix / 2) + wet * (e.mix / 2)
+
+
+# --------------------------------------------------------------------------- dynamics, width
+
+def compressor(e: Compressor, x, sr):
+    """Feed-forward, stereo-linked peak compressor: gain computed in dB with a soft knee, smoothed with separate
+    attack and release."""
+    n = x.shape[-1]
+    att = math.exp(-1 / (e.attack_ms / 1000 * sr))
+    rel = math.exp(-1 / (e.release_ms / 1000 * sr))
+    slope = -1.0 if e.mode == "limiter" else 1 / e.ratio - 1
+    thr, knee, mk = e.threshold_db, e.knee_db, e.makeup_db
+    peak = np.maximum(np.abs(x[0]), np.abs(x[1])).tolist()
+    gain = [0.0] * n
+    g = 0.0
+    for i in range(n):
+        over = 20 * math.log10(max(peak[i], 1e-9)) - thr
+        if 2 * over < -knee:
+            gr = 0.0
+        elif knee > 0 and 2 * abs(over) <= knee:
+            gr = slope * (over + knee / 2) ** 2 / (2 * knee)
+        else:
+            gr = slope * over
+        g = att * g + (1 - att) * gr if gr < g else rel * g + (1 - rel) * gr
+        gain[i] = 10 ** ((g + mk) / 20)
+    return x * (1 - e.mix) + x * np.asarray(gain) * e.mix
+
+
+def widener(e: Widener, x, sr):
+    mid, side = (x[0] + x[1]) / 2, (x[0] - x[1]) / 2
+    if e.mono_below_hz > 0:
+        b, a = _onepole(e.mono_below_hz, sr)
+        side = side - signal.lfilter(b, a, side)
+    side = side * e.width
+    return np.stack([mid + side, mid - side])

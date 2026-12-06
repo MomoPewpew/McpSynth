@@ -210,8 +210,10 @@ Targets and the unit of `amount`:
 | `fxN.mix` | mix units, any effect but eq (**macro sources only**, as all `fxN` targets) |
 | `fxN.drive` | dB (distortion) |
 | `fxN.output` | dB (distortion output level: pair with drive so a *Grit* knob doesn't get louder) |
-| `fxN.feedback` | feedback units (delay) |
+| `fxN.feedback` | feedback units (delay, phaser, flanger) |
 | `fxN.decay` | seconds (reverb) |
+| `fxN.width` | stereo width (widener, 0..2) |
+| `fxN.threshold` | dB (compressor: a *Squash* knob; pair with `fxN.mix` or makeup for level) |
 
 Several mods on one target add up. `"quantize": true` rounds a route's contribution to whole units: an
 S&H LFO → `oscN.pitch` 12 quantized = random semitone steps; a macro → pitch 12 quantized = an octave/transpose knob
@@ -263,6 +265,17 @@ scale another modulation instead of adding to a target:
 - `chorus`: rate_hz 0.4, depth_ms 3, delay_ms 12, voices 1-4, mix 0.4. Width and shimmer.
 - `delay`: time_s or `sync` (e.g. `"1/8d"`, overrides time_s), feedback 0..0.95, ping_pong, tone_hz (darker repeats when lower), mix.
 - `reverb`: decay_s (RT60), size 0..1, predelay_ms, damping_hz, width, mix.
+- `phaser`: rate_hz 0.3 or `sync` (one sweep per note length), stages 2/4/6/8/12 (6), center_hz 700, depth 0..1
+  (1 = ±2 octaves), feedback -0.9..0.9 (0.4; higher = ringing, vocal notches), mix 0.5 (1 = deepest). Slow (0.1-0.3 Hz)
+  on pads and strings; 4+ Hz synced on chords = a pulsing swirl.
+- `flanger`: rate_hz 0.2 or `sync`, delay_ms 0.5-10 (2), depth_ms (1.5), feedback -0.95..0.95 (0.5; the jet sound
+  is 0.6-0.9, negative = hollower), mix 0.5. Strongest on bright, noisy, sustained sounds.
+- `compressor`: mode compressor | limiter, threshold_db (-18), ratio (4), attack_ms (10), release_ms (150),
+  knee_db (6), makeup_db, mix (1; 0.5 = parallel compression). Evens out velocity and decays; attack 20-50 ms keeps a
+  pluck's snap; a long release + low threshold on a pad = pumping. A `limiter` last in the chain (threshold -3..-1,
+  attack 0.5 ms, knee 0) catches peaks from resonance and drive. Compression lowers the level: raise `makeup_db`.
+- `widener`: width 0..2 (1.5; 0 = mono, 1 = unchanged), mono_below_hz (0 = off; 120-200 keeps the bass centered).
+  Only widens what's already stereo (unison spread, chorus, ping-pong, reverb): a single centered oscillator stays put.
 
 ## Previews
 `chord` (Cadd9, 4 s) · `single` (C4, 2.5 s) · `low` (C2, 2 s) · `drone` (C2+G2, 8 s) ·

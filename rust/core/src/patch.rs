@@ -311,7 +311,71 @@ pub enum Effect {
         #[serde(default = "f03")]
         mix: f32,
     },
+    Phaser {
+        #[serde(default = "fx_p_rate")]
+        rate_hz: f32,
+        #[serde(default)]
+        sync: Option<String>,
+        #[serde(default = "fx_p_stages")]
+        stages: u32,
+        #[serde(default = "fx_p_center")]
+        center_hz: f32,
+        #[serde(default = "f07")]
+        depth: f32,
+        #[serde(default = "f04")]
+        feedback: f32,
+        #[serde(default = "half")]
+        mix: f32,
+    },
+    Flanger {
+        #[serde(default = "fx_f_rate")]
+        rate_hz: f32,
+        #[serde(default)]
+        sync: Option<String>,
+        #[serde(default = "two")]
+        delay_ms: f32,
+        #[serde(default = "fx_f_depth")]
+        depth_ms: f32,
+        #[serde(default = "half")]
+        feedback: f32,
+        #[serde(default = "half")]
+        mix: f32,
+    },
+    Compressor {
+        #[serde(default = "fx_c_mode")]
+        mode: String,
+        #[serde(default = "m18")]
+        threshold_db: f32,
+        #[serde(default = "fx_c_ratio")]
+        ratio: f32,
+        #[serde(default = "ten")]
+        attack_ms: f32,
+        #[serde(default = "fx_c_release")]
+        release_ms: f32,
+        #[serde(default = "fx_c_knee")]
+        knee_db: f32,
+        #[serde(default)]
+        makeup_db: f32,
+        #[serde(default = "one")]
+        mix: f32,
+    },
+    Widener {
+        #[serde(default = "fx_w_width")]
+        width: f32,
+        #[serde(default)]
+        mono_below_hz: f32,
+    },
 }
+default_fn!(fx_p_rate, f32, 0.3);
+default_fn!(fx_p_stages, u32, 6);
+default_fn!(fx_p_center, f32, 700.0);
+default_fn!(fx_f_rate, f32, 0.2);
+default_fn!(fx_f_depth, f32, 1.5);
+default_fn!(fx_c_mode, String, "compressor".into());
+default_fn!(fx_c_ratio, f32, 4.0);
+default_fn!(fx_c_release, f32, 150.0);
+default_fn!(fx_c_knee, f32, 6.0);
+default_fn!(fx_w_width, f32, 1.5);
 default_fn!(f20, f32, 20.0);
 default_fn!(f20k, f32, 20000.0);
 default_fn!(soft, String, "soft".into());

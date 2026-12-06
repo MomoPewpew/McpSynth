@@ -140,3 +140,36 @@ def test_ladder_self_oscillates_near_full_resonance():
     tail = x[int(0.6 * engine.SR):int(0.9 * engine.SR)]
     X = np.abs(np.fft.rfft(tail * np.hanning(len(tail))))
     assert abs(np.argmax(X) * engine.SR / len(tail) - 1000) < 150 and np.sqrt(np.mean(tail ** 2)) > 0.01
+
+
+def _fx_render(fx, notes=None):
+    p = Patch.model_validate({"oscillators": [{"type": "va", "wave": "saw", "unison": {"voices": 3, "spread": 1}}], "fx": fx})
+    return engine.render(p, notes or [Note(note=57, start=0, dur=1.0, vel=1)])
+
+
+def test_widener_zero_is_mono_and_keeps_bass_centered():
+    x = _fx_render([{"type": "widener", "width": 0}])
+    assert np.max(np.abs(x[0] - x[1])) < 1e-6
+    wide = _fx_render([{"type": "widener", "width": 2, "mono_below_hz": 200}])
+    side = (wide[0] - wide[1]) / 2
+    S = np.abs(np.fft.rfft(side))
+    f = np.fft.rfftfreq(len(side), 1 / engine.SR)
+    assert S[(f > 60) & (f < 100)].mean() < 0.3 * S[(f > 2000) & (f < 3000)].mean()
+
+
+def test_compressor_evens_out_velocity_and_limiter_caps_peaks():
+    notes = [Note(note=57, start=0, dur=0.4, vel=1.0), Note(note=57, start=0.5, dur=0.4, vel=0.25)]
+    def spread(fx):
+        x = _fx_render(fx, notes)[0]
+        a, b = x[int(0.1 * engine.SR):int(0.35 * engine.SR)], x[int(0.6 * engine.SR):int(0.85 * engine.SR)]
+        return 20 * np.log10(np.sqrt(np.mean(a ** 2)) / np.sqrt(np.mean(b ** 2)))
+    assert spread([{"type": "compressor", "threshold_db": -40, "ratio": 8}]) < 0.5 * spread([])
+    lim = _fx_render([{"type": "compressor", "mode": "limiter", "threshold_db": -12, "attack_ms": 0.1, "knee_db": 0}])
+    assert np.abs(lim[:, int(0.05 * engine.SR):]).max() < 10 ** (-10 / 20)
+
+
+def test_new_fx_targets_validate():
+    base = {"oscillators": [{"type": "va"}], "macros": [{"name": "K"}]}
+    Patch.model_validate({**base, "fx": [{"type": "widener"}], "modulation": [{"source": "macro1", "target": "fx1.width", "amount": 1}]})
+    with pytest.raises(ValueError):
+        Patch.model_validate({**base, "fx": [{"type": "widener"}], "modulation": [{"source": "macro1", "target": "fx1.threshold", "amount": -6}]})
