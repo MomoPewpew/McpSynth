@@ -32,12 +32,15 @@ fn main() {
     let string = r#"{"oscillators": [{"type": "physical", "model": "string", "exciter": "friction", "decay_s": 10, "body": "violin"}],
       "lfos": [{"shape": "sine", "rate_hz": 5}],
       "modulation": [{"source": "lfo1", "target": "pitch", "amount": 0.2}]}"#;
+    let brass = r#"{"oscillators": [{"type": "physical", "model": "tube", "exciter": "lips", "hardness": 0.8}],
+      "lfos": [{"shape": "sine", "rate_hz": 5}],
+      "modulation": [{"source": "lfo1", "target": "pitch", "amount": 0.2}]}"#;
     let bell = r#"{"oscillators": [{"type": "physical", "model": "modal", "material": "bell", "exciter": "strike", "decay_s": 6}],
       "lfos": [{"shape": "sine", "rate_hz": 5}],
       "modulation": [{"source": "lfo1", "target": "pitch", "amount": 0.2}]}"#;
     let sr = 48000.0;
     for (label, json) in [("heavy", json), ("typical", typical), ("typical + distortion, chorus, delay, reverb", &with_fx),
-                          ("physical string, friction bow + violin body, vibrato", string), ("physical bell (8 modes), vibrato", bell)] {
+                          ("physical string, friction bow + violin body, vibrato", string), ("physical tube, brass, vibrato", brass), ("physical bell (8 modes), vibrato", bell)] {
     println!("{label} patch");
     for voices in [1usize, 8, 16, 32] {
         let mut s = Synth::new(sr, 32);

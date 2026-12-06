@@ -105,14 +105,15 @@ class PhysicalOsc(OscBase):
     model 'string' = a waveguide string (guitar, harp, koto, bowed or blown tones with exciter 'bow');
     model 'modal' = tuned resonating modes of a material (marimba, bells, glass, drums). Unison must stay 1."""
     type: Literal["physical"]
-    model: Literal["string", "modal"] = "string"
-    exciter: Literal["pluck", "strike", "bow", "friction"] = Field(
-        "pluck", description="pluck = a short noise burst; strike = a hammer/mallet pulse; bow = sustained noise while the key is held (breathy bowing, bowed glass); friction = a real bow on a string (stick-slip; hardness = bow pressure; string only).")
+    model: Literal["string", "modal", "tube"] = "string"
+    exciter: Literal["pluck", "strike", "bow", "friction", "reed", "jet", "lips"] = Field(
+        "pluck", description="pluck = a short noise burst; strike = a hammer/mallet pulse; bow = sustained noise while the key is held (breathy bowing, bowed glass); friction = a real bow on a string (stick-slip; hardness = bow pressure; string only). Tubes: reed (clarinet), jet (flute), lips (brass); hardness = breath pressure.")
+    breath_noise: float = Field(0.2, ge=0, le=1, description="tube only: air noise in the breath.")
     material: Literal[MATERIALS] = Field("marimba", description="modal only: which modes ring.")
-    decay_s: float = Field(2.0, ge=0.02, le=30, description="Ring time (60 dB) of the fundamental. Modulatable (oscN.decay, time octaves).")
-    brightness: float = Field(0.6, ge=0, le=1, description="How long the high partials ring relative to the fundamental: 0 = dull (nylon, felt), 1 = bright (steel, glass). Modulatable.")
-    position: float = Field(0.2, ge=0, le=1, description="Where it's plucked or struck: near 0 = at the end (thin, bright), 0.5 = the middle (round, odd partials). Modulatable.")
-    hardness: float = Field(0.6, ge=0, le=1, description="Exciter: 0 = soft (finger, felt mallet), 1 = hard (pick, metal beater).")
+    decay_s: float = Field(2.0, ge=0.02, le=30, description="Ring time (60 dB) of the fundamental (not tubes: they sound while blown). Modulatable (oscN.decay, time octaves).")
+    brightness: float = Field(0.6, ge=0, le=1, description="How long the high partials ring relative to the fundamental: 0 = dull (nylon, felt), 1 = bright (steel, glass). Tubes: the bore's (reed, jet) or bell's (lips) tone. Modulatable.")
+    position: float = Field(0.2, ge=0, le=1, description="Where it's plucked or struck: near 0 = at the end (thin, bright), 0.5 = the middle (round, odd partials). Tubes: reed stiffness (reed), jet length (jet: 0 = a shorter, edgier jet), buzz (lips: how hard the lips snap shut). Modulatable.")
+    hardness: float = Field(0.6, ge=0, le=1, description="Exciter: 0 = soft (finger, felt mallet), 1 = hard (pick, metal beater). friction: bow pressure; tubes: breath pressure.")
     body: Literal[BODIES] = Field(
         "none", description="The instrument body the vibration radiates through: fixed resonances that don't follow the note (guitar: air ~100 Hz, top ~200 Hz).")
     body_size: float = Field(1.0, ge=0.5, le=2, description="Scales the body: 2 = twice as big (resonances an octave lower), 0.5 = half.")
@@ -469,6 +470,8 @@ class Patch(Strict):
                 elif self.oscillators[f.fm_from - 1].type == "noise":
                     errors.append(f"{where}: osc{f.fm_from} is noise; use a va, wavetable or fm oscillator")
         for oi, osc in enumerate(self.oscillators):
+            if osc.type == "physical" and (osc.model == "tube") != (osc.exciter in ("reed", "jet", "lips")):
+                errors.append(f"oscillators.{oi}.exciter: a tube is blown (reed, jet or lips), and only a tube is")
             if osc.type == "physical" and osc.exciter == "friction" and osc.model != "string":
                 errors.append(f"oscillators.{oi}.exciter: friction bows a string (model 'string'); bow a modal "
                               f"material with exciter 'bow'")

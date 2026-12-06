@@ -29,7 +29,7 @@ in a sentence or two how it got there.
 - **The MCP server** (Python) holds the reference engine, the renderer and the analysis. Its tools let the agent
   render sounds, look at them, play them to you, save presets and send them to a plugin instance.
 - **Both engines produce the same sound.** The plugin matches the Python reference to about -100 dB, checked by
-  56 golden cases, each at 48, 44.1 and 96 kHz, on every build.
+  73 golden cases, each at 48, 44.1 and 96 kHz, on every build.
 
 ## The synth
 
@@ -37,7 +37,8 @@ in a sentence or two how it got there.
   - Virtual analog: saw, square, pulse with PWM, triangle, sine.
   - Wavetables: basic shapes, pulse width, harmonic sweep, formant vowels, odd/even, digital.
   - 2-operator FM, with feedback.
-  - Physical models: plucked, struck or bowed strings, and struck or bowed bars, bells, glass, drums and plates.
+  - Physical models: plucked, struck or bowed strings (with a real friction bow and instrument bodies), struck
+    or bowed bars, bells, glass, drums and plates, and blown tubes: clarinet, flute and brass.
   - White, pink or brown noise.
 
   Each has unison (detune, stereo spread), its own pitch and pan, and optionally a fixed frequency and its own

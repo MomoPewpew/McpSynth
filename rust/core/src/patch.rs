@@ -164,6 +164,8 @@ pub enum Oscillator {
         body_size: f64,
         #[serde(default = "f08_64")]
         body_mix: f64,
+        #[serde(default = "f02_64")]
+        breath_noise: f64,
     },
     Noise {
         #[serde(default = "white")]
@@ -195,6 +197,7 @@ pub enum PhysModel {
     #[default]
     String,
     Modal,
+    Tube,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
@@ -205,6 +208,9 @@ pub enum PhysExciter {
     Strike,
     Bow,
     Friction,
+    Reed,
+    Jet,
+    Lips,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]

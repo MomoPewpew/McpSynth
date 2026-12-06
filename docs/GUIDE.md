@@ -123,14 +123,22 @@ Use `synth_guide(section="schema")` for the exact JSON Schema.
 - **noise**: `color` white | pink | brown; `stereo` bool. Through a resonant bandpass = wind, breath, ocean.
 - **physical**: a physical model, computed per note (no samples). An exciter sets a resonator ringing; the result
   is a real decaying instrument tone, in tune and velocity-free (use velocity → `oscN.decay` or `amp.level`).
-  - `model` string | modal. **string** = a plucked, struck or bowed string (guitar, harp, koto, cello).
+  - `model` string | modal | tube. **string** = a plucked, struck or bowed string (guitar, harp, koto, cello).
     **modal** = the tuned modes of a `material`: marimba | vibraphone | bar | bell | glass | membrane | plate
-    (mallets, bells, drums, bowls).
+    (mallets, bells, drums, bowls). **tube** = a blown bore (winds and brass): it sounds while the key is held and
+    stops when the breath does (`decay_s` is unused).
   - `exciter` pluck (a short noise burst) | strike (a hammer or mallet pulse) | bow (noise for as long as the key
     is held: breathy, soft bowing, bowed glass and bowls) | friction (string only: a real bow. Stick-slip friction
     with rosin jitter; `hardness` = bow pressure, 0 = light and airy, 0.7 = biting, 1 = pressed and raspy;
     `position` = the bow point, 0.07 = near the bridge, edgy). Friction makes the bow's own attack: no noise
     layers or brightness envelopes needed. The string rings on when the key comes up.
+    Tubes only, and a tube needs one of them: reed (clarinet: a reed valve on a closed bore, hollow odd harmonics)
+    | jet (flute, recorder, pan pipe: an air jet across an open bore, breathy and pure) | lips (trumpet and brass:
+    buzzing lips locking onto the bore's modes, radiated through a bell). On tubes `hardness` = breath pressure
+    (louder, and fuller for reed/lips), `brightness` = the bore's tone (lips: the bell's), and `position` =
+    reed stiffness (reed: brighter, louder) | jet length (jet: 0 = short, edgy; 1 = long, soft) | buzz (lips: how
+    hard the lips snap shut, brassier). All are kept in tune by the model. `breath_noise` 0..1 (0.2): air in the
+    breath (flutes 0.4+; brass 0.1).
   - `decay_s` 0.02..30 (2): how long the fundamental rings (60 dB). It is exact; also set the amp envelope's
     decay/release at least this long, or the envelope cuts the ring short (S 0, D ≥ decay_s, R 1-3 s for plucks).
   - `brightness` 0..1 (0.6): how long the upper partials ring compared with the fundamental (string: the 4th
@@ -250,7 +258,7 @@ Targets and the unit of `amount`:
 | `oscN.level` | dB |
 | `oscN.pan` | pan units |
 | `oscN.pulse_width` | 0..1 (va pulse) |
-| `oscN.position` | 0..1 (wavetable; physical: pluck/strike point) |
+| `oscN.position` | 0..1 (wavetable; physical: pluck/strike point, bow point, reed stiffness, jet length, buzz) |
 | `oscN.brightness` | 0..1 (physical) |
 | `oscN.decay` | time octaves, +1 = rings twice as long (physical) |
 | `oscN.index` | FM index (fm) |
@@ -430,6 +438,13 @@ The top panel shows level per channel; L and R lines that differ a lot = wide st
     0.12, body violin with mix 0.6 (fuller than 0.8: more of the string's fundamental); the bow's BITE: amp A ~0.12 and env1 (A 5 ms, D 0.3, S 0) → osc.brightness +0.35, plus a short pink noise
     layer (amp_env D 0.12, S 0, -24 dB) for the scratch; delayed vibrato (lfo 4.8 Hz, fade_in 0.5 s, retrigger);
     lowpass 4 kHz. A plain slow attack sounds like a synth swell, not a bow.
+  - **Clarinet**: tube, reed, brightness 0.3 (warm and hollow; brighter = buzzy, square-wave-like), position
+    0.5, hardness 0.5, breath_noise 0.2; amp A 0.03, R 0.15; delayed vibrato (5 Hz, fade_in 0.4 s) → pitch 0.06.
+    Best D3-C6.
+  - **Flute**: tube, jet, brightness 0.3, position 0.5, hardness 0.5, breath_noise 0.4; amp A 0.05, R 0.2;
+    vibrato 5 Hz → pitch 0.1; reverb 2.2 s. Best C4-C7.
+  - **Trumpet**: tube, lips, brightness 0.6, position 0 (soft buzz) .. 0.5, hardness 0.8; amp A 0.02, R 0.12;
+    light vibrato (5.5 Hz, 0.05); a short reverb. Best E3-C6.
   - **Marimba**: modal marimba, strike, decay 1.8, hardness 0.3, position 0.25 (a soft mallet + a long fundamental
     = the resonator-tube warmth); amp D 3, R 1.
   - **Bells**: modal bell, strike, decay 6, brightness 0.95 (every mode rings), hardness 0.85; level_db ~ -9 (eight

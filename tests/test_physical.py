@@ -140,3 +140,58 @@ def test_friction_rings_out_after_the_bow_lifts():
 def test_friction_needs_a_string():
     with pytest.raises(ValueError, match="friction bows a string"):
         Patch.model_validate({"oscillators": [{"type": "physical", "model": "modal", "exciter": "friction"}]})
+
+
+@pytest.mark.parametrize("exciter", ["reed", "jet", "lips"])
+@pytest.mark.parametrize("note", [48, 60, 72])
+@pytest.mark.parametrize("pos, breath", [(0.2, 0.2), (0.8, 0.8)])
+def test_tubes_in_tune_and_sustained(exciter, note, pos, breath):
+    f0 = 440 * 2 ** ((note - 69) / 12)
+    x = render({"model": "tube", "exciter": exciter, "position": pos, "hardness": breath, "breath_noise": 0},
+               note=note, dur=1.2)
+    assert abs(1200 * np.log2(peak_hz(x, f0) / f0)) < 10
+    early, late = (np.sqrt(np.mean(x[int(a * SR):int(b * SR)] ** 2)) for a, b in ((0.3, 0.6), (0.8, 1.1)))
+    assert 0.01 < late and 0.7 < late / early < 1.4  # a steady tone while blown
+
+
+@pytest.mark.parametrize("exciter", ["reed", "jet", "lips"])
+def test_tubes_stop_when_the_breath_stops(exciter):
+    p = Patch.model_validate({"oscillators": [{"type": "physical", "model": "tube", "exciter": exciter}],
+                              "envelopes": {"amp": {"attack_s": 0.001, "sustain": 1, "release_s": 5}}})
+    x = engine.render(p, [Note(note=60, start=0, dur=0.5, vel=0.9)])[0]
+    during = np.sqrt(np.mean(x[int(0.2 * SR):int(0.45 * SR)] ** 2))
+    x = np.concatenate([x, np.zeros(SR)])  # the render is trimmed once silent
+    after = np.sqrt(np.mean(x[int(0.65 * SR):int(0.75 * SR)] ** 2))  # the long amp release can't hold it up
+    assert after < 0.05 * during
+
+
+@pytest.mark.parametrize("exciter", ["reed", "jet", "lips"])
+def test_tube_levels_near_a_saw(exciter):
+    x = render({"model": "tube", "exciter": exciter}, dur=1)
+    rms = np.sqrt(np.mean(x[SR // 5:SR] ** 2))
+    assert 0.03 < rms < 0.35 and np.abs(x).max() < 1.5
+
+
+def test_reed_sounds_at_every_stiffness_and_breath():
+    for pos in (0, 0.5, 1):
+        for breath in (0, 1):
+            x = render({"model": "tube", "exciter": "reed", "position": pos, "hardness": breath}, dur=0.8)
+            assert np.sqrt(np.mean(x[SR // 2:int(0.8 * SR)] ** 2)) > 0.03
+
+
+def test_tube_breath_noise_is_soft_and_deterministic():
+    a = render({"model": "tube", "exciter": "jet", "breath_noise": 1}, note=72, dur=0.5)
+    assert np.array_equal(a, render({"model": "tube", "exciter": "jet", "breath_noise": 1}, note=72, dur=0.5))
+    onset = a[int(0.015 * SR):int(0.045 * SR)]
+    spec = np.abs(np.fft.rfft(onset * np.hanning(len(onset)))) ** 2
+    hz = np.fft.rfftfreq(len(onset), 1 / SR)
+    assert spec[hz > 6000].sum() < 0.1 * spec[hz < 2000].sum()  # no hiss squeal while the tube starts
+
+
+@pytest.mark.parametrize("osc, msg", [
+    ({"model": "tube", "exciter": "pluck"}, "a tube is blown"),
+    ({"model": "string", "exciter": "reed"}, "a tube is blown"),
+])
+def test_tube_validation(osc, msg):
+    with pytest.raises(ValueError, match=msg):
+        Patch.model_validate({"oscillators": [{"type": "physical", **osc}]})

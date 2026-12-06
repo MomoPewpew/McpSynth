@@ -122,11 +122,14 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     jitter from hash noise. It is sensitive enough that f32 patch values (0.6 → 0.6000000238) changed its
     waveform, so the Rust patch format and string delay lines are f64 now, like Python; and the physical-model
     choices are strict enums, so a value from a newer version can't silently play as a pluck.
+    Then blown tubes (model `tube`): reed (clarinet: a closed bore and reed valve, plus a faint square term for
+    its warm 2nd harmonic), jet (flute: a jet delay through a cubic), lips (brass: a ~2.6-period open bore whose
+    modes the lip resonator locks onto, radiated through a bell highpass). Breath is hash noise, lowpassed. Each
+    exciter's pull on the pitch is measured and cancelled, so every note stays within ~10 cents at any setting.
 
 ## Next (todo)
 
-- **Physical modeling, round two (rest):** tubes and breath (flute, clarinet, brass), string stiffness (piano-like
-  inharmonicity).
+- **Physical modeling, round two (rest):** string stiffness (piano-like inharmonicity).
 - **Granular engine:** grains of audio resprayed into clouds and textures; needs audio input or samples.
 - **Sampler:** playing recorded audio. Presets would no longer be pure JSON: decide how samples travel with
   shared presets first.

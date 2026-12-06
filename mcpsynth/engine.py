@@ -989,6 +989,160 @@ def friction_string(osc: PhysicalOsc, fq: list, br: list, dm: list, ps: list, se
     return np.asarray(out)
 
 
+TUBE_AIR_HZ = 2500.0
+"""Breath noise is lowpassed here: unfiltered, it hisses at 12-24 kHz while the tube starts."""
+TUBE_T = 0.02
+"""Breath pressure rises and falls with this time constant (s)."""
+
+
+def _breath(n: int, segs: list, target: float, noise: float, ords, seed: int, oi: int) -> list:
+    """Breath pressure per sample: `target` while a key is held (slewing with TUBE_T), with hash-noise air."""
+    held = np.zeros(n, dtype=bool)
+    for s0, s1 in segs:
+        held[s0:min(s1, n)] = True
+    k = 1 - math.exp(-1 / (TUBE_T * SR))
+    o = np.asarray(ords, dtype=np.int64)
+    air = np.zeros(n)
+    for u in np.unique(o):
+        m = o == u
+        air[m] = hash_uniform(seed, TAG_PHYS + oi, int(u), np.nonzero(m)[0])
+    ka = 1 - math.exp(-TAU * TUBE_AIR_HZ / SR)
+    v, a1, a2, out = 0.0, 0.0, 0.0, [0.0] * n
+    for i, (h, a) in enumerate(zip(held.tolist(), air.tolist())):
+        v += ((target if h else 0.0) - v) * k
+        a1 += (a - a1) * ka  # breath noise is soft: two one-pole lowpasses (x2 keeps its level)
+        a2 += (a1 - a2) * ka
+        out[i] = v * (1 + noise * 2 * a2)
+    return out
+
+
+def _frac_delay(total: float) -> tuple:
+    """A delay of `total` samples as an integer part and a first-order allpass (coefficient c)."""
+    N = max(1, math.floor(total - 0.5))
+    d = total - N
+    return N, (1 - d) / (1 + d)
+
+
+TUBE_DC_HZ = 38.2
+"""DC blockers in the tube loops cut below this."""
+TUBE_OFFSET = {"reed": (0.0, 0.0), "jet": (-1.78, 0.0096), "lips": (0.0, 0.0)}
+"""Residual loop delay each tube's nonlinear exciter adds (samples at 48 kHz + fraction of the bore), measured."""
+LIPS_BORE = (2.5533, -0.0189)
+"""Lips: the bore is this many periods long (+ per octave): its upper modes sit around the note and the lips,
+resonating at the note, lock it there (measured, in tune within a few cents at any breath)."""
+BELL_HZ, BELL_DRY, LIPS_GAIN = 2000.0, 0.1, 7.0
+"""Lips: the bell radiates through a one-pole highpass (plus a little of the bore), so the low harmonics come out
+weaker and harmonics 3-6 carry the sound; LIPS_GAIN brings it to a saw's level."""
+REED_EVEN = 0.6
+"""Reed: a small square term in the radiated sound, for the clarinet's faint even harmonics."""
+TUBE_PULL = {"reed": (0.0,), "jet": (85.83, -154.88, -21.56), "lips": (0.0,)}
+"""Cents the exciter pulls the pitch, as a polynomial in position (measured): the bore is retuned to cancel it."""
+LIP_K, LIP_REST, LIP_BW = 30.0, 0.3, 76.4
+"""Lips: valve gain, resting opening, resonator bandwidth in Hz (a bandpass at the note: steady pressure doesn't
+move the lips)."""
+
+
+def _phase_delay_onepole(a: float, w: float) -> float:
+    """Phase delay (samples) of y = (1-a) x + a y at w."""
+    return math.atan2(a * math.sin(w), 1 - a * math.cos(w)) / w
+
+
+def _phase_delay_dcblock(R: float, w: float) -> float:
+    """Phase delay (samples) of y = x - x1 + R y1 at w (negative: a DC blocker leads)."""
+    num = math.atan2(math.sin(w), 1 - math.cos(w))
+    den = math.atan2(R * math.sin(w), 1 - R * math.cos(w))
+    return -(num - den) / w
+
+
+def tube_wave(osc: PhysicalOsc, fq: list, br: list, ps: list, segs: list, ords, seed: int, oi: int) -> np.ndarray:
+    """Blown tubes. reed: a clarinet bore (closed end: inverting reflection, half-period loop) with a reed valve
+    (after STK's clarinet); jet: a flute bore 1.5 periods long plus a jet delay through a cubic jet (after STK's
+    flute); lips: a brass bore ~2.6 periods long, reflecting without inversion, driven by a lip valve whose
+    resonator is a bandpass at the note and that rests slightly open; the sound leaves through a bell (highpass).
+    Rust: engine.rs, the tube branch."""
+    n = len(fq)
+    ex = osc.exciter
+    h = osc.hardness
+    # the reed sounds in a band: a stiffer reed (position) needs more breath, so its pressure is relative
+    target = {"reed": 0.5 + 0.36 * osc.position + 0.2 * (h - 0.5), "jet": 0.9 + 0.4 * h, "lips": 0.6 + 0.8 * h}[ex]
+    bp = _breath(n, segs, target, osc.breath_noise * {"reed": 0.2, "jet": 0.15, "lips": 0.1}[ex], ords, seed, oi)
+    buf = [0.0] * PHYS_BUF
+    jbuf = [0.0] * 2048
+    mask = PHYS_BUF - 1
+    ap = lp = dc_x = dc_y = l1 = l2 = x1 = x2 = ox = oy = tone = tone2 = 0.0
+    out = [0.0] * n
+    kb = 1 / (1 + TAU * BELL_HZ / SR)
+    dcr = math.exp(-TAU * TUBE_DC_HZ / SR)
+    lr = math.exp(-math.pi * LIP_BW / SR)
+    key = None
+    for i in range(n):
+        k = (fq[i], br[i], ps[i]) if i % PHYS_GRID == 0 else key
+        if k != key:
+            key = k
+            f = fq[i]
+            w = TAU * f / SR
+            a = {"reed": math.exp(-TAU * 1200 * 2 ** (2.5 * br[i]) / SR), "jet": math.exp(-TAU * 470 * 2 ** (3.32 * br[i]) / SR), "lips": math.exp(-TAU * 4000 / SR)}[ex]  # bore loss cutoffs
+            if ex == "lips":
+                kt = 1 - math.exp(-TAU * 700 * 2 ** (4 * br[i]) / SR)  # brightness: a 2-pole tone lowpass, 0.7-11 kHz
+            k0, k1 = TUBE_OFFSET[ex]
+            pull = sum(cf * ps[i] ** e for e, cf in enumerate(TUBE_PULL[ex]))
+            bore = {"reed": SR / (2 * f), "jet": 1.5 * SR / f,
+                    "lips": (LIPS_BORE[0] + LIPS_BORE[1] * math.log2(f / 261.63)) * SR / f}[ex] * 2 ** (pull / 1200)
+            pd = _phase_delay_onepole(a, w) + k0 * SR / 48000 + k1 * bore
+            if ex == "reed":
+                N, c = _frac_delay(min(bore - pd, PHYS_BUF - 4))
+                slope = -0.5 + 0.24 * ps[i]
+            elif ex == "jet":
+                jl = min(2047, max(2, _round((0.25 + 0.15 * ps[i]) * 1.5 * SR / f)))  # beyond 0.4 the jet jumps modes
+                # Rust keeps the jet in the upper half of the delay line: the bore gets the lower half
+                N, c = _frac_delay(min(bore - pd - _phase_delay_dcblock(dcr, w), PHYS_BUF // 2 - 4))
+            else:
+                N, c = _frac_delay(min(bore - pd - _phase_delay_dcblock(dcr, w), PHYS_BUF - 4))
+                la1, la2 = -2 * lr * math.cos(w), lr * lr
+                lk = LIP_K * (0.75 + 1.25 * ps[i])  # position = buzz: how hard the lips snap shut
+                lb0 = 0.5 - 0.5 * la2
+        x0 = buf[(i - N) & mask] if i >= N else 0.0
+        x1b = buf[(i - N - 1) & mask] if i > N else 0.0
+        ap = c * x0 + x1b - c * ap
+        lp = (1 - a) * ap + a * lp
+        p = bp[i]
+        if ex == "reed":
+            diff = -0.95 * lp - p
+            new = p + diff * min(1.0, max(-1.0, 0.7 + slope * diff))
+            q = new + REED_EVEN * new * new
+            oy = q - ox + dcr * oy  # the square term's DC goes
+            ox = q
+            s = oy
+        elif ex == "jet":
+            t = -lp
+            dc_y = t - dc_x + dcr * dc_y
+            dc_x = t
+            jbuf[i & 2047] = p - 0.5 * dc_y
+            jx = jbuf[(i - jl) & 2047] if i >= jl else 0.0
+            new = min(1.0, max(-1.0, jx * (jx * jx - 1))) + 0.5 * dc_y
+            s = 0.3 * new
+        else:
+            mouth = 0.3 * p
+            bore_p = 0.85 * lp
+            d = mouth - bore_p
+            y = lb0 * (d - x2) - la1 * l1 - la2 * l2
+            x2, x1 = x1, d
+            l2, l1 = l1, y
+            g = min(1.0, max(0.0, LIP_REST + lk * y)) ** 2
+            v = g * mouth + (1 - g) * bore_p
+            dc_y = v - dc_x + dcr * dc_y
+            dc_x = v
+            new = dc_y
+            oy = kb * (oy + new - ox)  # the bell: a one-pole highpass
+            ox = new
+            tone += (LIPS_GAIN * (oy + BELL_DRY * new) - tone) * kt
+            tone2 += (tone - tone2) * kt
+            s = tone2
+        buf[i & mask] = new
+        out[i] = s
+    return np.asarray(out)
+
+
 def body_filter(osc: PhysicalOsc, x: np.ndarray) -> np.ndarray:
     """The instrument body: a parallel bank of resonant bandpasses (RBJ, 0 dB peak), blended with the bare sound."""
     if osc.body == "none" or osc.body_mix == 0:
@@ -1048,6 +1202,8 @@ def physical_wave(osc: PhysicalOsc, freq, segs: list, ords, seed: int, oi: int, 
     fq, br, dm, ps = (np.asarray(v, dtype=np.float64).tolist() for v in (freq, bright, dmul, pos))
     if osc.exciter == "friction":
         return body_filter(osc, friction_string(osc, fq, br, dm, ps, segs, ords, seed, oi))
+    if osc.model == "tube":
+        return body_filter(osc, tube_wave(osc, fq, br, ps, segs, ords, seed, oi))
     exc = _exciter(osc, n, segs, ords, seed, oi, freq, pos).tolist()
     out = [0.0] * n
     if osc.model == "string":

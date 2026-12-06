@@ -322,6 +322,72 @@ enum Exciter {
     Strike,
     Bow,
     Friction,
+    Reed,
+    Jet,
+    Lips,
+}
+
+// Blown tubes (Python: TUBE_*, tube_wave).
+const TUBE_AIR_HZ: f64 = 2500.0;
+const TUBE_T: f64 = 0.02;
+const TUBE_DC_HZ: f64 = 38.2;
+/// jet: residual loop delay (samples at 48 kHz, fraction of the bore); and the pitch pull per position (cents)
+const JET_OFFSET: (f64, f64) = (-1.78, 0.0096);
+const JET_PULL: [f64; 3] = [85.83, -154.88, -21.56];
+const LIPS_BORE: (f64, f64) = (2.5533, -0.0189);
+const BELL_HZ: f64 = 2000.0;
+const BELL_DRY: f64 = 0.1;
+const LIPS_GAIN: f64 = 7.0;
+const REED_EVEN: f64 = 0.6;
+const LIP_K: f64 = 30.0;
+const LIP_REST: f64 = 0.3;
+const LIP_BW: f64 = 76.4;
+
+/// A delay of `total` samples as an integer part and a first-order allpass coefficient (Python: _frac_delay).
+fn frac_delay(total: f64) -> (u64, f64) {
+    let n = (total - 0.5).floor().max(1.0);
+    let d = total - n;
+    (n as u64, (1.0 - d) / (1.0 + d))
+}
+
+fn phase_delay_onepole(a: f64, w: f64) -> f64 {
+    (a * w.sin()).atan2(1.0 - a * w.cos()) / w
+}
+
+fn phase_delay_dcblock(r: f64, w: f64) -> f64 {
+    let num = w.sin().atan2(1.0 - w.cos());
+    let den = (r * w.sin()).atan2(1.0 - r * w.cos());
+    -(num - den) / w
+}
+
+/// Blown-tube state: coefficients (updated on the physical grid) and the loop's filters.
+#[derive(Clone, Copy, Default)]
+struct TubeState {
+    n: u64,
+    c: f64,
+    a: f64,
+    slope: f64,
+    jl: u64,
+    la1: f64,
+    la2: f64,
+    lb0: f64,
+    lk: f64,
+    kt: f64,
+    breath: f64,
+    air1: f64,
+    air2: f64,
+    ap: f64,
+    lp: f64,
+    dc_x: f64,
+    dc_y: f64,
+    l1: f64,
+    l2: f64,
+    x1: f64,
+    x2: f64,
+    ox: f64,
+    oy: f64,
+    tone: f64,
+    tone2: f64,
 }
 
 struct PhysSpec {
@@ -338,6 +404,7 @@ struct PhysSpec {
     /// instrument body: (b0, a1, a2, gain) per resonance (bandpass b = [b0, 0, -b0]), and the blend
     body: Vec<[f64; 4]>,
     body_mix: f64,
+    breath_noise: f64,
 }
 
 /// Instrument bodies (Python: BODIES): (frequency Hz, Q, gain) per resonance.
@@ -435,7 +502,7 @@ impl Burst {
                 b.len = l;
                 b.scale = if ps.string { 1.0 } else { 1.0 / (l as f64).sqrt() };
             }
-            Exciter::Bow | Exciter::Friction => {
+            Exciter::Bow | Exciter::Friction | Exciter::Reed | Exciter::Jet | Exciter::Lips => {
                 b.bow = true;
                 b.len = u64::MAX;
                 b.scale = if ps.string {
@@ -499,6 +566,7 @@ struct PhysState {
     nb: u64,
     nn: u64,
     bursts: [Burst; 2],
+    tb: TubeState,
 }
 
 impl Default for PhysState {
@@ -519,6 +587,7 @@ impl Default for PhysState {
             nb: 1,
             nn: 1,
             bursts: [Burst::default(); 2],
+            tb: TubeState::default(),
         }
     }
 }
@@ -873,7 +942,7 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
                 },
                 None,
             ),
-            Oscillator::Physical { common, model, exciter, material, decay_s, brightness, position, hardness, body, body_size, body_mix } => {
+            Oscillator::Physical { common, model, exciter, material, decay_s, brightness, position, hardness, body, body_size, body_mix, breath_noise } => {
                 let srf = sr as f64;
                 let body: Vec<[f64; 4]> = if *body_mix > 0.0 {
                     body_modes(*body)
@@ -896,7 +965,12 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
                     PhysExciter::Bow => Exciter::Bow,
                     PhysExciter::Pluck => Exciter::Pluck,
                     PhysExciter::Friction => Exciter::Friction,
+                    PhysExciter::Reed => Exciter::Reed,
+                    PhysExciter::Jet => Exciter::Jet,
+                    PhysExciter::Lips => Exciter::Lips,
                 };
+                let blown = matches!(exciter, Exciter::Reed | Exciter::Jet | Exciter::Lips);
+                let string = string && !blown;
                 let string = string || exciter == Exciter::Friction; // friction bows a string (the validator says so)
                 let modes = phys_modes(*material);
                 let mut gain = match (string, exciter) {
@@ -907,8 +981,9 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
                     (false, Exciter::Strike) => 2.5,
                     (false, Exciter::Bow) => 1.5,
                     (_, Exciter::Friction) => FRICTION_GAIN,
+                    (_, Exciter::Reed | Exciter::Jet | Exciter::Lips) => 1.0,
                 };
-                if !string {
+                if !string && !blown {
                     gain /= modes.iter().map(|m| m.1 * m.1).sum::<f64>().sqrt();
                 }
                 let spec = PhysSpec {
@@ -922,6 +997,7 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
                     gain,
                     body_mix: if body.is_empty() { 0.0 } else { *body_mix },
                     body,
+                    breath_noise: *breath_noise,
                 };
                 (common, OscKind::Phys(spec), None)
             }
@@ -2443,8 +2519,9 @@ impl Synth {
                             let pos = (ps.position + tg[to + O_POS]).clamp(0.0, 1.0);
                             let st = &mut v.phys[oi];
                             let friction = ps.exciter == Exciter::Friction;
+                            let blown = matches!(ps.exciter, Exciter::Reed | Exciter::Jet | Exciter::Lips);
                             // excitation: a burst at each key-down; a bow lasts until key-up or the next key-down
-                            if v.t == v.seg_on && !friction {
+                            if v.t == v.seg_on && !friction && !blown {
                                 for b in st.bursts.iter_mut().filter(|b| b.bow) {
                                     b.on = false;
                                 }
@@ -2461,7 +2538,120 @@ impl Synth {
                                 exc += b.next(seed, TAG_PHYS + oi as u64);
                             }
                             let mut s;
-                            if friction {
+                            if blown {
+                                // a blown tube (Python: tube_wave); the jet's delay is the upper half of the line
+                                const HALF: u64 = PHYS_BUF as u64 / 2;
+                                const MASK: u64 = PHYS_BUF as u64 - 1;
+                                let buf = &mut strings[oi * PHYS_BUF..(oi + 1) * PHYS_BUF];
+                                if v.t == 0 {
+                                    buf.fill(0.0);
+                                }
+                                let tb = &mut st.tb;
+                                let ex = ps.exciter;
+                                let h = ps.hardness;
+                                let dcr = (-TAU * TUBE_DC_HZ / sr).exp();
+                                let i = v.t;
+                                if i % PHYS_GRID == 0 && st.key != [f0, br, 0.0, pos] {
+                                    st.key = [f0, br, 0.0, pos];
+                                    let f = f0;
+                                    let w = TAU * f / sr;
+                                    tb.a = match ex {
+                                        Exciter::Reed => (-TAU * 1200.0 * 2f64.powf(2.5 * br) / sr).exp(),
+                                        Exciter::Jet => (-TAU * 470.0 * 2f64.powf(3.32 * br) / sr).exp(),
+                                        _ => (-TAU * 4000.0 / sr).exp(),
+                                    };
+                                    let (pull, k0, k1) = if ex == Exciter::Jet {
+                                        (0.0 + JET_PULL[0] * 1.0 + JET_PULL[1] * pos + JET_PULL[2] * (pos * pos), JET_OFFSET.0, JET_OFFSET.1)
+                                    } else {
+                                        (0.0, 0.0, 0.0)
+                                    };
+                                    let bore = match ex {
+                                        Exciter::Reed => sr / (2.0 * f),
+                                        Exciter::Jet => 1.5 * sr / f,
+                                        _ => (LIPS_BORE.0 + LIPS_BORE.1 * (f / 261.63).log2()) * sr / f,
+                                    } * 2f64.powf(pull / 1200.0);
+                                    let pd = phase_delay_onepole(tb.a, w) + k0 * sr / 48000.0 + k1 * bore;
+                                    match ex {
+                                        Exciter::Reed => {
+                                            (tb.n, tb.c) = frac_delay((bore - pd).min(PHYS_BUF as f64 - 4.0));
+                                            tb.slope = -0.5 + 0.24 * pos;
+                                        }
+                                        Exciter::Jet => {
+                                            tb.jl = ((((0.25 + 0.15 * pos) * 1.5 * sr / f) + 0.5).floor().max(2.0) as u64).min(2047);
+                                            (tb.n, tb.c) = frac_delay((bore - pd - phase_delay_dcblock(dcr, w)).min(HALF as f64 - 4.0));
+                                        }
+                                        _ => {
+                                            (tb.n, tb.c) = frac_delay((bore - pd - phase_delay_dcblock(dcr, w)).min(PHYS_BUF as f64 - 4.0));
+                                            let lr = (-PI * LIP_BW / sr).exp();
+                                            (tb.la1, tb.la2) = (-2.0 * lr * w.cos(), lr * lr);
+                                            tb.lk = LIP_K * (0.75 + 1.25 * pos);
+                                            tb.lb0 = 0.5 - 0.5 * tb.la2;
+                                            tb.kt = 1.0 - (-TAU * 700.0 * 2f64.powf(4.0 * br) / sr).exp();
+                                        }
+                                    }
+                                }
+                                // breath: pressure slews to the target while the key is held, with lowpassed air noise
+                                let held = v.off.is_none_or(|o| i < o);
+                                let (target, noise) = match ex {
+                                    Exciter::Reed => (0.5 + 0.36 * ps.position + 0.2 * (h - 0.5), ps.breath_noise * 0.2),
+                                    Exciter::Jet => (0.9 + 0.4 * h, ps.breath_noise * 0.15),
+                                    _ => (0.6 + 0.8 * h, ps.breath_noise * 0.1),
+                                };
+                                tb.breath += (if held { target } else { 0.0 } - tb.breath) * (1.0 - (-1.0 / (TUBE_T * sr)).exp());
+                                let ka = 1.0 - (-TAU * TUBE_AIR_HZ / sr).exp();
+                                tb.air1 += (hash_uniform(seed, TAG_PHYS + oi as u64, v.ord, i as i64) - tb.air1) * ka;
+                                tb.air2 += (tb.air1 - tb.air2) * ka;
+                                let p = tb.breath * (1.0 + noise * 2.0 * tb.air2);
+                                let bmask = if ex == Exciter::Jet { HALF - 1 } else { MASK };
+                                let n = tb.n;
+                                let x0 = if i >= n { buf[((i - n) & bmask) as usize] } else { 0.0 };
+                                let x1 = if i > n { buf[((i - n - 1) & bmask) as usize] } else { 0.0 };
+                                tb.ap = tb.c * x0 + x1 - tb.c * tb.ap;
+                                tb.lp = (1.0 - tb.a) * tb.ap + tb.a * tb.lp;
+                                let new;
+                                match ex {
+                                    Exciter::Reed => {
+                                        let diff = -0.95 * tb.lp - p;
+                                        new = p + diff * (0.7 + tb.slope * diff).max(-1.0).min(1.0);
+                                        let q = new + REED_EVEN * new * new;
+                                        tb.oy = q - tb.ox + dcr * tb.oy; // the square term's DC goes
+                                        tb.ox = q;
+                                        s = tb.oy;
+                                    }
+                                    Exciter::Jet => {
+                                        let t = -tb.lp;
+                                        tb.dc_y = t - tb.dc_x + dcr * tb.dc_y;
+                                        tb.dc_x = t;
+                                        let jet = &mut buf[HALF as usize..];
+                                        jet[(i & 2047) as usize] = p - 0.5 * tb.dc_y;
+                                        let jl = tb.jl;
+                                        let jx = if i >= jl { jet[((i - jl) & 2047) as usize] } else { 0.0 };
+                                        new = (jx * (jx * jx - 1.0)).max(-1.0).min(1.0) + 0.5 * tb.dc_y;
+                                        s = 0.3 * new;
+                                    }
+                                    _ => {
+                                        let mouth = 0.3 * p;
+                                        let bore_p = 0.85 * tb.lp;
+                                        let d = mouth - bore_p;
+                                        let y = tb.lb0 * (d - tb.x2) - tb.la1 * tb.l1 - tb.la2 * tb.l2;
+                                        (tb.x2, tb.x1) = (tb.x1, d);
+                                        (tb.l2, tb.l1) = (tb.l1, y);
+                                        let g = (LIP_REST + tb.lk * y).max(0.0).min(1.0);
+                                        let g = g * g;
+                                        let vv = g * mouth + (1.0 - g) * bore_p;
+                                        tb.dc_y = vv - tb.dc_x + dcr * tb.dc_y;
+                                        tb.dc_x = vv;
+                                        new = tb.dc_y;
+                                        let kb = 1.0 / (1.0 + TAU * BELL_HZ / sr);
+                                        tb.oy = kb * (tb.oy + new - tb.ox); // the bell: a one-pole highpass
+                                        tb.ox = new;
+                                        tb.tone += (LIPS_GAIN * (tb.oy + BELL_DRY * new) - tb.tone) * tb.kt;
+                                        tb.tone2 += (tb.tone - tb.tone2) * tb.kt;
+                                        s = tb.tone2;
+                                    }
+                                }
+                                buf[(i & bmask) as usize] = new;
+                            } else if friction {
                                 // a bowed string, split at the bow (Python: friction_string)
                                 const HALF: u64 = PHYS_BUF as u64 / 2;
                                 const HMASK: u64 = HALF - 1;
