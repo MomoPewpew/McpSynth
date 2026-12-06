@@ -166,12 +166,23 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     filter was far too dull in the treble (brightness range raised to 98%). Later rounds added a hammer knock and
     soundboard modes (`knock`, `board` via `tune`, off by default): they scored better and sounded worse.
 
+20. **MPE and per-note expression (done):** channel 1 (0 internally) speaks for the whole keyboard, channels 2-16
+    for the notes on them, so ordinary keyboards and MPE controllers both work with no mode switch. Per note:
+    pressure (`aftertouch`, max of the note's and the keyboard's), slide (new source `slide`: CC74, the host's
+    brightness expression) and pitch bend (`voice.mpe_bend_range`, default 48); poly aftertouch and the host's
+    pressure / brightness / volume / pan expressions go to single keys. New values move along 5 ms straight lines.
+    Offline, notes carry curves (`pressure`, `slide`, `bend`: [[s, value], ...]); the renderer hands each such note
+    its own channel (1-15 in turn) and replays the curves as exact ramps, so the Python reference matches the
+    plugin (3 golden cases, -113 dB). Per-note bend gets no extra band-limiting headroom (large upward bends on
+    bright oscillators can alias a little). Raw MIDI 2.0 (UMP, profiles, property exchange) isn't exposed by nih-plug.
+
 ## Next (todo)
 
 - **Granular from samples or live input:** the granular oscillator reads wavetables today; a sample (once the
   sampler settles how samples travel with presets) or the plugin's audio input could become grain sources.
 - **Sampler:** playing recorded audio. Presets would no longer be pure JSON: decide how samples travel with
   shared presets first.
-- **MPE:** per-finger pitch bend, pressure and slide from expressive controllers.
+- **Polyphonic modulation** (CLAP hosts like Bitwig): the host moves a macro per voice.
+- **Release velocity:** how fast a key comes up, as a source (release time, a piano's damper).
 - **Audio to patch (experimental):** the user points the agent at an audio file; the agent builds a patch that
   sounds like it.

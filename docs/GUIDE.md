@@ -218,7 +218,8 @@ To make a slide in your own `notes`, let a note's `dur` extend past the next not
 Mono/legato keep a stack of held notes: releasing the newest note returns (with glide) to the newest one still held,
 like a classic mono synth played live.
 `bend_range` 0..24 semitones (default 2): how far the pitch-bend wheel bends all oscillators, up and down. Leads
-and basses often use 2, guitar-like or dramatic dives 7-12. The plugin also honours the sustain pedal.
+and basses often use 2, guitar-like or dramatic dives 7-12. `mpe_bend_range` 0..96 (default 48, the MPE standard):
+per-note bends from MPE controllers (see Performance controls); match the player's controller setting. The plugin also honours the sustain pedal.
 `chord` (chord memory): semitone offsets every key plays, up to 8, e.g. `[0, 7]` (power fifth), `[0, 3, 7]` (minor),
 `[0, 7, 12, 19]` (wide stack), `[0, -12]` (octave double). One finger plays the whole chord: the classic house stab.
 
@@ -283,8 +284,8 @@ also makes `smooth_random` differ per note: organic). The jumps of `square`, `sa
 ### Modulation
 Sources: `lfo1`..`lfo4` (bipolar -1..1), `amp_env`, `env1`, `env2` (0..1), `velocity` (0..1),
 `key` (octaves from C4, bipolar), `note_random` (fixed random -1..1 per note: per-note variation),
-`macro1`..`macro4` (the knob positions, 0..1; see Macros), `mod_wheel` and `aftertouch` (the player's keyboard,
-0..1; see Performance controls).
+`macro1`..`macro4` (the knob positions, 0..1; see Macros), `mod_wheel`, `aftertouch` and `slide` (the player's
+keyboard, 0..1; `aftertouch` and `slide` are per note on MPE controllers; see Performance controls).
 
 Targets and the unit of `amount`:
 | target | amount unit |
@@ -312,7 +313,7 @@ Targets and the unit of `amount`:
 | `filterN.fm` | filter-FM depth, octaves (needs `fm_from`) |
 | `filter_mix` | 0..1 (parallel routing) |
 | `amp_env.attack`, `.decay`, `.release` (and `env1.*`, `env2.*`) | time **octaves**: +1 = twice as long, -1 = half. Read at key-down; not from envelope sources. `velocity → amp_env.attack -2` = hard notes snap, soft ones swell; `key → amp_env.decay -1` = high notes ring shorter, like a piano |
-| `lfoN.rate` | **octaves**: +1 = twice as fast. Retriggered LFOs: any non-LFO source (`env1 → lfo1.rate` = a wobble that speeds up); free LFOs: macros, mod_wheel, aftertouch only (a *Speed* knob) |
+| `lfoN.rate` | **octaves**: +1 = twice as fast. Retriggered LFOs: any non-LFO source (`env1 → lfo1.rate` = a wobble that speeds up); free LFOs: macros, mod_wheel, aftertouch, slide only (a *Speed* knob) |
 | `amp.level` | dB (tremolo: lfo, -3..-6) |
 | `amp.pan` | pan units (auto-pan) |
 | `fxN.mix` | mix units, any effect but eq (all `fxN` targets: **macros and free-running LFOs** only, `via` a macro; LFO moves update every 64 samples) |
@@ -364,7 +365,7 @@ patch's `macros` before varying it. Saving from the test bin (💾) keeps the us
 loaded library preset writes them in as its new starting positions.
 The plugin's knobs are host parameters "Macro 1".."Macro 4" (automation lanes keep those generic names).
 
-### Performance controls (mod wheel, aftertouch, pitch bend)
+### Performance controls (mod wheel, aftertouch, pitch bend, MPE)
 The player's mod wheel and aftertouch (key pressure) are sources `mod_wheel` and `aftertouch`, 0..1, at rest at 0.
 Wire them to what a player reaches for while playing, so the preset feels alive live. Use `via` to make them
 scale another modulation instead of adding to a target:
@@ -373,6 +374,23 @@ scale another modulation instead of adding to a target:
 - Pads: `mod_wheel` → `filter1.cutoff` +1.5 oct or a wavetable `position`; `aftertouch` → `amp.level` +3 dB.
 - Basses: `mod_wheel` → `filter1.cutoff` +1-2 oct, or LFO → cutoff via `mod_wheel` (wobble on the wheel).
 `render(..., controllers={"mod_wheel": 1})` renders with the wheel up; `knob_check` covers routed wheel/aftertouch.
+
+**MPE** (expressive controllers: Seaboard, LinnStrument, Osmose, Continuum; and per-note expression from MIDI 2.0
+and CLAP/VST3 hosts). Each finger controls its own note: **pressure** (`aftertouch`, per note), **slide** (`slide`,
+moving the finger along the key: MPE's CC74, the host's "brightness" expression) and **pitch bend** (per note,
+`voice.mpe_bend_range` semitones, default 48: glides and per-finger vibrato with no routing). The plugin follows
+them on its own; for sound design, route `aftertouch` and `slide` per sound. The sources are 0 at rest, so wire them
+to add (an MPE player starts every note at 0 pressure). Good habits:
+- `aftertouch` → `amp.level` (+6-12 dB: swell into notes; set the amp envelope's sustain lower so the swell has room)
+  and → `filter1.cutoff` (+1-2 oct); on friction bows and blown tubes, → `oscN.hardness` (bow / breath pressure): the finger plays the bow.
+- `slide` → `filter1.cutoff` (+2-3 oct), a wavetable `position`, or a second oscillator's `level`: the timbre axis.
+- Vibrato needs no LFO on an MPE controller: the finger's wobble is the per-note bend.
+Ordinary keyboards: `aftertouch` is channel pressure (all notes) or polyphonic aftertouch (per key); `slide` is CC74.
+Hosts' per-note volume and pan expressions scale and pan the note directly.
+Hear it offline: give notes curves, `[[seconds from the note's start, value], ...]` (linear between points):
+`{"note": "C4", "dur": 2, "pressure": [[0, 0], [0.6, 1], [2, 0.3]], "slide": [[0, 0.2], [1.5, 0.8]],
+"bend": [[0, 0], [1, 0], [1.4, 2]]}` (bend in semitones). Curves follow the note's voice in mono/legato; the
+arpeggiator ignores them. `controllers={"slide": 0.5}` holds slide still for the whole keyboard.
 
 ### Effects (in list order)
 - `eq`: low_cut_hz (20 = off), high_cut_hz (20000 = off), low_shelf_db @200 Hz, high_shelf_db @5 kHz.

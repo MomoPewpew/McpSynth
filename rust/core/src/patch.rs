@@ -541,6 +541,9 @@ pub struct Voice {
     /// pitch-bend wheel range in semitones
     #[serde(default = "two")]
     pub bend_range: f64,
+    /// MPE: per-note pitch bend range in semitones (bends on member channels 2-16)
+    #[serde(default = "f48")]
+    pub mpe_bend_range: f64,
     /// chord memory: semitone offsets every key plays (empty = off)
     #[serde(default)]
     pub chord: Vec<i32>,
@@ -607,11 +610,12 @@ pub struct Arp {
 default_fn!(arp_up, String, "up".into());
 default_fn!(arp_rate, String, "1/16".into());
 default_fn!(poly, String, "poly".into());
+default_fn!(f48, f64, 48.0);
 default_fn!(legato, String, "legato".into());
 
 impl Default for Voice {
     fn default() -> Self {
-        Self { mode: "poly".into(), glide_s: 0.0, glide_mode: "legato".into(), bend_range: 2.0, chord: Vec::new() }
+        Self { mode: "poly".into(), glide_s: 0.0, glide_mode: "legato".into(), bend_range: 2.0, mpe_bend_range: 48.0, chord: Vec::new() }
     }
 }
 

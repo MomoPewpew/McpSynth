@@ -238,7 +238,8 @@ class Macro(Strict):
 
 ENV_NAMES = ("amp_env", "env1", "env2")
 ENV_TIME_PARAMS = ("attack", "decay", "release")
-MOD_SOURCES_STATIC = ("amp_env", "env1", "env2", "velocity", "key", "note_random", "mod_wheel", "aftertouch")
+MOD_SOURCES_STATIC = ("amp_env", "env1", "env2", "velocity", "key", "note_random", "mod_wheel", "aftertouch", "slide")
+GLOBAL_CONTROLLERS = ("mod_wheel", "aftertouch", "slide")
 
 # target -> (unit description, kind)
 TARGET_UNITS = {
@@ -292,7 +293,7 @@ FX_TARGETS = {
 
 
 class Mod(Strict):
-    source: str = Field(..., description="lfo1..lfo4, macro1..macro4, amp_env, env1, env2, velocity, key, note_random, mod_wheel, aftertouch")
+    source: str = Field(..., description="lfo1..lfo4, macro1..macro4, amp_env, env1, env2, velocity, key, note_random, mod_wheel, aftertouch (pressure: per note with MPE or poly aftertouch), slide (MPE's forward/back finger slide, CC74)")
     target: str = Field(..., description="e.g. filter1.cutoff, osc2.position, pitch, amp.level")
     amount: float = Field(..., ge=-96, le=96, description="In the target's mod unit (see TARGET_UNITS).")
     quantize: bool = Field(False, description="Round this route's contribution to whole target units (e.g. pitch steps in semitones).")
@@ -408,6 +409,7 @@ class Voice(Strict):
     glide_s: float = Field(0.0, ge=0, le=5, description="Portamento time (~99% of the way). Needs mode mono or legato.")
     glide_mode: Literal["legato", "always"] = Field("legato", description="legato = glide only into overlapping notes (acid-style slides); always = glide into every note.")
     bend_range: float = Field(2.0, ge=0, le=24, description="Pitch-bend wheel range in semitones (up and down).")
+    mpe_bend_range: float = Field(48.0, ge=0, le=96, description="MPE: per-note pitch bend range in semitones (bends on MIDI channels 2-16; the MPE standard is 48).")
     chord: list[int] = Field(default_factory=list, max_length=8,
                              description="Chord memory: semitone offsets every key plays, e.g. [0, 7, 12] (root, fifth, octave). Empty = off.")
 
@@ -631,9 +633,10 @@ class Patch(Strict):
                     else:
                         li = int(head[3:]) - 1
                         if li < len(self.lfos) and not self.lfos[li].retrigger and \
-                                not all(u.startswith("macro") or u in ("mod_wheel", "aftertouch") for u in used):
+                                not all(u.startswith("macro") or u in GLOBAL_CONTROLLERS for u in used):
                             errors.append(f"{where}: {head} is free-running (shared by all notes), so only macros, "
-                                          f"mod_wheel and aftertouch can change its rate; set retrigger true for "
+                                          f"mod_wheel, aftertouch and slide can change its rate (their whole-keyboard "
+                                          f"values); set retrigger true for "
                                           f"per-note sources")
         if errors:
             raise ValueError("; ".join(errors))
@@ -740,6 +743,7 @@ class Controllers(Strict):
     """Performance controls held at fixed positions for an offline render (the plugin follows the real ones)."""
     mod_wheel: float = Field(0.0, ge=0, le=1)
     aftertouch: float = Field(0.0, ge=0, le=1)
+    slide: float = Field(0.0, ge=0, le=1, description="MPE slide (CC74) for the whole keyboard.")
     pitch_bend: float = Field(0.0, ge=-1, le=1, description="-1..1 = down/up by voice.bend_range semitones.")
     sidechain_kick: Optional[str] = Field(None, pattern=SYNC_PATTERN, description="A ghost kick into the sidechain input on this grid from the start ('1/4' = four on the floor), for compressors with sidechain: true.")
     kick_audible: bool = Field(True, description="Mix the ghost kick into the render (at -6 dB), to hear the pump in context.")
@@ -750,6 +754,28 @@ class Note(Strict):
     start: float = Field(0.0, ge=0, le=60)
     dur: float = Field(1.0, gt=0, le=60, description="Seconds the key is held (release comes after).")
     vel: float = Field(0.8, ge=0, le=1)
+    pressure: Optional[list[tuple[float, float]]] = Field(
+        None, max_length=256, description="MPE: the note's pressure over time, [[seconds from the note's start, 0..1], ...] "
+        "(linear between points, held before the first and after the last). Drives the aftertouch source.")
+    slide: Optional[list[tuple[float, float]]] = Field(
+        None, max_length=256, description="MPE: the note's slide (forward/back on the key) over time, [[s, 0..1], ...].")
+    bend: Optional[list[tuple[float, float]]] = Field(
+        None, max_length=256, description="MPE: the note's own pitch bend over time, [[s, semitones], ...] (-96..96).")
+
+    @model_validator(mode="after")
+    def _curves(self):
+        for name, lo, hi in (("pressure", 0, 1), ("slide", 0, 1), ("bend", -96, 96)):
+            pts = getattr(self, name)
+            if pts is None:
+                continue
+            if not pts:
+                raise ValueError(f"{name}: give at least one [seconds, value] point")
+            ts = [t for t, _ in pts]
+            if any(not 0 <= t <= 60 for t in ts) or any(b <= a for a, b in zip(ts, ts[1:])):
+                raise ValueError(f"{name}: times must be 0..60 s and increasing")
+            if any(not lo <= v <= hi for _, v in pts):
+                raise ValueError(f"{name}: values must be within {lo}..{hi}")
+        return self
 
 
 def format_validation_error(exc: Exception) -> list[str]:

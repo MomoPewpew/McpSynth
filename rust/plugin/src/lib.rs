@@ -403,12 +403,17 @@ impl Plugin for McpSynth {
                     break;
                 }
                 match ev {
-                    NoteEvent::NoteOn { note, velocity, .. } => self.synth.note_on(note, velocity),
+                    // MPE: channel 1 (0 here) speaks for the whole keyboard, channels 2-16 for the notes on them
+                    NoteEvent::NoteOn { note, velocity, channel, .. } => self.synth.note_on_ch(note, velocity, channel),
                     NoteEvent::NoteOff { note, .. } => self.synth.note_off(note),
-                    NoteEvent::MidiPitchBend { value, .. } => self.synth.set_pitch_bend(value * 2.0 - 1.0),
-                    NoteEvent::MidiChannelPressure { pressure, .. } => self.synth.set_aftertouch(pressure),
-                    // no per-note aftertouch in the engine: the latest key pressure drives the shared source
-                    NoteEvent::PolyPressure { pressure, .. } => self.synth.set_aftertouch(pressure),
+                    NoteEvent::MidiPitchBend { value, channel, .. } => self.synth.channel_bend(channel, value * 2.0 - 1.0),
+                    NoteEvent::MidiChannelPressure { pressure, channel, .. } => self.synth.channel_pressure(channel, pressure),
+                    NoteEvent::MidiCC { cc: 74, value, channel, .. } => self.synth.channel_slide(channel, value),
+                    // per-note: poly aftertouch and the host's note expressions (CLAP / VST3, MIDI 2.0 per-note)
+                    NoteEvent::PolyPressure { note, pressure, .. } => self.synth.note_pressure(note, pressure),
+                    NoteEvent::PolyBrightness { note, brightness, .. } => self.synth.note_slide(note, brightness),
+                    NoteEvent::PolyVolume { note, gain, .. } => self.synth.note_volume(note, gain),
+                    NoteEvent::PolyPan { note, pan, .. } => self.synth.note_pan(note, pan),
                     NoteEvent::PolyTuning { note, tuning, .. } => self.synth.set_note_tuning(note, tuning),
                     NoteEvent::MidiCC { cc: 1, value, .. } => self.synth.set_mod_wheel(value),
                     NoteEvent::MidiCC { cc: 64, value, .. } => self.synth.set_sustain(value >= 0.5),

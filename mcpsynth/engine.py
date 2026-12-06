@@ -384,8 +384,27 @@ class VoicePlan:
     """What one voice plays: a pitch curve, key-down segments, and per-sample velocity / note ordinal.
     note_ord = position of the note-on in time order (keys note_random and retriggered random LFOs)."""
 
-    def __init__(self, start: int, pitch: np.ndarray, segs: list, vel: np.ndarray, note_ord: np.ndarray):
+    def __init__(self, start: int, pitch: np.ndarray, segs: list, vel: np.ndarray, note_ord: np.ndarray, expr=None):
         self.start, self.pitch, self.segs, self.vel, self.note_ord = start, pitch, segs, vel, note_ord
+        self.expr = expr  # None, or per sample (pressure, slide, bend semitones): the notes' MPE curves
+
+
+EXPR_KINDS = ("pressure", "slide", "bend")
+
+
+def has_expr(nt: Note) -> bool:
+    return any(getattr(nt, k) for k in EXPR_KINDS)
+
+
+def expr_curves(nt: Note, on: int, idx: np.ndarray) -> np.ndarray:
+    """A note's (pressure, slide, bend) at absolute sample positions idx; it started at sample `on`. Breakpoints
+    fall on whole samples; linear between them, held outside (the plugin's offline render does the same)."""
+    out = np.zeros((3, len(idx)))
+    for k, name in enumerate(EXPR_KINDS):
+        pts = getattr(nt, name)
+        if pts:
+            out[k] = np.interp(idx, [on + _round(t * SR) for t, _ in pts], [v for _, v in pts])
+    return out
 
 
 def _step(n: int, segs: list, values: list) -> np.ndarray:
@@ -396,9 +415,10 @@ def _step(n: int, segs: list, values: list) -> np.ndarray:
     return out
 
 
-def note_events(notes: list[Note], chord=()) -> list[tuple[int, bool, int, float, int]]:
+def note_events(notes: list[Note], chord=(), exmap=None) -> list[tuple[int, bool, int, float, int]]:
     """(sample, is_on, midi, vel, ordinal), in time order; at the same sample note-offs come first
-    (the real-time render feeds the plugin engine the same sequence). `chord`: offsets each key plays."""
+    (the real-time render feeds the plugin engine the same sequence). `chord`: offsets each key plays.
+    exmap: filled with {ordinal: (on sample, Note)} for notes with MPE curves."""
     order = sorted(range(len(notes)), key=lambda i: notes[i].start)
     ev = []
     j = 0
@@ -409,6 +429,8 @@ def note_events(notes: list[Note], chord=()) -> list[tuple[int, bool, int, float
         for iv in list(chord) or [0]:
             k = to_midi(nt.note) + iv
             if 0 <= k <= 127:
+                if exmap is not None and has_expr(nt):
+                    exmap[j] = (on, nt)
                 ev.append((on, True, k, nt.vel, j))
                 ev.append((off, False, k, 0.0, j))
                 j += 1
@@ -489,7 +511,7 @@ def arp_events(patch: Patch, raw: list, bpm: float) -> list[tuple[int, bool, int
     return out
 
 
-def _mono_plans(patch: Patch, events: list, tail: int) -> list[VoicePlan]:
+def _mono_plans(patch: Patch, events: list, tail: int, exmap: dict) -> list[VoicePlan]:
     """One voice with a stack of held notes (last note wins; releasing it returns to the newest one still held).
     mono retriggers the envelopes on every note change, legato only when no note was held. Glide goes into
     notes played while another is held (glide_mode legato) or into every note (always). A voice that has
@@ -505,7 +527,7 @@ def _mono_plans(patch: Patch, events: list, tail: int) -> list[VoicePlan]:
     def finish(c, n):
         pitch = np.empty(n)
         prev = c["from"]
-        for k, (s0, target, glide) in enumerate(c["changes"]):
+        for k, (s0, target, glide, _) in enumerate(c["changes"]):
             s1 = c["changes"][k + 1][0] if k + 1 < len(c["changes"]) else n
             if s1 <= s0:
                 continue
@@ -516,7 +538,16 @@ def _mono_plans(patch: Patch, events: list, tail: int) -> list[VoicePlan]:
             else:
                 pitch[s0:s1] = target
         segs = [(on, off if off is not None else n) for on, off in c["segs"]]
-        plans.append(VoicePlan(c["start"], pitch, segs, _step(n, segs, c["vel"]), _step(n, segs, c["ord"])))
+        expr = None
+        if exmap:
+            # the expression follows the note the voice is playing
+            expr = np.zeros((3, n))
+            for k, (s0, _, _, o) in enumerate(c["changes"]):
+                s1 = min(n, c["changes"][k + 1][0] if k + 1 < len(c["changes"]) else n)
+                if o in exmap and s1 > s0:
+                    on, nt = exmap[o]
+                    expr[:, s0:s1] = expr_curves(nt, on, c["start"] + np.arange(s0, s1))
+        plans.append(VoicePlan(c["start"], pitch, segs, _step(n, segs, c["vel"]), _step(n, segs, c["ord"]), expr))
         return float(pitch[n - 1])
 
     def change_to(t, midi, vel, ordn, retrig, glide):
@@ -528,7 +559,7 @@ def _mono_plans(patch: Patch, events: list, tail: int) -> list[VoicePlan]:
             cur["segs"].append((rel, None))
             cur["vel"].append(vel)
             cur["ord"].append(ordn)
-        cur["changes"].append((rel, kp[midi], glide and v.glide_s > 0))
+        cur["changes"].append((rel, kp[midi], glide and v.glide_s > 0, ordn))
         cur["off"] = None
 
     for t, is_on, midi, vel, ordn in events:
@@ -579,12 +610,13 @@ def period_keys(patch: Patch) -> int:
 
 def plan_voices(patch: Patch, notes: list[Note], bpm: float = 120.0) -> list[VoicePlan]:
     tail = _tail_samples(patch.envelopes.amp)
+    exmap: dict = {}  # MPE curves (not with the arpeggiator: its notes are its own)
     if patch.arp:
         events = arp_events(patch, note_events(notes), bpm)
     else:
-        events = note_events(notes, patch.voice.chord)
+        events = note_events(notes, patch.voice.chord, exmap)
     if patch.voice.mode != "poly":
-        return _mono_plans(patch, events, tail)
+        return _mono_plans(patch, events, tail, exmap)
     offs = {e[4]: e[0] for e in events if not e[1]}
     kp = key_pitches(patch)
     plans = []
@@ -593,7 +625,10 @@ def plan_voices(patch: Patch, notes: list[Note], bpm: float = 120.0) -> list[Voi
             continue
         gate = offs[ordn] - t
         n = gate + tail
-        plans.append(VoicePlan(t, np.full(n, kp[midi]), [(0, gate)], np.full(n, vel), np.full(n, ordn)))
+        expr = None
+        if ordn in exmap:
+            expr = expr_curves(exmap[ordn][1], t, t + np.arange(n))
+        plans.append(VoicePlan(t, np.full(n, kp[midi]), [(0, gate)], np.full(n, vel), np.full(n, ordn), expr))
     return plans
 
 
@@ -613,8 +648,13 @@ def render_voice(patch: Patch, plan: VoicePlan, vi: int, global_lfos: list, bpm:
         **patch.macro_values(),
         "mod_wheel": ctl.mod_wheel if ctl else 0.0,
         "aftertouch": ctl.aftertouch if ctl else 0.0,
+        "slide": ctl.slide if ctl else 0.0,
         "amp_env": 0.0, "env1": 0.0, "env2": 0.0,
     }
+    if plan.expr is not None:
+        # a note's own pressure / slide, or the whole keyboard's, whichever is higher
+        sources["aftertouch"] = np.maximum(sources["aftertouch"], plan.expr[0])
+        sources["slide"] = np.maximum(sources["slide"], plan.expr[1])
     seg_end = [segs[k + 1][0] if k + 1 < len(segs) else n for k in range(len(segs))]
 
     def retrig_lfo(li, l, mult=None):
@@ -670,6 +710,8 @@ def render_voice(patch: Patch, plan: VoicePlan, vi: int, global_lfos: list, bpm:
     global_pitch = mods.get("pitch", n)
     if ctl and ctl.pitch_bend:
         global_pitch = global_pitch + ctl.pitch_bend * patch.voice.bend_range
+    if plan.expr is not None:
+        global_pitch = global_pitch + plan.expr[2]
     out = np.zeros((2, n))
     raw: dict = {}  # oscillator -> first unison voice's waveform x its own envelope (what cross FM / ring mod use)
     cycle_t: dict = {}  # oscillator -> per sample: where in the sample its first unison voice began a cycle (sync)
@@ -1643,7 +1685,8 @@ def render(patch: Patch, notes: list[Note], tempo_bpm: float = 120.0, controller
     total = render_length(patch, notes, tempo_bpm)
 
     gsrc = {**patch.macro_values(), "mod_wheel": controllers.mod_wheel if controllers else 0.0,
-            "aftertouch": controllers.aftertouch if controllers else 0.0}
+            "aftertouch": controllers.aftertouch if controllers else 0.0,
+            "slide": controllers.slide if controllers else 0.0}
     gmods = _Mods(patch, gsrc)
     global_lfos = []
     for li, l in enumerate(patch.lfos):

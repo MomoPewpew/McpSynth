@@ -31,11 +31,45 @@ const S_RAND: usize = 9;
 const S_MACRO: usize = 10; // 10..14 = macro1..macro4
 const S_WHEEL: usize = S_MACRO + MAX_MACROS;
 const S_AT: usize = S_WHEEL + 1;
-const N_SRC: usize = S_AT + 1;
+const S_SLIDE: usize = S_AT + 1;
+const N_SRC: usize = S_SLIDE + 1;
 /// constant 1: the `via` of routes that have none
 const S_ONE: usize = N_SRC;
 /// Pitch bend glides over this (MIDI sends it in steps); mod wheel and aftertouch use MACRO_SMOOTH_S.
 const BEND_SMOOTH_S: f64 = 0.005;
+/// Per-note expression (MPE, host note expressions) moves to each new value along a straight line this long.
+const EXPR_RAMP_S: f64 = 0.005;
+/// per-note expressions: pressure, slide (0..1), bend (semitones), volume (gain), pan (-1..1)
+const X_PRESS: usize = 0;
+const X_SLIDE: usize = 1;
+const X_BEND: usize = 2;
+const X_VOL: usize = 3;
+const X_PAN: usize = 4;
+
+/// A value moving in a straight line from `from` (at absolute sample `start`) to `to` (`len` samples later).
+#[derive(Debug, Clone, Copy, Default)]
+struct Ramp {
+    from: f64,
+    to: f64,
+    start: u64,
+    len: u64,
+}
+
+impl Ramp {
+    const fn hold(v: f64) -> Self {
+        Self { from: v, to: v, start: 0, len: 0 }
+    }
+    #[inline]
+    fn at(&self, t: u64) -> f64 {
+        if t >= self.start + self.len {
+            self.to
+        } else if t <= self.start {
+            self.from
+        } else {
+            self.from + (self.to - self.from) * ((t - self.start) as f64 / self.len as f64)
+        }
+    }
+}
 
 /// Performance controls held still for an offline render (Python `schema.Controllers`).
 #[derive(Debug, Clone, Copy, serde::Deserialize)]
@@ -43,6 +77,8 @@ const BEND_SMOOTH_S: f64 = 0.005;
 pub struct Controllers {
     pub mod_wheel: f32,
     pub aftertouch: f32,
+    /// MPE slide (CC74) for the whole keyboard
+    pub slide: f32,
     /// -1..1 = down/up by voice.bend_range semitones
     pub pitch_bend: f32,
     /// offline renders: a ghost kick into the sidechain every this many beats (parsed from a sync like "1/4")
@@ -54,7 +90,7 @@ pub struct Controllers {
 
 impl Default for Controllers {
     fn default() -> Self {
-        Self { mod_wheel: 0.0, aftertouch: 0.0, pitch_bend: 0.0, sidechain_kick: None, kick_audible: true }
+        Self { mod_wheel: 0.0, aftertouch: 0.0, slide: 0.0, pitch_bend: 0.0, sidechain_kick: None, kick_audible: true }
     }
 }
 
@@ -1087,6 +1123,7 @@ fn parse_source(s: &str) -> Option<usize> {
         "note_random" => S_RAND,
         "mod_wheel" => S_WHEEL,
         "aftertouch" => S_AT,
+        "slide" => S_SLIDE,
         _ if s.starts_with("macro") => {
             let n: usize = s.strip_prefix("macro")?.parse().ok()?;
             if !(1..=MAX_MACROS).contains(&n) {
@@ -1731,6 +1768,10 @@ struct Voice {
     pitch: f64,
     /// per-note tuning from the host (CLAP / VST3 note expression), semitones
     expr_tune: f64,
+    /// MIDI channel (0-15) of the note: on channels 1-15 (MPE member channels) the channel's expression is the note's
+    ch: u8,
+    /// per-note expressions from the host (poly aftertouch, note expressions): X_PRESS..X_PAN
+    nexpr: [Ramp; 5],
     target: f64,
     glide_from: f64,
     glide_t0: u64,
@@ -1772,6 +1813,8 @@ impl Default for Voice {
             age: 0,
             pitch: 0.0,
             expr_tune: 0.0,
+            ch: 0,
+            nexpr: [Ramp::hold(0.0), Ramp::hold(0.0), Ramp::hold(0.0), Ramp::hold(1.0), Ramp::hold(0.0)],
             target: 0.0,
             glide_from: 0.0,
             glide_t0: 0,
@@ -1855,9 +1898,15 @@ pub struct Synth {
     /// macro knobs: where the host/UI wants them, and the smoothed value the sound follows
     macro_target: [f64; MAX_MACROS],
     macro_cur: [f64; MAX_MACROS],
-    /// mod wheel, aftertouch (0..1), pitch bend (-1..1): target and smoothed
-    ctl_target: [f64; 3],
-    ctl_cur: [f64; 3],
+    /// mod wheel, aftertouch (0..1), pitch bend (-1..1), slide (0..1): target and smoothed
+    ctl_target: [f64; 4],
+    ctl_cur: [f64; 4],
+    /// MPE member channels' expression (pressure, slide, bend in semitones); channel 0 is the whole keyboard's
+    /// (ctl_*) and stays at rest here
+    chan: [[Ramp; 3]; 16],
+    /// channel of the note being started, and the last channel each key was played on (mono returns to held keys)
+    cur_ch: u8,
+    key_ch: [u8; 128],
     /// sustain pedal down, and keys released while it was (they sound until the pedal comes up)
     sustain: bool,
     sustained: [bool; 128],
@@ -1904,8 +1953,11 @@ impl Synth {
             key_counter: 0,
             macro_target: [0.0; MAX_MACROS],
             macro_cur: [0.0; MAX_MACROS],
-            ctl_target: [0.0; 3],
-            ctl_cur: [0.0; 3],
+            ctl_target: [0.0; 4],
+            ctl_cur: [0.0; 4],
+            chan: [[Ramp::default(); 3]; 16],
+            cur_ch: 0,
+            key_ch: [0; 128],
             sustain: false,
             sustained: [false; 128],
             arp_sus: [(0.0, 0); 128],
@@ -1949,6 +2001,104 @@ impl Synth {
         }
     }
 
+    /// MPE slide (CC74) for the whole keyboard, 0..1 (modulation source `slide`).
+    pub fn set_slide(&mut self, v: f32) {
+        if v.is_finite() {
+            self.ctl_target[3] = v.clamp(0.0, 1.0) as f64;
+        }
+    }
+
+    // ---- MPE: channel 0 is the whole keyboard's (an ordinary keyboard, or MPE's master channel); expression on
+    // channels 1-15 belongs to the notes playing there. MPE controllers give every note its own channel.
+
+    fn chan_ramp(&mut self, ch: u8, k: usize, target: f64) {
+        let len = (EXPR_RAMP_S * self.sr as f64) as u64;
+        let now = self.clock;
+        let r = &mut self.chan[ch as usize & 15][k];
+        *r = Ramp { from: r.at(now), to: target, start: now, len };
+    }
+
+    /// Channel pressure (0..1): channel 0 = aftertouch for every note, else the pressure of that channel's notes.
+    pub fn channel_pressure(&mut self, ch: u8, v: f32) {
+        if !v.is_finite() {
+            return;
+        }
+        if ch == 0 {
+            self.set_aftertouch(v)
+        } else {
+            self.chan_ramp(ch, X_PRESS, v.clamp(0.0, 1.0) as f64)
+        }
+    }
+
+    /// CC74 (0..1): channel 0 = slide for every note, else the slide of that channel's notes.
+    pub fn channel_slide(&mut self, ch: u8, v: f32) {
+        if !v.is_finite() {
+            return;
+        }
+        if ch == 0 {
+            self.set_slide(v)
+        } else {
+            self.chan_ramp(ch, X_SLIDE, v.clamp(0.0, 1.0) as f64)
+        }
+    }
+
+    /// Pitch bend (-1..1): channel 0 = the wheel (voice.bend_range), else that channel's notes
+    /// (voice.mpe_bend_range).
+    pub fn channel_bend(&mut self, ch: u8, v: f32) {
+        if !v.is_finite() {
+            return;
+        }
+        if ch == 0 {
+            self.set_pitch_bend(v)
+        } else {
+            let range = self.patch.as_deref().map_or(48.0, |p| p.patch.voice.mpe_bend_range);
+            self.chan_ramp(ch, X_BEND, v.clamp(-1.0, 1.0) as f64 * range)
+        }
+    }
+
+    /// Offline renders: a channel's expression `k` (0 pressure, 1 slide, 2 bend in semitones) goes from `from` now
+    /// to `to` in `len` samples, exactly.
+    pub fn ramp_channel(&mut self, ch: u8, k: usize, from: f64, to: f64, len: u64) {
+        self.chan[ch as usize & 15][k.min(2)] = Ramp { from, to, start: self.clock, len };
+    }
+
+    fn note_ramp(&mut self, note: u8, k: usize, target: f64) {
+        let len = (EXPR_RAMP_S * self.sr as f64) as u64;
+        let now = self.clock;
+        for v in self.voices.iter_mut().filter(|v| v.active && v.note == note) {
+            let r = &mut v.nexpr[k];
+            *r = Ramp { from: r.at(now), to: target, start: now, len };
+        }
+    }
+
+    /// Poly aftertouch / the host's pressure expression for one key, 0..1.
+    pub fn note_pressure(&mut self, note: u8, v: f32) {
+        if v.is_finite() {
+            self.note_ramp(note, X_PRESS, v.clamp(0.0, 1.0) as f64)
+        }
+    }
+
+    /// The host's brightness expression for one key (MPE slide), 0..1.
+    pub fn note_slide(&mut self, note: u8, v: f32) {
+        if v.is_finite() {
+            self.note_ramp(note, X_SLIDE, v.clamp(0.0, 1.0) as f64)
+        }
+    }
+
+    /// The host's volume expression for one key (gain, 1 = unchanged, up to 4).
+    pub fn note_volume(&mut self, note: u8, gain: f32) {
+        if gain.is_finite() {
+            self.note_ramp(note, X_VOL, gain.clamp(0.0, 4.0) as f64)
+        }
+    }
+
+    /// The host's pan expression for one key, -1..1.
+    pub fn note_pan(&mut self, note: u8, pan: f32) {
+        if pan.is_finite() {
+            self.note_ramp(note, X_PAN, pan.clamp(-1.0, 1.0) as f64)
+        }
+    }
+
     /// Pitch-bend wheel -1..1 (bends all oscillators by voice.bend_range semitones).
     pub fn set_pitch_bend(&mut self, v: f32) {
         if v.is_finite() {
@@ -1958,7 +2108,12 @@ impl Synth {
 
     /// Jump the controllers to these positions without gliding (offline renders).
     pub fn set_controllers_now(&mut self, c: Controllers) {
-        self.ctl_target = [c.mod_wheel.clamp(0.0, 1.0) as f64, c.aftertouch.clamp(0.0, 1.0) as f64, c.pitch_bend.clamp(-1.0, 1.0) as f64];
+        self.ctl_target = [
+            c.mod_wheel.clamp(0.0, 1.0) as f64,
+            c.aftertouch.clamp(0.0, 1.0) as f64,
+            c.pitch_bend.clamp(-1.0, 1.0) as f64,
+            c.slide.clamp(0.0, 1.0) as f64,
+        ];
         self.ctl_cur = self.ctl_target;
     }
 
@@ -2101,6 +2256,7 @@ impl Synth {
             age: self.age_counter,
             pitch: p.key_pitch[note as usize & 127],
             target: p.key_pitch[note as usize & 127],
+            ch: self.cur_ch,
             ..Voice::default()
         };
         for (oi, osc) in p.oscs.iter().enumerate() {
@@ -2117,6 +2273,17 @@ impl Synth {
     }
 
     pub fn note_on(&mut self, note: u8, vel: f32) {
+        self.note_on_ch(note, vel, 0);
+    }
+
+    /// A key on MIDI channel `ch` (0-15): on 1-15 the note follows that channel's expression (MPE).
+    pub fn note_on_ch(&mut self, note: u8, vel: f32, ch: u8) {
+        self.cur_ch = ch & 15;
+        self.key_on(note, vel);
+        self.cur_ch = 0;
+    }
+
+    fn key_on(&mut self, note: u8, vel: f32) {
         self.finish_pending();
         let vel = vel as f64;
         if let Some(s) = self.sustained.get_mut(note as usize) {
@@ -2309,6 +2476,7 @@ impl Synth {
         let Some(p) = self.patch.as_deref() else { return };
         let ord = self.note_counter;
         self.note_counter += 1;
+        self.key_ch[note as usize & 127] = self.cur_ch;
         if p.mono {
             self.mono_on(note, vel, ord);
             return;
@@ -2449,6 +2617,7 @@ impl Synth {
         v.off = None;
         v.kill_at = None;
         v.note = note;
+        v.ch = self.key_ch[note as usize & 127];
         v.target = kp;
         if glide {
             v.glide_from = v.pitch; // where the voice was on the previous sample
@@ -2569,6 +2738,7 @@ impl Synth {
                 gs[S_MACRO..S_MACRO + MAX_MACROS].copy_from_slice(&mcur);
                 gs[S_WHEEL] = ccur[0];
                 gs[S_AT] = ccur[1];
+                gs[S_SLIDE] = ccur[3];
                 let m: f64 = p.routes.iter().filter(|r| r.tgt == T_LFO_RATE + li).map(|r| r.value(&gs)).sum();
                 let inc = lfo_rates[li] * 2f64.powf(m.clamp(-8.0, 8.0)) / sr;
                 for i in c0..c1 {
@@ -2587,6 +2757,7 @@ impl Synth {
                 glfo[li][i - c0] = lfo_value(l, ph, lfo_edges[li], seed, li, GLOBAL);
             }
         }
+        let chan = self.chan;
         let voice_bufs = self.voices.iter_mut().zip(self.combs.iter_mut()).zip(self.strings.chunks_mut(MAX_OSCS * OSC_BUF));
         for ((v, combs), strings) in voice_bufs.filter(|((v, _), _)| v.active) {
             let vel_gain = v.vel.max(1e-6).powf(vel_exp);
@@ -2622,7 +2793,11 @@ impl Synth {
                 src[S_RAND] = v.note_rand;
                 src[S_MACRO..S_MACRO + MAX_MACROS].copy_from_slice(&mcur);
                 src[S_WHEEL] = ccur[0];
-                src[S_AT] = ccur[1];
+                // per-note expression (MPE channel, host note expression) or the whole keyboard's, whichever is higher
+                let cx = &chan[v.ch as usize & 15];
+                src[S_AT] = ccur[1].max(cx[X_PRESS].at(abs).max(v.nexpr[X_PRESS].at(abs)));
+                src[S_SLIDE] = ccur[3].max(cx[X_SLIDE].at(abs).max(v.nexpr[X_SLIDE].at(abs)));
+                let bend = bend + cx[X_BEND].at(abs) + v.nexpr[X_BEND].at(abs);
                 for (li, l) in p.lfos.iter().enumerate() {
                     let w = if l.retrigger {
                         if p.lfo_rate_modded[li] {
@@ -3440,11 +3615,12 @@ impl Synth {
                 }
 
                 // amp: envelope, velocity, amp mods
-                let mut amp = a * vel_gain;
+                let mut amp = a * vel_gain * v.nexpr[X_VOL].at(abs);
                 if p.modded[T_AMP_LEVEL] {
                     amp *= db(tg[T_AMP_LEVEL]);
                 }
-                let (gl, gr) = if p.modded[T_AMP_PAN] { pan_gains(tg[T_AMP_PAN]) } else { (1.0, 1.0) };
+                let xpan = v.nexpr[X_PAN].at(abs);
+                let (gl, gr) = if p.modded[T_AMP_PAN] || xpan != 0.0 { pan_gains(tg[T_AMP_PAN] + xpan) } else { (1.0, 1.0) };
                 out_l[i] += (l * amp * gl) as f32;
                 out_r[i] += (r * amp * gr) as f32;
                 v.t += 1;
@@ -3522,6 +3698,13 @@ pub struct Note {
     pub dur: f64,
     #[serde(default = "vel")]
     pub vel: f32,
+    /// MPE curves: [[seconds from the note's start, value], ...] (pressure 0..1, slide 0..1, bend semitones)
+    #[serde(default)]
+    pub pressure: Option<Vec<(f64, f64)>>,
+    #[serde(default)]
+    pub slide: Option<Vec<(f64, f64)>>,
+    #[serde(default)]
+    pub bend: Option<Vec<(f64, f64)>>,
 }
 fn one() -> f64 {
     1.0
@@ -3569,15 +3752,46 @@ pub fn render(patch: Patch, notes: &[Note], sr: f32, seconds: f64, controllers: 
     let total = (seconds * sr as f64) as usize;
     let mut sorted: Vec<&Note> = notes.iter().collect();
     sorted.sort_by(|a, b| a.start.partial_cmp(&b.start).unwrap_or(std::cmp::Ordering::Equal));
-    let mut events: Vec<(usize, bool, u8, f32)> = Vec::new(); // (sample, on?, note, vel)
+    // (sample, order: 0 off / 1 expression / 2 on, event)
+    enum Ev {
+        On(u8, f32, u8),
+        Off(u8),
+        Ramp(u8, usize, f64, f64, u64),
+    }
+    let mut events: Vec<(usize, u8, Ev)> = Vec::new();
+    // notes with MPE curves get their own channel (1-15 in turn), like an MPE controller's notes
+    let mut next_ch = 0u8;
     for n in sorted {
         let Some(k) = note_number(&n.note) else { continue };
         let s = (n.start * sr as f64) as usize;
         let gate = ((n.dur * sr as f64) as usize).max(1);
-        events.push((s, true, k, n.vel));
-        events.push((s + gate, false, k, 0.0));
+        let curves = [&n.pressure, &n.slide, &n.bend];
+        let ch = if curves.iter().any(|c| c.as_ref().is_some_and(|c| !c.is_empty())) {
+            next_ch = next_ch % 15 + 1;
+            next_ch
+        } else {
+            0
+        };
+        if ch > 0 {
+            for (kind, c) in curves.iter().enumerate() {
+                let pts: Vec<(usize, f64)> = c
+                    .as_deref()
+                    .unwrap_or(&[])
+                    .iter()
+                    .map(|&(t, v)| (s + (t * sr as f64 + 0.5).floor() as usize, v))
+                    .collect();
+                // held at the first value until its time, straight lines between points, held after the last
+                let v0 = pts.first().map_or(0.0, |p| p.1);
+                events.push((s, 1, Ev::Ramp(ch, kind, v0, v0, 0)));
+                for w in pts.windows(2) {
+                    events.push((w[0].0, 1, Ev::Ramp(ch, kind, w[0].1, w[1].1, (w[1].0 - w[0].0) as u64)));
+                }
+            }
+        }
+        events.push((s, 2, Ev::On(k, n.vel, ch)));
+        events.push((s + gate, 0, Ev::Off(k)));
     }
-    events.sort_by_key(|e| (e.0, e.1)); // offs before ons at the same sample
+    events.sort_by_key(|e| (e.0, e.1)); // offs, then expression, then ons at the same sample (stable)
     let kick = controllers.sidechain_kick.map(|b| ghost_kick(total, b * 60.0 / tempo_bpm, sr as f64));
     let key: Vec<f32> = kick.as_ref().map_or(Vec::new(), |k| k.iter().map(|v| v.abs()).collect());
     let mut synth = Synth::new(sr, 64);
@@ -3588,16 +3802,15 @@ pub fn render(patch: Patch, notes: &[Note], sr: f32, seconds: f64, controllers: 
     let mut pos = 0;
     let mut ev = events.into_iter().peekable();
     while pos < total {
-        while let Some(&(s, on, k, v)) = ev.peek() {
-            if s > pos {
+        while let Some((s, _, _)) = ev.peek() {
+            if *s > pos {
                 break;
             }
-            if on {
-                synth.note_on(k, v)
-            } else {
-                synth.note_off(k)
+            match ev.next().unwrap().2 {
+                Ev::On(k, v, ch) => synth.note_on_ch(k, v, ch),
+                Ev::Off(k) => synth.note_off(k),
+                Ev::Ramp(ch, kind, from, to, len) => synth.ramp_channel(ch, kind, from, to, len),
             }
-            ev.next();
         }
         let next = ev.peek().map(|e| e.0).unwrap_or(total).min(total);
         let end = next.max(pos + 1).min(total);
@@ -3872,6 +4085,77 @@ mod tests {
         assert!((ratio - 2.0).abs() < 0.01, "ratio {ratio}");
         let ratio = crossings(-0.5) / crossings(0.0);
         assert!((ratio - 2f64.powf(-0.5)).abs() < 0.01, "ratio {ratio}");
+    }
+
+    #[test]
+    fn mpe_channels_scope_expression() {
+        // two sines: A3 on channel 0 (the whole keyboard's), E4 on member channel 3. A bend on channel 3 moves only
+        // E4, by voice.mpe_bend_range; one on channel 0 (the wheel) moves both.
+        let json = r#"{"oscillators": [{"type": "va", "wave": "sine", "random_phase": false}],
+                       "voice": {"bend_range": 12, "mpe_bend_range": 24},
+                       "envelopes": {"amp": {"attack_s": 0.001, "sustain": 1.0}}}"#;
+        let peak_hz = |x: &[f32], lo: f64, hi: f64| -> f64 {
+            // strongest frequency between lo and hi (1 Hz steps, Goertzel-style DFT over 0.5 s)
+            let n = x.len();
+            let mut best = (0.0, lo);
+            let mut f = lo;
+            while f <= hi {
+                let w = TAU * f / 48000.0;
+                let (mut re, mut im) = (0.0, 0.0);
+                for (i, v) in x.iter().enumerate() {
+                    re += *v as f64 * (w * i as f64).cos();
+                    im += *v as f64 * (w * i as f64).sin();
+                }
+                let m = (re * re + im * im) / (n * n) as f64;
+                if m > best.0 {
+                    best = (m, f);
+                }
+                f += 1.0;
+            }
+            best.1
+        };
+        let run = |ch3_bend: f32, wheel: f32| {
+            let mut s = synth_with(json);
+            s.channel_bend(3, ch3_bend); // MPE controllers set a channel's bend before its note
+            s.note_on_ch(57, 1.0, 0);
+            s.note_on_ch(64, 1.0, 3);
+            s.channel_bend(0, wheel);
+            let (mut l, mut r) = (vec![0.0f32; 48000], vec![0.0f32; 48000]);
+            s.process(&mut l, &mut r);
+            let x = &l[24000..];
+            (peak_hz(x, 150.0, 260.0), peak_hz(x, 300.0, 700.0))
+        };
+        let (a, e) = run(0.0, 0.0);
+        assert!((a - 220.0).abs() < 2.0 && (e - 329.6).abs() < 2.0, "{a} {e}");
+        let (a, e) = run(0.5, 0.0); // channel 3 up 12 of its 24 semitones
+        assert!((a - 220.0).abs() < 2.0 && (e - 659.3).abs() < 3.0, "{a} {e}");
+        let (a, e) = run(0.0, -1.0 / 12.0); // the wheel down a semitone moves both
+        assert!((a - 207.7).abs() < 2.0 && (e - 311.1).abs() < 2.0, "{a} {e}");
+    }
+
+    #[test]
+    fn mpe_pressure_is_per_note() {
+        // pressure on channel 2 swells only the note on channel 2; poly aftertouch only its key
+        let json = r#"{"oscillators": [{"type": "va", "wave": "sine", "random_phase": false}],
+                       "envelopes": {"amp": {"attack_s": 0.001, "sustain": 1.0}},
+                       "modulation": [{"source": "aftertouch", "target": "amp.level", "amount": -40}]}"#;
+        let level = |f: &dyn Fn(&mut Synth)| {
+            let mut s = synth_with(json);
+            s.note_on_ch(60, 1.0, 2);
+            s.note_on_ch(72, 1.0, 5);
+            f(&mut s);
+            let (mut l, mut r) = (vec![0.0f32; 9600], vec![0.0f32; 9600]);
+            s.process(&mut l, &mut r);
+            (l[4800..].iter().map(|v| (v * v) as f64).sum::<f64>() / 4800.0).sqrt()
+        };
+        let both = level(&|_| {});
+        let ch2 = level(&|s| s.channel_pressure(2, 1.0));
+        let key72 = level(&|s| s.note_pressure(72, 1.0));
+        let all = level(&|s| s.channel_pressure(0, 1.0));
+        // one of two equal sines at -40 dB leaves about half the RMS (1/sqrt 2)
+        assert!((ch2 / both - 0.7071).abs() < 0.02, "{}", ch2 / both);
+        assert!((key72 / both - 0.7071).abs() < 0.02, "{}", key72 / both);
+        assert!(all / both < 0.02, "{}", all / both);
     }
 
     #[test]

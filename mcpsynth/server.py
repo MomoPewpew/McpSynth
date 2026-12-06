@@ -81,10 +81,11 @@ def render(patch: dict[str, Any], preview: str = "chord", notes: Optional[list[d
     channel; bottom: log-frequency spectrogram; green lines = note on, red dotted = note off).
     preview: chord | single | low | drone | melody | bassline | slides | plucks. Or pass notes:
     [{"note": "C3" or 48, "start": s, "dur": s, "vel": 0..1}, ...] to play your own phrase (overlapping notes =
-    legato/slides in mono/legato voice modes). tempo_bpm drives synced LFOs and delays (previews are at 120).
+    legato/slides in mono/legato voice modes); MPE curves per note: "pressure"/"slide" [[s, 0..1], ...] and "bend"
+    [[s, semitones], ...], times from the note's start. tempo_bpm drives synced LFOs and delays (previews are at 120).
     controllers: hold the performance controls still for the render, e.g. {"mod_wheel": 1, "aftertouch": 0.5,
-    "pitch_bend": -1} (default all 0); {"sidechain_kick": "1/4"} plays a ghost kick into the sidechain (compressors with
-    sidechain: true) and into the render ("kick_audible": false leaves it out of the mix). knob_check (when the patch has macros or routes mod_wheel/aftertouch):
+    "slide": 0.5, "pitch_bend": -1} (default all 0); {"sidechain_kick": "1/4"} plays a ghost kick into the sidechain (compressors with
+    sidechain: true) and into the render ("kick_audible": false leaves it out of the mix). knob_check (when the patch has macros or routes mod_wheel/aftertouch/slide):
     each knob rendered at 0 and 1 vs the designed sound; fix any line flagged with <<. check_knobs=false skips it."""
     try:
         r = studio.render_patch(patch, preview=None if notes else preview, notes=notes, image=include_image,

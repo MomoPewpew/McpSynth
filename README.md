@@ -29,7 +29,7 @@ in a sentence or two how it got there.
 - **The MCP server** (Python) holds the reference engine, the renderer and the analysis. Its tools let the agent
   render sounds, look at them, play them to you, save presets and send them to a plugin instance.
 - **Both engines produce the same sound.** The plugin matches the Python reference to about -100 dB, checked by
-  86 golden cases, each at 48, 44.1 and 96 kHz, on every build.
+  89 golden cases, each at 48, 44.1 and 96 kHz, on every build.
 
 ## The synth
 
@@ -63,6 +63,9 @@ in a sentence or two how it got there.
 - **Plays like an instrument**: pitch-bend wheel (range set per preset), sustain pedal, and the mod wheel and
   aftertouch as modulation sources the agent wires per sound (vibrato on the wheel for leads, filter swells on
   pressure for pads…).
+- **MPE and per-note expression**: on MPE controllers (Seaboard, LinnStrument, Osmose…) every finger has its own
+  pressure, slide and pitch bend; polyphonic aftertouch and the host's per-note expressions (CLAP / VST3, MIDI 2.0)
+  work too, including per-note volume and pan.
 - **Voices**: polyphonic, mono or legato, with glide; chord memory; a tempo-synced arpeggiator (up, down,
   up-down, as played, random, chord; 1-4 octaves; gate).
 - **Community presets**: browse and audition presets shared by other users in the plugin's Community tab
