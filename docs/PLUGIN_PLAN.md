@@ -157,12 +157,17 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     motion loses a little more per pass at the bridge (coupling) and they reach it unevenly, so the decay comes
     in two stages instead of beating to silence. Hardness = hammer speed (0.25-2, felt nonlinearity = brighter);
     level normalized by speed. Buffers: three PHYS_BUF lines per voice and oscillator (~25 MB per instance).
+19. **Piano fitting (done, first round):** `tools/fit`: a fingerprint of a struck-string note (partial
+    frequencies → inharmonicity, partial levels in the first 100 ms, per-partial decay rates, the decay curve, the
+    attack's and the body's third-octave spectra) and a Powell search over Rust renders of C2/C4/C6 soft and loud
+    (15-20 parameters: a preset's settings, key/velocity tracking, and the hammer's constants through the
+    renderer's `tune` hook, which the Python schema rejects so presets can't carry it). 800 renders in 3.5 min
+    took the distance from 17.3 to 5.4; that fit became the hammer's constants. It also showed the string's loss
+    filter was far too dull in the treble (brightness range raised to 98%). Later rounds added a hammer knock and
+    soundboard modes (`knock`, `board` via `tune`, off by default): they scored better and sounded worse.
 
 ## Next (todo)
 
-- **Piano fitting:** fit the hammer's constants (felt, mass, coupling, string weights) and a preset's
-  settings to recorded single notes (the Salamander grand): a fingerprint (partial frequencies, early partial
-  levels, per-partial decay, decay curve) and a scripted search over Rust renders.
 - **Granular from samples or live input:** the granular oscillator reads wavetables today; a sample (once the
   sampler settles how samples travel with presets) or the plugin's audio input could become grain sources.
 - **Sampler:** playing recorded audio. Presets would no longer be pure JSON: decide how samples travel with

@@ -949,8 +949,8 @@ PHYS_GRID = 16
 PHYS_BUF = 8192  # string delay line (power of two): down to ~12 Hz at 96 kHz
 STRING_DC_MAX = 0.999999
 """The string loop's gain at DC stays below this (stability) even when a dull string should ring long."""
-STRING_RING4 = (0.07, 0.9)
-"""brightness 0..1: the 4th harmonic rings 7%..90% as long as the fundamental (log scale), at every pitch. Long rings
+STRING_RING4 = (0.07, 0.98)
+"""brightness 0..1: the 4th harmonic rings 7%..98% as long as the fundamental (log scale), at every pitch. Long rings
 reach their dullest (the loop must stay stable) before 0: add a lowpass after the oscillator for duller."""
 
 
@@ -959,6 +959,8 @@ STIFF_M = 4
 STIFF_B = 0.0016
 """Inharmonicity B at C4 for stiffness 1 (scaled by stiffness^2; like a piano's, lowest around C3 and rising into
 the treble and the wound bass): f_n = n f0 sqrt(1 + B n^2)."""
+STIFF_EXP, STIFF_BASS = 1.0, 0.25
+"""B's shape over the keyboard: (f / C4)^STIFF_EXP + STIFF_BASS (C2 / f)^2 (the wound bass strings)."""
 
 
 def _ap1_delay(a: float, w: float) -> float:
@@ -973,7 +975,7 @@ def stiff_coeff(f: float, stiffness: float) -> float:
     reference partial (around 1-2 kHz) by bisection; the loop is retuned for the stages' delay at f."""
     if stiffness <= 0:
         return 0.0
-    B = min(STIFF_B * stiffness * stiffness * (f / 261.63 + 0.25 * (65.4 / f) ** 2), 0.05)  # lowest near C3
+    B = min(STIFF_B * stiffness * stiffness * ((f / 261.63) ** STIFF_EXP + STIFF_BASS * (65.4 / f) ** 2), 0.05)
     nr = max(2, min(10, int(1500 / f)))
     if nr * f * math.sqrt((1 + B * nr * nr) / (1 + B)) >= 0.45 * SR:
         return 0.0
@@ -1118,21 +1120,40 @@ def friction_string(osc: PhysicalOsc, fq: list, br: list, dm: list, ps: list, se
     return np.asarray(out)
 
 
-HAMMER_P = 2.5
-"""Felt: force = K x compression^HAMMER_P (stiffer the harder it is squeezed: louder = shorter contact = brighter)."""
-HAMMER_MASS = 0.05
+HAMMER_P = 3.59
+"""The hammer's constants (HAMMER_*, BRIDGE_COUPLING, STRING_WEIGHT) were fitted to recorded grand-piano notes
+(Salamander, C2/C4/C6 soft and loud) with tools/fit, then chosen by ear.
+Felt: force = K x compression^HAMMER_P (stiffer the harder it is squeezed: louder = shorter contact = brighter)."""
+HAMMER_MASS = 0.22
 """Hammer mass in string periods at middle C (wave impedance 1 per sample), x sqrt(f / 261.63): the treble's light
 strings meet relatively heavier hammers."""
-HAMMER_T = 0.0005
+HAMMER_T = 0.0008
 """At middle C, a felt this stiff would hold a linear contact this long (s) at hammer speed 1; x (f/261.63)^-0.4."""
 HAMMER_V = (0.25, 2.0)
 """Hammer speed at hardness 0 and 1 (exponential between): the felt's nonlinearity makes faster = shorter = brighter."""
 HAMMER_GAIN = 8.0
+HAMMER_KNOCK = 0.0
+"""The hammer's blow also reaches the soundboard directly: this much of the contact force joins the output."""
+BOARD_GAIN, BOARD_RING = 0.0, 1.0
+"""The soundboard's own modes, rung by the hammer's force (the low boom that blooms under a piano note and the
+energy between its partials): their level, and a multiplier on their ring times."""
+BOARD_MODES = [(55 * 2 ** (i / 3) * (1 + 0.07 * math.sin(2.3 * i)), (55 / (55 * 2 ** (i / 3))) ** 0.5) for i in range(16)]
+"""(Hz, amplitude) of the soundboard modes, 55 Hz-2 kHz, a little irregular; they ring 1.5 s x (55 / f)^0.6."""
+
+
+def board_coeffs(ring_mul: float) -> list:
+    """(2 r cos w, r^2, amplitude x sin w) per soundboard mode."""
+    out = []
+    for f, a in BOARD_MODES:
+        w = TAU * f / SR
+        r = 10 ** (-3 / (1.5 * (55 / f) ** 0.6 * ring_mul * SR))
+        out.append((2 * r * math.cos(w), r * r, a * math.sin(w)))
+    return out
 """Output level per unit of hammer speed: near the pluck exciter's loudness at level_db 0."""
-BRIDGE_COUPLING = 0.0015
+BRIDGE_COUPLING = 0.0036
 """Strings of one key share the bridge: their in-phase motion loses this much more per pass (it drives the
 soundboard), so it dies first and the strings' drift apart rings on: the piano's two-stage decay."""
-STRING_WEIGHT = (1.0, 0.75, 0.55)
+STRING_WEIGHT = (1.0, 0.89, 0.65)
 """How strongly each of a key's strings reaches the bridge: never equal on a real piano, so their beating dips
 instead of cancelling (three equal strings 1.5 cents apart go silent every few seconds)."""
 
@@ -1165,6 +1186,8 @@ def hammer_string(osc: PhysicalOsc, fq: list, br: list, dm: list, ps: list, segs
     gain = 0.0
     active = False
     cpl = BRIDGE_COUPLING if S > 1 else 0.0
+    bco = board_coeffs(BOARD_RING) if BOARD_GAIN else []
+    by1, by2 = [0.0] * len(bco), [0.0] * len(bco)
     for i in range(n):
         k = (fq[i], br[i], dm[i], ps[i]) if i % PHYS_GRID == 0 else key
         if k != key:
@@ -1229,7 +1252,12 @@ def hammer_string(osc: PhysicalOsc, fq: list, br: list, dm: list, ps: list, segs
         if active:
             vh -= ftot / m
             xh += vh
-        out[i] = sum(w * v for w, v in zip(wt, lp)) * wnorm * gain
+        board = 0.0
+        for mi, (c1, c2, gk) in enumerate(bco):
+            yb = c1 * by1[mi] - c2 * by2[mi] + gk * ftot
+            by2[mi], by1[mi] = by1[mi], yb
+            board += yb
+        out[i] = (sum(w * v for w, v in zip(wt, lp)) * wnorm + HAMMER_KNOCK * ftot + BOARD_GAIN * board) * gain
     return np.asarray(out)
 
 

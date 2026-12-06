@@ -448,8 +448,10 @@ const FRICTION_T: f64 = 0.15;
 const FRICTION_GAIN: f64 = 1.5;
 const FRICTION_NOISE: f64 = 0.4;
 const STRING_DC_MAX: f64 = 0.999999;
-/// brightness 0..1: the 4th harmonic rings 7%..90% as long as the fundamental (Python: STRING_RING4).
-const STRING_RING4: (f64, f64) = (0.07, 0.9);
+/// brightness 0..1: the 4th harmonic rings 7%..98% as long as the fundamental (Python: STRING_RING4).
+const STRING_RING4: (f64, f64) = (0.07, 0.98);
+/// stiffness over the keyboard (Python: STIFF_EXP, STIFF_BASS)
+const STIFF_CURVE: (f64, f64) = (1.0, 0.25);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Exciter {
@@ -542,19 +544,50 @@ struct PhysSpec {
     body_mix: f64,
     breath_noise: f64,
     stiffness: f64,
-    /// hammer: strings per key and their detune ratios
+    /// hammer: strings per key and their detune ratios, and its constants (HAMMER_*, or a fitting override)
     strings: usize,
     ratios: [f64; 3],
+    hk: HammerConsts,
+}
+
+#[derive(Clone, Copy)]
+struct HammerConsts {
+    mass: f64,
+    t: f64,
+    p: f64,
+    v: (f64, f64),
+    coupling: f64,
+    w: [f64; 3],
+    knock: f64,
+    stiff: (f64, f64),
+    board: f64,
+    /// soundboard modes (when board != 0)
+    bco: [[f64; 3]; BOARD_N],
 }
 
 // The hammer (Python: HAMMER_*, BRIDGE_COUPLING, STRING_WEIGHT, hammer_string).
-const HAMMER_P: f64 = 2.5;
-const HAMMER_MASS: f64 = 0.05;
-const HAMMER_T: f64 = 0.0005;
+const HAMMER_P: f64 = 3.59;
+const HAMMER_MASS: f64 = 0.22;
+const HAMMER_T: f64 = 0.0008;
 const HAMMER_V: (f64, f64) = (0.25, 2.0);
 const HAMMER_GAIN: f64 = 8.0;
-const BRIDGE_COUPLING: f64 = 0.0015;
-const STRING_WEIGHT: [f64; 3] = [1.0, 0.75, 0.55];
+const HAMMER_KNOCK: f64 = 0.0;
+/// The soundboard's own modes, rung by the hammer's force (Python: BOARD_GAIN, BOARD_RING, BOARD_MODES).
+const BOARD_GAIN: f64 = 0.0;
+const BOARD_RING: f64 = 1.0;
+const BOARD_N: usize = 16;
+
+fn board_coeffs(ring_mul: f64, sr: f64) -> [[f64; 3]; BOARD_N] {
+    std::array::from_fn(|i| {
+        let f = 55.0 * 2f64.powf(i as f64 / 3.0) * (1.0 + 0.07 * (2.3 * i as f64).sin());
+        let a = (55.0 / (55.0 * 2f64.powf(i as f64 / 3.0))).sqrt();
+        let w = TAU * f / sr;
+        let r = 10f64.powf(-3.0 / (1.5 * (55.0 / f).powf(0.6) * ring_mul * sr));
+        [2.0 * r * w.cos(), r * r, a * w.sin()]
+    })
+}
+const BRIDGE_COUPLING: f64 = 0.0036;
+const STRING_WEIGHT: [f64; 3] = [1.0, 0.89, 0.65];
 
 /// One of a key's hammered strings: split at the hammer (nut side and bridge side rings in its buffer slot).
 #[derive(Clone, Copy, Default)]
@@ -628,11 +661,11 @@ fn ap1_delay(a: f64, w: f64) -> f64 {
 }
 
 /// The stiffness allpass coefficient for a string at f Hz (0 = none), solved at one reference partial.
-fn stiff_coeff(f: f64, stiffness: f64, sr: f64) -> f64 {
+fn stiff_coeff(f: f64, stiffness: f64, sr: f64, curve: (f64, f64)) -> f64 {
     if stiffness <= 0.0 {
         return 0.0;
     }
-    let bb = (STIFF_B * stiffness * stiffness * (f / 261.63 + 0.25 * (65.4 / f).powi(2))).min(0.05);
+    let bb = (STIFF_B * stiffness * stiffness * ((f / 261.63).powf(curve.0) + curve.1 * (65.4 / f).powi(2))).min(0.05);
     let nr = ((1500.0 / f) as i64).clamp(2, 10) as f64;
     if nr * f * ((1.0 + bb * nr * nr) / (1.0 + bb)).sqrt() >= 0.45 * sr {
         return 0.0;
@@ -787,6 +820,8 @@ struct PhysState {
     sy: [f64; STIFF_M],
     hs: [HString; 3],
     hm: HammerState,
+    by1: [f64; BOARD_N],
+    by2: [f64; BOARD_N],
 }
 
 impl Default for PhysState {
@@ -812,6 +847,8 @@ impl Default for PhysState {
             sq: i64::MIN,
             hs: [HString::default(); 3],
             hm: HammerState::default(),
+            by1: [0.0; BOARD_N],
+            by2: [0.0; BOARD_N],
             sx: [0.0; STIFF_M],
             sy: [0.0; STIFF_M],
         }
@@ -1172,7 +1209,7 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
                 },
                 None,
             ),
-            Oscillator::Physical { common, model, exciter, material, decay_s, brightness, position, hardness, body, body_size, body_mix, breath_noise, stiffness, strings, string_detune_cents } => {
+            Oscillator::Physical { common, model, exciter, material, decay_s, brightness, position, hardness, body, body_size, body_mix, breath_noise, stiffness, strings, string_detune_cents, tune } => {
                 let srf = sr as f64;
                 let body: Vec<[f64; 4]> = if *body_mix > 0.0 {
                     body_modes(*body)
@@ -1231,6 +1268,21 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
                     body,
                     breath_noise: *breath_noise,
                     stiffness: *stiffness,
+                    hk: {
+                        let t = tune.unwrap_or_default();
+                        HammerConsts {
+                            mass: t.mass.unwrap_or(HAMMER_MASS),
+                            t: t.t.unwrap_or(HAMMER_T),
+                            p: t.p.unwrap_or(HAMMER_P),
+                            v: (t.v_lo.unwrap_or(HAMMER_V.0), t.v_hi.unwrap_or(HAMMER_V.1)),
+                            coupling: t.coupling.unwrap_or(BRIDGE_COUPLING),
+                            w: [STRING_WEIGHT[0], t.w2.unwrap_or(STRING_WEIGHT[1]), t.w3.unwrap_or(STRING_WEIGHT[2])],
+                            knock: t.knock.unwrap_or(HAMMER_KNOCK),
+                            stiff: (t.stiff_exp.unwrap_or(STIFF_CURVE.0), t.stiff_bass.unwrap_or(STIFF_CURVE.1)),
+                            board: t.board.unwrap_or(BOARD_GAIN),
+                            bco: board_coeffs(t.board_ring.unwrap_or(BOARD_RING), sr as f64),
+                        }
+                    },
                     strings: (*strings).clamp(1, 3) as usize,
                     ratios: {
                         let s = (*strings).clamp(1, 3) as usize;
@@ -3003,7 +3055,7 @@ impl Synth {
                                     let q = (192.0 * (f0 / 440.0).log2() + 0.5).floor() as i64;
                                     if q != st.sq {
                                         st.sq = q;
-                                        st.sa = stiff_coeff(440.0 * 2f64.powf(q as f64 / 192.0), ps.stiffness, sr);
+                                        st.sa = stiff_coeff(440.0 * 2f64.powf(q as f64 / 192.0), ps.stiffness, sr, ps.hk.stiff);
                                     }
                                     let beta = pos.clamp(0.02, 0.5);
                                     for j in 0..ns {
@@ -3018,11 +3070,12 @@ impl Synth {
                                 }
                                 if v.t == v.seg_on {
                                     let rel = f0 / 261.63;
-                                    let m = HAMMER_MASS * rel.sqrt() * sr / f0;
-                                    let t = HAMMER_T * rel.powf(-0.4);
-                                    let v0 = HAMMER_V.0 * (HAMMER_V.1 / HAMMER_V.0).powf(hd);
+                                    let hk = &ps.hk;
+                                    let m = hk.mass * rel.sqrt() * sr / f0;
+                                    let t = hk.t * rel.powf(-0.4);
+                                    let v0 = hk.v.0 * (hk.v.1 / hk.v.0).powf(hd);
                                     let k_lin = m * (PI / (t * sr)).powi(2);
-                                    let kk = k_lin * (m / k_lin).sqrt().powf(1.0 - HAMMER_P) / ns as f64;
+                                    let kk = k_lin * (m / k_lin).sqrt().powf(1.0 - hk.p) / ns as f64;
                                     let ys: f64 = st.hs[..ns].iter().map(|h| h.ys).sum();
                                     st.hm = HammerState { xh: ys / ns as f64, vh: v0, m, kk, gain: ps.gain / v0, active: true };
                                 }
@@ -3047,7 +3100,8 @@ impl Synth {
                                     ybr[j] = y;
                                 }
                                 let mean = ybr[..ns].iter().sum::<f64>() / ns as f64;
-                                let cpl = if ns > 1 { BRIDGE_COUPLING } else { 0.0 };
+                                let cpl = if ns > 1 { ps.hk.coupling } else { 0.0 };
+                                let hp = ps.hk.p;
                                 let mut ftot = 0.0;
                                 let hm = st.hm;
                                 for j in 0..ns {
@@ -3059,7 +3113,7 @@ impl Synth {
                                     if hm.active {
                                         let comp = hm.xh - h.ys;
                                         if comp > 0.0 {
-                                            let force = hm.kk * comp.powf(HAMMER_P);
+                                            let force = hm.kk * comp.powf(hp);
                                             ftot += force;
                                             f = force / 2.0;
                                         }
@@ -3072,9 +3126,19 @@ impl Synth {
                                     st.hm.vh -= ftot / st.hm.m;
                                     st.hm.xh += st.hm.vh;
                                 }
-                                let wn = 1.0 / STRING_WEIGHT[..ns].iter().map(|w| w * w).sum::<f64>().sqrt();
-                                let sum: f64 = (0..ns).map(|j| STRING_WEIGHT[j] * st.hs[j].lp).sum();
-                                s = sum * wn * st.hm.gain;
+                                let w = ps.hk.w;
+                                let wn = 1.0 / w[..ns].iter().map(|w| w * w).sum::<f64>().sqrt();
+                                let sum: f64 = (0..ns).map(|j| w[j] * st.hs[j].lp).sum();
+                                let mut board = 0.0;
+                                if ps.hk.board != 0.0 {
+                                    for (mi, c) in ps.hk.bco.iter().enumerate() {
+                                        let yb = c[0] * st.by1[mi] - c[1] * st.by2[mi] + c[2] * ftot;
+                                        st.by2[mi] = st.by1[mi];
+                                        st.by1[mi] = yb;
+                                        board += yb;
+                                    }
+                                }
+                                s = (sum * wn + ps.hk.knock * ftot + ps.hk.board * board) * st.hm.gain;
                             } else if friction {
                                 // a bowed string, split at the bow (Python: friction_string)
                                 const HALF: u64 = PHYS_BUF as u64 / 2;
@@ -3129,7 +3193,7 @@ impl Synth {
                                     if q != st.sq {
                                         // solved on a 1/16-semitone grid: vibrato doesn't re-solve it
                                         st.sq = q;
-                                        st.sa = stiff_coeff(440.0 * 2f64.powf(q as f64 / 192.0), ps.stiffness, sr);
+                                        st.sa = stiff_coeff(440.0 * 2f64.powf(q as f64 / 192.0), ps.stiffness, sr, STIFF_CURVE);
                                     }
                                     let extra = if st.sa != 0.0 { STIFF_M as f64 * ap1_delay(st.sa, TAU * f0 / sr) } else { 0.0 };
                                     (st.n, st.c, st.b, st.p) = string_coeffs(f0, ps.decay_s * dm, br, extra, sr);

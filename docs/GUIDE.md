@@ -507,10 +507,11 @@ The top panel shows level per channel; L and R lines that differ a lot = wide st
     stiffens as it's squeezed, so hardness (= hammer speed; route velocity → hardness, amount 1, base 0) gives
     shorter contact and a brighter tone. `strings` 1-3 per key (`string_detune_cents` 1-2 tuned, 5+ honky-tonk),
     coupled at the bridge: 3 strings = the piano's fast first decay, then a long, shimmering aftersound (decay_s
-    ~14 for it). Ear-tested: hammer clearly beats strike for "hammered"; 3 strings beat 1; a stiffer felt beat
-    a soft one (soft = electric piano); an added soundboard knock was worse. Current best: stiffness 0.5,
-    position 0.12, strings 3, detune 1.5, decay 14, soundboard body_mix 0.5, amp release 0.25. The user still
-    hears it as "not perfect": its constants are being fitted to recorded piano notes.
+    ~14-20 for it). The hammer's constants were fitted to recorded grand-piano notes (tools/fit), then picked
+    by ear against the recording ("very close"). Fitted settings: stiffness 0.52, position 0.145, strings 3,
+    detune 2.35, decay 19.8, brightness 1, hardness 0.07 + velocity 0.37 + key -0.08, soundboard body_mix 0.97,
+    amp attack 0.001 / release 0.25 (the damper). Ear-tested and rejected: an added knock (harsh), the soundboard
+    modes the fit can add (less full), harder or softer felt (B stayed best). Library preset: Grand Piano.
   - Compare variants at matched loudness (A/B/C on brightness, hardness, decay): those three ARE the instrument.
 - **Hi-hat**: white noise + fm (mod_ratio 7.13, index 8, `fixed_hz` ~ 3000-6000 for metal); highpass 24 dB 7-9 kHz;
   amp D 0.04-0.08 (closed) / 0.3-0.6 (open), S 0. Hats measure quiet in LUFS: judge by peak and level_hint.

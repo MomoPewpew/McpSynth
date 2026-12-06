@@ -172,6 +172,10 @@ pub enum Oscillator {
         strings: i64,
         #[serde(default = "one_64")]
         string_detune_cents: f64,
+        /// tuning hook for fitting scripts: overrides the hammer's built-in constants (the Python schema rejects
+        /// it, so presets never carry it)
+        #[serde(default)]
+        tune: Option<HammerTune>,
     },
     /// Granular (Python `GranularOsc`): a cloud of wavetable grains.
     Granular {
@@ -669,6 +673,24 @@ pub struct Patch {
     pub master: Master,
     #[serde(default)]
     pub wavetables: Vec<WaveTableDef>,
+}
+
+/// Hammer constants a fitting script may override (Python HAMMER_* / BRIDGE_COUPLING / STRING_WEIGHT).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct HammerTune {
+    pub mass: Option<f64>,
+    pub t: Option<f64>,
+    pub p: Option<f64>,
+    pub v_lo: Option<f64>,
+    pub v_hi: Option<f64>,
+    pub coupling: Option<f64>,
+    pub w2: Option<f64>,
+    pub w3: Option<f64>,
+    pub knock: Option<f64>,
+    pub stiff_exp: Option<f64>,
+    pub stiff_bass: Option<f64>,
+    pub board: Option<f64>,
+    pub board_ring: Option<f64>,
 }
 
 /// Harmonics per custom wavetable frame (Python `schema.CUSTOM_HARMONICS`).
