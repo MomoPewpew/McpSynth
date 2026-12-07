@@ -182,19 +182,45 @@ def import_sample(path: str, max_seconds: Optional[float] = None) -> str:
 
 @mcp.tool(structured_output=False)
 def import_sfz(path: str, max_layers: Optional[int] = 4, max_seconds: Optional[float] = None,
-               lowest_key: int = 0, highest_key: int = 127) -> str:
+               lowest_key: int = 0, highest_key: int = 127, source_url: Optional[str] = None,
+               controllers: Optional[dict[str, float]] = None) -> str:
     """Import an SFZ instrument (multi-sampled pianos, drums, anything) into the sample store. Returns
-    {"instrument": id, "zones", "samples", "memory_mb", "keys", "notes", "hints"}; play it with
-    {"type": "sampler", "instrument": id} as an oscillator (filters, envelopes, modulation work as usual).
+    {"instrument": id, "zones", "samples", "memory_mb", "keys", "notes", "hints", "source"}; play it with
+    {"type": "sampler", "instrument": id, "source": source} as an oscillator (filters, envelopes, modulation work
+    as usual). source is the rebuild recipe that lets the preset work on other computers (fetch_samples): it needs
+    the pack's direct download URL from its publisher (source_url, a zip or tar archive; ask the user where they got
+    the pack if unsure) and is otherwise filled in. In the plugin, straight-through zones stream from disk past
+    their first 0.25 s, so big instruments cost little memory; release-triggered regions become release zones.
     max_layers keeps that many velocity layers (null = all; each costs memory: a grand piano is ~150 MB per layer).
     max_seconds trims long samples; lowest_key/highest_key keep part of the range. hints: the SFZ's own amp release
-    and velocity tracking, to copy into envelopes.amp.release_s and master.velocity_sensitivity."""
+    and velocity tracking, to copy into envelopes.amp.release_s and master.velocity_sensitivity.
+    controllers: SFZ option switches, {"cc number": value}, overriding the instrument's defaults (the result's
+    "controls" lists what the SFZ labels each one, e.g. "Sampled Release", "Hammer Noise": switch on release
+    noises and resonances that way, re-importing with them)."""
     from . import sfz
     try:
-        r = sfz.import_sfz(path, max_layers=max_layers, max_seconds=max_seconds, keys=(lowest_key, highest_key))
+        from .fetch import source_template
+        r = sfz.import_sfz(path, max_layers=max_layers, max_seconds=max_seconds, keys=(lowest_key, highest_key),
+                           cc=controllers)
+        r["source"] = source_template(path, max_layers, max_seconds, (lowest_key, highest_key), source_url,
+                                      controllers)
     except Exception as e:  # unreadable SFZ, no playable regions
         return json.dumps({"ok": False, "errors": [str(e)]})
     return json.dumps({"ok": True, **r})
+
+
+@mcp.tool(structured_output=False)
+def fetch_samples(patch: dict[str, Any]) -> str:
+    """Bring a sampler patch's instruments into the sample store from their sources (each oscillator's `source`:
+    the pack's own download): use it when a preset from another computer or the community library reports an
+    instrument "not in the sample store". Downloads can be large (a piano pack is often 1 GB or more): tell the user
+    the pack and its size before fetching if they haven't asked for it. Returns per oscillator "present",
+    "fetched", or why not, and the patch (with a new instrument id if the pack had changed)."""
+    from . import fetch
+    try:
+        return json.dumps({"ok": True, **fetch.fetch_patch(patch)}, indent=1)
+    except Exception as e:  # invalid patch
+        return _errors(e)
 
 
 @mcp.tool(structured_output=False)

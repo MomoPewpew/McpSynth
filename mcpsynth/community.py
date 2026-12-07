@@ -69,6 +69,10 @@ def share(patch: dict, category: str, note: str = "", dry_run: bool = False) -> 
         raise ValueError(f"category must be one of {', '.join(CATEGORIES)}")
     if not p.name or p.name == "untitled" or len(p.description) < 10 or not p.tags:
         raise ValueError("a shared preset needs a name, a one-sentence description and tags")
+    from .fetch import share_problems
+    problems = share_problems(p)
+    if problems:
+        raise ValueError("; ".join(problems))
     if any(e["name"].lower() == p.name.lower() for e in index(0)):
         raise ValueError(f"the community library already has a preset named {p.name!r}: pick another name")
     slug = re.sub(r"[^a-z0-9]+", "-", p.name.lower()).strip("-")

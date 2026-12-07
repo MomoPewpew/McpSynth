@@ -3,8 +3,9 @@
 Read: <control> (default_path, note_offset, octave_offset, set_ccN), <global>, <master>, <group>, <region> with
 inheritance; #define and #include. Mapped opcodes: sample, key, lokey, hikey, pitch_keycenter, lovel, hivel, tune,
 transpose, volume, pan, offset, loop_mode, loop_start/loopstart, loop_end/loopend, pitch_keytrack, lorand, hirand,
-seq_length, seq_position, and locc/hicc conditions (evaluated at the instrument's default controller values).
-Skipped with a note: release-triggered regions (trigger=release), regions started by controllers (on_locc..),
+seq_length, seq_position, trigger (attack, first, legato; release and release_key become release zones), rt_decay,
+and locc/hicc conditions (evaluated at the instrument's default controller values).
+Skipped with a note: regions started by controllers (on_locc..),
 and every other opcode (envelopes, filters, effects: the patch does those).
 """
 from __future__ import annotations
@@ -71,7 +72,7 @@ def parse(path) -> tuple[list[dict], dict]:
         for j, m in enumerate(ms):
             end = ms[j + 1].start() if j + 1 < len(ms) else len(body)
             val = body[m.end():end].strip()
-            if m.group(1) != "sample":
+            if m.group(1) != "sample" and not m.group(1).lower().startswith("label_"):
                 val = val.split()[0] if val.split() else ""
             ops[m.group(1).lower()] = val
         if header == "control":
@@ -97,25 +98,33 @@ def _f(r: dict, *keys, default=0.0) -> float:
     return default
 
 
-def import_sfz(path, max_layers: int | None = 4, max_seconds: float | None = None, keys: tuple[int, int] = (0, 127)) -> dict:
+def import_sfz(path, max_layers: int | None = 4, max_seconds: float | None = None, keys: tuple[int, int] = (0, 127),
+               cc: dict | None = None) -> dict:
     """Import an SFZ instrument. max_layers: keep at most this many velocity layers (evenly chosen, ranges widened
-    to cover the gaps); max_seconds: trim samples (with a fade) to save memory. Returns {"instrument": id,
+    to cover the gaps); max_seconds: trim samples (with a fade) to save memory; cc: controller values that override
+    the instrument's defaults (set_ccN) for its locc/hicc conditions, e.g. {20: 127} to switch on an option the SFZ
+    labels on CC20 ("controls" in the result lists the labels). Returns {"instrument": id,
     "zones": count, "samples": count, "memory_mb", "notes": [...], "hints": {...}}."""
     path = Path(path)
     regions, control = parse(path)
     notes: list[str] = []
     base = path.parent / control.get("default_path", "").replace("\\", "/")
     note_offset = int(_f(control, "note_offset")) + 12 * int(_f(control, "octave_offset"))
-    cc = {int(k[6:]): float(v) for k, v in control.items() if k.startswith("set_cc") and k[6:].isdigit()}
+    labels = {int(k[8:]): v for k, v in control.items() if k.startswith("label_cc") and k[8:].isdigit()}
+    cc_values = {int(k[6:]): float(v) for k, v in control.items() if k.startswith("set_cc") and k[6:].isdigit()}
+    cc_values.update({int(k): float(v) for k, v in (cc or {}).items()})
+    cc = cc_values
     skipped = Counter()
     keep = []
     for r in regions:
         if "sample" not in r:
             skipped["no sample"] += 1
             continue
-        if r.get("trigger", "attack") not in ("attack", "first", "legato"):
-            skipped[f"trigger={r['trigger']}"] += 1
+        trig = r.get("trigger", "attack")
+        if trig not in ("attack", "first", "legato", "release", "release_key"):
+            skipped[f"trigger={trig}"] += 1
             continue
+        r["_rel"] = trig in ("release", "release_key")
         if any(k.startswith("on_locc") or k.startswith("on_hicc") for k in r):
             skipped["started by a controller"] += 1
             continue
@@ -150,7 +159,8 @@ def import_sfz(path, max_layers: int | None = 4, max_seconds: float | None = Non
         notes.append(f"skipped {n} regions ({why})")
 
     # velocity layers: keep max_layers of them, widened so every velocity still lands on one
-    layers = sorted({(r["_lv"], r["_hv"]) for r in keep})
+    # (release regions keep their own ranges)
+    layers = sorted({(r["_lv"], r["_hv"]) for r in keep if not r["_rel"]})
     if max_layers and len(layers) > max_layers:
         chosen = [layers[int(round(i))] for i in np.linspace(0, len(layers) - 1, max_layers)]
         remap = {}
@@ -158,9 +168,10 @@ def import_sfz(path, max_layers: int | None = 4, max_seconds: float | None = Non
         for k, (lv, hv) in enumerate(chosen):
             remap[(lv, hv)] = (prev_hi + 1, 127 if k == len(chosen) - 1 else hv)
             prev_hi = hv
-        keep = [r for r in keep if (r["_lv"], r["_hv"]) in remap]
+        keep = [r for r in keep if r["_rel"] or (r["_lv"], r["_hv"]) in remap]
         for r in keep:
-            r["_lv"], r["_hv"] = remap[(r["_lv"], r["_hv"])]
+            if not r["_rel"]:
+                r["_lv"], r["_hv"] = remap[(r["_lv"], r["_hv"])]
         notes.append(f"kept {max_layers} of {len(layers)} velocity layers (max_layers)")
 
     zones = []
@@ -201,6 +212,9 @@ def import_sfz(path, max_layers: int | None = 4, max_seconds: float | None = Non
             z.update(loop=loop, loop_start=int(ls), loop_end=int(le) + 1)
         if "lorand" in r or "hirand" in r:
             z.update(rand_lo=_f(r, "lorand"), rand_hi=_f(r, "hirand", default=1.0))
+        if r["_rel"]:
+            z.update(trigger="release", rt_decay=max(0.0, min(200.0, _f(r, "rt_decay"))))
+            z.pop("loop", None)
         if "seq_length" in r:
             z.update(seq_length=max(1, int(_f(r, "seq_length", default=1))),
                      seq_position=max(1, int(_f(r, "seq_position", default=1))))
@@ -208,6 +222,8 @@ def import_sfz(path, max_layers: int | None = 4, max_seconds: float | None = Non
         zones.append({k: v for k, v in z.items() if v != _DEFAULTS.get(k)})
     if missing:
         notes.append(f"{len(missing)} sample files not found, e.g. {missing[0]}")
+    if any(z.get("trigger") == "release" for z in zones):
+        notes.append(f"{sum(z.get('trigger') == 'release' for z in zones)} release zones: they play at key-up")
     if not zones:
         raise ValueError("no playable regions in " + path.name + ("; " + "; ".join(notes) if notes else ""))
     if any(r.get("loop_mode") == "one_shot" for r in keep):
@@ -220,6 +236,7 @@ def import_sfz(path, max_layers: int | None = 4, max_seconds: float | None = Non
         hints["amp_veltrack"] = _f(regions[0], "amp_veltrack") / 100
     inst = samples.store_zones(zones)
     return {"instrument": inst, "zones": len(zones), "samples": len({v[0] for v in hashes.values() if v}),
+            "controls": {str(k): {"label": v, "value": cc.get(k, 0.0)} for k, v in sorted(labels.items())},
             "memory_mb": round(mem / 2 ** 20, 1), "keys": [min(z.get("lo_key", 0) for z in zones),
                                                           max(z.get("hi_key", 127) for z in zones)],
             "notes": notes, "hints": hints}

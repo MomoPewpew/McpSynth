@@ -42,7 +42,9 @@ def _make_samples() -> dict:
         return np.stack([x, np.roll(x, 7) * 0.9][:chans])
     out = {}
     for name, (sr, secs, f0, ch, dec, bits) in {"a": (44100, 1.5, 220.0, 2, 1.5, 24), "b": (48000, 0.8, 440.0, 1, 0.3, 16),
-                                               "c": (47000, 1.0, 330.0, 1, 3.0, 24)}.items():
+                                               "c": (47000, 1.0, 330.0, 1, 3.0, 24),
+                                               # long enough to stream past its head in the plugin engine
+                                               "long": (44100, 3.0, 196.0, 2, 0.4, 24)}.items():
         p = d / f"{name}.wav"
         p.write_bytes(samples.write_wav_bytes(tone(sr, secs, f0, ch, dec), sr, bits))
         out[name] = samples.import_file(p)[0]
@@ -632,6 +634,27 @@ CASES = {
                                  "modulation": [{"source": "velocity", "target": "osc1.density", "amount": 1},
                                                 {"source": "key", "target": "osc1.grain", "amount": -0.5}],
                                  "envelopes": {"amp": {"attack_s": 0.01, "sustain": 0.8, "release_s": 0.3}}}, "melody"),
+    # release-triggered zones: at key-up, past the filter and envelopes, quieter the longer the key was held
+    "sampler_release_poly": ({"oscillators": [{"type": "sampler", "pan": 0.2, "zones": [
+                                  {"sample": SMP["a"], "root": 57, "loop": "forward", "loop_start": 2000, "loop_end": 9000},
+                                  {"sample": SMP["c"], "root": 64, "trigger": "release", "rt_decay": 6, "gain_db": -3,
+                                   "keytrack": 0.5, "pan": -0.4, "hi_vel": 0.8},
+                                  {"sample": SMP["b"], "root": 69, "trigger": "release", "lo_vel": 0.8, "offset": 200}]}],
+                              "filters": [{"type": "lowpass", "cutoff_hz": 900}],
+                              "envelopes": {"amp": {"attack_s": 0.005, "sustain": 0.7, "release_s": 0.15}}}, "chord"),
+    "sampler_release_mono": ({"oscillators": [{"type": "sampler", "semitones": -2, "zones": [
+                                  {"sample": SMP["b"], "root": 69},
+                                  {"sample": SMP["c"], "root": 64, "trigger": "release", "rt_decay": 20}]}],
+                              "voice": {"mode": "mono", "glide_s": 0.05},
+                              "envelopes": {"amp": {"attack_s": 0.005, "sustain": 0.9, "release_s": 0.1}}}, "melody"),
+    # disk streaming (Rust): pages past the head, pitched up and down, a release zone and an offset past the head
+    "sampler_streamed": ({"oscillators": [{"type": "sampler", "zones": [
+                              {"sample": SMP["long"], "root": 55, "hi_key": 62},
+                              {"sample": SMP["long"], "root": 50, "lo_key": 63, "offset": 30000, "tune_cents": 30},
+                              {"sample": SMP["long"], "root": 60, "trigger": "release", "gain_db": -12}]}],
+                          "envelopes": {"amp": {"attack_s": 0.002, "sustain": 1.0, "release_s": 0.3}}},
+                         [{"note": 48, "start": 0, "dur": 2.6, "vel": 0.7}, {"note": 67, "start": 0.3, "dur": 1.0},
+                          {"note": 60, "start": 1.2, "dur": 0.9, "vel": 0.5}, {"note": 72, "start": 1.5, "dur": 1.2}]),
     # granular from the live input (offline: input_preview stands in): position = how far back
     "granular_live_preview": ({"oscillators": [{"type": "granular", "live_input": True, "input_preview": SMP["a"],
                                                 "input_seconds": 1.5, "sample_root": 57, "position": 0.3,

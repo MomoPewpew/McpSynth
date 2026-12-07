@@ -130,14 +130,16 @@ def test_sfz_import(store):
 <region> sample=n60_v3.wav lokey=60 hikey=72 pitch_keycenter=60 lovel=91 hivel=127 /* loud */
 """)
     r = sfz.import_sfz(d / "inst.sfz", max_layers=2)
-    assert r["zones"] == 4 and r["samples"] == 4 and r["keys"] == [48, 72]
-    assert any("trigger=release" in n for n in r["notes"]) and r["hints"]["amp_release_s"] == 0.7
+    assert r["zones"] == 5 and r["samples"] == 5 and r["keys"] == [0, 127]
+    assert any("release zones" in n for n in r["notes"]) and r["hints"]["amp_release_s"] == 0.7
     zones = json.loads((store / "store" / f"{r['instrument']}.json").read_text())
     # 2 of 3 layers kept (softest, loudest), widened to cover every velocity
     z48 = sorted((z for z in zones if z["root"] == 48), key=lambda z: z.get("lo_vel", 0))
     assert z48[0].get("lo_vel", 0) == 0 and z48[0]["hi_vel"] == pytest.approx(40.5 / 127, abs=1e-6)
     assert z48[1]["lo_vel"] == pytest.approx(40.5 / 127, abs=1e-6) and "hi_vel" not in z48[1]
     assert z48[1]["tune_cents"] == -5
+    rel = [z for z in zones if z.get("trigger") == "release"]
+    assert len(rel) == 1 and rel[0]["sample"] != z48[0]["sample"]
     p = Patch.model_validate({"oscillators": [{"type": "sampler", "instrument": r["instrument"]}], "envelopes": ENV})
     x = engine.render(p, [Note(note=60, dur=0.3, vel=0.9)])[0]
     assert abs(peak_hz(x[int(0.03 * SR):int(0.28 * SR)]) - 261.63) < 1
@@ -219,3 +221,22 @@ def test_live_input_validation(store):
     with pytest.raises(ValidationError, match="supports"):  # freeze needs live_input
         Patch.model_validate({"oscillators": [{"type": "granular"}], "macros": [{"name": "F"}],
                               "modulation": [{"source": "macro1", "target": "osc1.freeze", "amount": 1}]})
+
+
+# ---- release-triggered zones
+
+def test_release_zones_play_at_key_up_past_the_filter_and_fade_with_hold_time(store):
+    att = samples.import_file(put(store, "a.wav", tone(48000, 2.0, 220), 48000))[0]
+    rel = samples.import_file(put(store, "r.wav", tone(48000, 0.4, 3000), 48000))[0]
+    def patch(rt=0.0):
+        return Patch.model_validate({"oscillators": [{"type": "sampler", "zones": [
+            {"sample": att, "root": 57}, {"sample": rel, "root": 60, "keytrack": 0, "trigger": "release", "rt_decay": rt}]}],
+            "filters": [{"type": "lowpass", "cutoff_hz": 300, "slope_db": 24}],
+            "envelopes": {"amp": {"attack_s": 0.001, "sustain": 1.0, "release_s": 0.02}}})
+    x = engine.render(patch(), [Note(note=60, dur=0.5)])[0]
+    before, after = x[int(0.1 * SR):int(0.45 * SR)], x[int(0.55 * SR):int(0.85 * SR)]
+    assert abs(peak_hz(after) - 3000) < 5  # the 3 kHz release noise, untouched by the 300 Hz lowpass
+    assert np.abs(after).max() > 0.1 and peak_hz(before) < 400  # and none of it while held
+    # rt_decay 10 dB/s, held 1 s: 10 dB quieter than held 0 s... compare holds of 0.5 s and 1.5 s
+    lvl = lambda d: np.abs(engine.render(patch(10), [Note(note=60, dur=d)])[0][int((d + 0.1) * SR):int((d + 0.3) * SR)]).max()
+    assert abs(20 * np.log10(lvl(0.5) / lvl(1.5)) - 10) < 0.5

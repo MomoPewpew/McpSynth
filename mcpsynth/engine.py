@@ -621,7 +621,7 @@ def period_keys(patch: Patch) -> int:
 
 
 def plan_voices(patch: Patch, notes: list[Note], bpm: float = 120.0) -> list[VoicePlan]:
-    tail = _tail_samples(patch.envelopes.amp)
+    tail = max(_tail_samples(patch.envelopes.amp), release_tail(patch))
     exmap: dict = {}  # MPE curves (not with the arpeggiator: its notes are its own)
     if patch.arp:
         events = arp_events(patch, note_events(notes), bpm)
@@ -742,6 +742,7 @@ def render_voice(patch: Patch, plan: VoicePlan, vi: int, global_lfos: list, bpm:
     out = np.zeros((2, n))
     raw: dict = {}  # oscillator -> first unison voice's waveform x its own envelope (what cross FM / ring mod use)
     cycle_t: dict = {}  # oscillator -> per sample: where in the sample its first unison voice began a cycle (sync)
+    post = None  # release samples, added after the filters and envelopes
 
     for oi, osc in enumerate(patch.oscillators):
         key = f"osc{oi + 1}"
@@ -787,8 +788,11 @@ def render_voice(patch: Patch, plan: VoicePlan, vi: int, global_lfos: list, bpm:
             out[1] += cloud[1] * level
             continue
         if isinstance(osc, SamplerOsc):
-            out += sampler_wave(osc, oi, n, segs, plan, patch.seed, note_pitch, osc.semitones + osc.cents / 100,
-                                pitch_mod, pan) * level
+            att, rel = sampler_wave(osc, oi, n, segs, plan, patch.seed, note_pitch, osc.semitones + osc.cents / 100,
+                                    pitch_mod, pan, patch.master.velocity_sensitivity)
+            out += att * level
+            if rel is not None:
+                post = rel if post is None else post + rel
             continue
         if isinstance(osc, PhysicalOsc):
             freq = np.broadcast_to(midi_to_hz(base_pitch + pitch_mod), (n,))
@@ -938,6 +942,8 @@ def render_voice(patch: Patch, plan: VoicePlan, vi: int, global_lfos: list, bpm:
     gl, gr = _pan_gains(mods.get("amp.pan", n))
     out[0] *= amp * gl
     out[1] *= amp * gr
+    if post is not None:
+        out += post  # release samples: past the filters and envelopes
     return out
 
 
@@ -956,12 +962,13 @@ TAG_GRAIN = 32  # + oscillator index: grain parameters
 TAG_SAMPLER = 40  # + oscillator index: a note's random number for zone variations
 
 
-def pick_zones(osc: SamplerOsc, key: int, vel: float, u: float, ordn: int) -> list:
-    """The zones a note plays: key, velocity, random number and round-robin step match; the first MAX_LAYERS."""
+def pick_zones(osc: SamplerOsc, key: int, vel: float, u: float, ordn: int, trigger: str = "attack") -> list:
+    """The zones a key-down (or key-up: trigger "release") plays: key, velocity, random number and round-robin step
+    match; the first MAX_LAYERS."""
     from .schema import MAX_LAYERS
     out = []
     for z in sampler_zones(osc):
-        if z.lo_key <= key <= z.hi_key and z.lo_vel <= vel <= z.hi_vel and z.rand_lo <= u < z.rand_hi \
+        if z.trigger == trigger and z.lo_key <= key <= z.hi_key and z.lo_vel <= vel <= z.hi_vel and z.rand_lo <= u < z.rand_hi \
                 and ordn % z.seq_length + 1 == z.seq_position:
             out.append(z)
             if len(out) == MAX_LAYERS:
@@ -1060,8 +1067,22 @@ def zone_loop(z, frames: int) -> tuple:
     return z.loop, z.loop_start, le
 
 
+def release_tail(patch: Patch) -> int:
+    """Samples a voice lives after key-up for its release zones: the longest at its own speed (pitched lower, it is
+    cut there). Rust: CompiledPatch::release_tail."""
+    from . import samples
+    tail = 0
+    for osc in patch.oscillators:
+        if isinstance(osc, SamplerOsc):
+            for z in sampler_zones(osc):
+                if z.trigger == "release":
+                    w = samples.load(z.sample)
+                    tail = max(tail, int(w.data.shape[1] / (w.sr / SR)) + 64)
+    return tail
+
+
 def sampler_wave(osc: SamplerOsc, oi: int, n: int, segs: list, plan, seed: int, note_pitch, offset: float, pitch_mod,
-                 pan) -> np.ndarray:
+                 pan, vel_sens: float = 0.5) -> tuple:
     """Stereo sampler output for one voice. Each key-down picks its zones; each zone reads its sample from `offset`
     at 2^((note - root) x keytrack + tune + pitch mods) x (sample rate / output rate) frames per output sample, with
     4-point Catmull-Rom interpolation, looping as the zone says. Rust: engine.rs, OscKind::Sampler (same arithmetic)."""
@@ -1100,7 +1121,34 @@ def sampler_wave(osc: SamplerOsc, oi: int, n: int, segs: list, plan, seed: int, 
             gl, gr = _pan_gains(pan[on:end] + z.pan)
             out[0, on:end] += yl * g * gl
             out[1, on:end] += yr * g * gr
-    return out
+    # key-ups: release zones, each trigger playing until its samples end or the voice's next key-up
+    rels = [(off, k) for k, (on, off) in enumerate(segs)
+            if off < min(segs[k + 1][0] if k + 1 < len(segs) else n, n)]
+    if not any(z.trigger == "release" for z in sampler_zones(osc)) or not rels:
+        return out, None
+    post = np.zeros((2, n))
+    for r, (off, k) in enumerate(rels):
+        end = rels[r + 1][0] if r + 1 < len(rels) else n
+        on = segs[k][0]
+        ordn = int(plan.note_ord[on])
+        vel = float(plan.vel[on])
+        u = (float(hash_uniform(seed, TAG_SAMPLER + oi, ordn, 1)[0]) + 1.0) / 2.0
+        held = (off - on) / SR
+        vg = vel ** (2 * vel_sens)
+        for z in pick_zones(osc, plan.keys[k], vel, u, ordn, "release"):
+            w = samples.load(z.sample)
+            frames = w.data.shape[1]
+            rate = w.sr / SR
+            ex = (float(note_pitch[off]) - z.root) * z.keytrack + z.tune_cents / 100 + offset
+            inc = 2.0 ** (ex / 12) * rate
+            m = end - off
+            p = np.cumsum(np.concatenate(([float(z.offset)], np.full(m - 1, inc))))
+            ys = [np.where(p < frames, read_sample(w.data[c], p), 0.0) for c in range(w.data.shape[0])]
+            g = db(z.gain_db - z.rt_decay * held) * db(osc.level_db) * vg
+            gl, gr = _pan_gains(osc.pan + z.pan)
+            post[0, off:end] += ys[0] * g * gl
+            post[1, off:end] += ys[-1] * g * gr
+    return out, post
 MAX_GRAINS = 32
 """Grains sounding at once per voice and oscillator: a grain that would be the 33rd is skipped."""
 GRAIN_GAIN = 1.5
@@ -1861,7 +1909,8 @@ def synced_wave(look, inc: np.ndarray, ph0: float, cycle_t: np.ndarray, xoff: np
 def render_length(patch: Patch, notes: list[Note], tempo_bpm: float = 120.0) -> int:
     """Samples a render of these notes lasts before trimming: the notes, the release, and the effect tails."""
     note_end = max(nt.start + nt.dur for nt in notes)
-    tail = 2.0 * patch.envelopes.amp.release_s + fxmod.tail_seconds(patch.effective_fx(), tempo_bpm)
+    tail = max(2.0 * patch.envelopes.amp.release_s, release_tail(patch) / SR) \
+        + fxmod.tail_seconds(patch.effective_fx(), tempo_bpm)
     if patch.arp:
         tail += arp_step_samples(patch.arp, tempo_bpm) / SR
     return int(min(note_end + tail + 0.1, MAX_SECONDS) * SR)

@@ -210,13 +210,30 @@ Use `synth_guide(section="schema")` for the exact JSON Schema.
     random pitches snapped to octaves/fifths, or small.
 - **sampler**: plays recorded samples, mapped to keys and velocities, through the filters, envelopes and
   modulation like any oscillator. Samples live in the user's **sample store** (`~/.mcpsynth/samples`, by content
-  id), so presets stay small; a sampler preset only works where its samples are (don't offer it to the community
-  library unless the samples are the user's own to share).
+  id), so presets stay small. A sampler preset works on another computer through its **source** (below), never by
+  copying the samples.
   - Get samples in: `import_sfz(path)` for an SFZ instrument (multi-sampled pianos, drums, orchestral: returns an
     `instrument` id, the zone count, `memory_mb`, notes and hints) or `import_sample(path)` for one file (returns a
     `sample` id, its length, a rough `root_estimate` and any loops in the file). WAV is built in; FLAC/OGG need
-    the `soundfile` Python package. `max_layers` (default 4) keeps that many velocity layers: each costs memory
-    (a grand piano is ~150 MB per layer, held in RAM while the preset is loaded); `max_seconds` trims long tails.
+    the `soundfile` Python package. `max_layers` (default 4) keeps that many velocity layers; `max_seconds` trims
+    long tails. In the plugin, zones that play straight through (no loop) **stream from disk**: only their first
+    0.25 s stays in memory and the rest is read while the note plays, so even every layer of a grand piano costs
+    little RAM (the sample store on disk still holds every layer imported). `controllers` switches on SFZ options
+    the instrument labels on a CC (the result's `controls`): e.g. a piano's "Sampled Release" and "Hammer Noise"
+    are release samples that are off at the SFZ's defaults.
+  - **Release zones** (`"trigger": "release"`; SFZ `trigger=release` regions import as these): they play at key-up,
+    once to their end, matched by the key and the note-on velocity: a piano's damper thump, key-off noise and string
+    resonance. They skip the voice's filters and envelopes (a separate one-shot sound), take the oscillator's level
+    and pan and the note's velocity gain, and fade by `rt_decay` dB per second the key was held. The voice lives on
+    until they finish.
+  - **Source** (the rebuild recipe): `"source": {"url": "<the pack's direct download from its publisher, a zip, tar
+    or 7z>", "sfz": "<the .sfz inside it, or the end of its path>", "max_layers": 4, "cc": {...}, "pack": "<name>",
+    "license": "<as stated>"}` next to `instrument`. `import_sfz` returns one ready to use (pass `source_url`, or
+    ask the user where the pack came from). Imports are deterministic, so on another computer `fetch_samples(patch)`
+    downloads the pack, imports it with the same settings and gets the same instrument id (or reports that the pack
+    has changed since, and gives the new id). Only sampler presets whose instruments all have sources can go to the
+    community library; inline zones and granular `sample` / `input_preview` can't (other people won't have those
+    files). Before fetching a big pack the user didn't ask for, tell them its name and size.
   - Use: `{"type": "sampler", "instrument": "<id>"}`, or zones listed inline: `"zones": [{"sample": "<id>",
     "root": 60, "lo_key": 0, "hi_key": 127, "lo_vel": 0, "hi_vel": 1, ...}]`. Zone fields: `root` (MIDI note the
     sample sounds at), key range `lo_key`/`hi_key`, velocity range `lo_vel`/`hi_vel` (0..1), `tune_cents`,

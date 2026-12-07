@@ -210,11 +210,23 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     Offline, `input_preview` (a store sample) plays from the first note as the input, f32 like the plugin's
     (2 golden cases); a Rust test drives freeze through process_io.
 
+25. **Sampler follow-ups (done):**
+    - Release zones (`trigger: release`, `rt_decay`): at key-up, matched by key and note-on velocity, at a fixed
+      speed from the key-up, past the voice's filters and envelopes (osc level, pan, velocity gain, rt_decay x hold
+      time); each key-up replaces the voice's earlier release plays; the voice tail covers the longest one at its
+      own speed (2 golden cases, poly and mono). SFZ trigger=release / release_key import as these; import_sfz
+      `cc` overrides set_ccN (Salamander's Sampled Release / Hammer Noise).
+    - Disk streaming (Rust): non-looping sampler zones load a 0.25 s head (samples::load_stream); a slot of 8 x 4096
+      frame pages per playing zone, filled by one disk thread most-urgent-first, published with Release/Acquire
+      and a claim generation; stale slots freed after 5 s. Offline renders wait for pages (1 golden case streams);
+      a Rust test plays at host pace and matches the offline render with no late pages.
+    - Rebuild recipes: sampler `source` {url, sfz, import settings, pack, license}; fetch_samples downloads (zip,
+      tar, 7z via 7-Zip), imports and checks the id; share_preset refuses samples that wouldn't travel. Verified on
+      the real Marble Machine (zip) and Glasses of Water (7z) packs: same ids as the local imports.
+
 ## Next (todo)
 
 - **Test by ear (user):** granular from samples and granular from live audio input are covered by automated
   tests but haven't been tried in a DAW yet: play them, check routing, freeze and the knobs, then tune.
-- **Sampler follow-ups:** release-triggered samples (key-up noises), disk streaming for full multi-layer
-  instruments, and a way to share samples (optional sample-pack downloads) so sampler presets can travel.
 - **Audio to patch (experimental):** the user points the agent at an audio file; the agent builds a patch that
   sounds like it.

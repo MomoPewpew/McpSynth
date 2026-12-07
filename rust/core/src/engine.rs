@@ -10,6 +10,7 @@
 use crate::fx::{fx_param, Fx, N_FX_PARAMS};
 use crate::patch::{Body, Envelope, GrainSnap, Material, Oscillator, Patch, PhysExciter, PhysModel};
 use crate::samples::{self, SampleData};
+use crate::stream;
 use crate::tables::{self, NoteTable, NoteTables};
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
@@ -423,6 +424,41 @@ struct CZone {
     seq_pos: u64,
     /// sample rate / output rate
     rate: f64,
+    /// plays at key-up (outside the filters and envelopes), quieter by rt_decay dB per second held
+    release: bool,
+    gain_db: f64,
+    rt_decay: f64,
+}
+
+impl SampState {
+    /// Give the disk stream slots back (a new key-down, or the voice ending).
+    fn let_go(&mut self) {
+        for h in self.slot.iter_mut().filter_map(Option::take) {
+            stream::pool().release(h);
+        }
+        self.n = 0;
+    }
+}
+
+impl RelState {
+    fn let_go(&mut self) {
+        for h in self.slot.iter_mut().filter_map(Option::take) {
+            stream::pool().release(h);
+        }
+        self.n = 0;
+    }
+}
+
+/// A voice's release zones playing (Python: sampler_wave's key-ups): fixed speed and gain from the key-up.
+#[derive(Clone, Copy, Default)]
+struct RelState {
+    slot: [Option<stream::Handle>; MAX_LAYERS],
+    n: usize,
+    z: [usize; MAX_LAYERS],
+    pos: [f64; MAX_LAYERS],
+    inc: [f64; MAX_LAYERS],
+    gl: [f64; MAX_LAYERS],
+    gr: [f64; MAX_LAYERS],
 }
 
 impl CZone {
@@ -440,6 +476,8 @@ impl CZone {
 /// A voice's sampler playback: the zones its key-down picked, and where each reads (unwrapped while looping).
 #[derive(Clone, Copy, Default)]
 struct SampState {
+    /// disk stream slots of streamed zones
+    slot: [Option<stream::Handle>; MAX_LAYERS],
     n: usize,
     z: [usize; MAX_LAYERS],
     pos: [f64; MAX_LAYERS],
@@ -1201,6 +1239,8 @@ pub struct CompiledPatch {
     fx_lfo: bool,
     /// macro knob positions when the preset loads
     pub macro_defaults: [f64; MAX_MACROS],
+    /// samples a voice lives after key-up for its release zones (Python: release_tail)
+    release_tail: u64,
 }
 
 impl CompiledPatch {
@@ -1497,19 +1537,24 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
                 tables,
                 )
             }
-            Oscillator::Sampler { common, instrument, zones } => {
+            Oscillator::Sampler { common, instrument, zones, source } => {
                 // load the samples now (never on the audio thread); a missing one drops its zones, with a notice
                 let zones: Vec<crate::patch::SampleZoneDef> = match (zones, instrument) {
                     (Some(z), _) => z.clone(),
                     (None, Some(id)) => samples::load_zones(id).unwrap_or_else(|e| {
-                        missing.push(e);
+                        missing.push(match source {
+                            Some(_) => format!("{e}: ask your agent to fetch_samples (the preset says where to download the pack)"),
+                            None => e,
+                        });
                         Vec::new()
                     }),
                     (None, None) => Vec::new(),
                 };
                 let mut cz = Vec::with_capacity(zones.len());
                 for z in &zones {
-                    let data = match samples::load(&z.sample) {
+                    // straight-through zones stream past their head; looping ones are read anywhere: whole
+                    let load = if z.loop_mode == "none" { samples::load_stream } else { samples::load };
+                    let data = match load(&z.sample) {
                         Ok(d) => d,
                         Err(e) => {
                             if !missing.contains(&e) {
@@ -1543,6 +1588,9 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
                         rand_hi: z.rand_hi,
                         seq_len: z.seq_length.max(1) as u64,
                         seq_pos: z.seq_position.max(1) as u64,
+                        release: z.trigger == "release",
+                        gain_db: z.gain_db,
+                        rt_decay: z.rt_decay,
                         data,
                     });
                 }
@@ -1795,6 +1843,14 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
     for (c, &v) in chord.iter_mut().zip(&patch.voice.chord) {
         *c = v;
     }
+    let release_tail = oscs
+        .iter()
+        .filter_map(|o| match &o.kind {
+            OscKind::Sampler(zones) => zones.iter().filter(|z| z.release).map(|z| (z.data.frames as f64 / z.rate) as u64 + 64).max(),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0);
     let (key_pitch, period_keys) = key_pitches(patch.tuning.as_ref());
     let mut cp = CompiledPatch {
         key_pitch,
@@ -1836,6 +1892,7 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
         fx_lfo: fx_routes.iter().any(|r| r.lfo.is_some()),
         fx_routes,
         macro_defaults: std::array::from_fn(|i| patch.macros.get(i).map_or(0.0, |m| m.value as f64)),
+        release_tail: release_tail,
         unsupported,
         patch,
     };
@@ -2022,6 +2079,7 @@ struct Voice {
     phys: [PhysState; MAX_OSCS],
     grains: [GranState; MAX_OSCS],
     samp: [SampState; MAX_OSCS],
+    rel: [RelState; MAX_OSCS],
     filters: [FilterState; MAX_FILTERS],
 }
 
@@ -2066,6 +2124,7 @@ impl Default for Voice {
             phys: [PhysState::default(); MAX_OSCS],
             grains: [GranState::default(); MAX_OSCS],
             samp: [SampState::default(); MAX_OSCS],
+            rel: [RelState::default(); MAX_OSCS],
             filters: [FilterState::default(); MAX_FILTERS],
         }
     }
@@ -2074,6 +2133,16 @@ impl Default for Voice {
 impl Voice {
     fn alive(&self) -> bool {
         self.active && self.kill_at.is_none_or(|k| self.t < k)
+    }
+
+    /// Give back the disk stream slots its sampler zones hold.
+    fn let_go_streams(&mut self) {
+        for st in self.samp.iter_mut() {
+            st.let_go();
+        }
+        for rs in self.rel.iter_mut() {
+            rs.let_go();
+        }
     }
 }
 
@@ -2099,6 +2168,8 @@ impl Rng {
 
 pub struct Synth {
     sr: f32,
+    /// offline render: wait for streamed pages instead of playing silence
+    offline: bool,
     voices: Vec<Voice>,
     combs: Vec<CombBufs>,
     /// physical strings: a delay line per voice and oscillator (PHYS_BUF samples each)
@@ -2172,6 +2243,7 @@ impl Synth {
         let k = (std::f32::consts::PI * 5.0 / sr).tan();
         Self {
             sr,
+            offline: false,
             voices: vec![Voice::default(); max_voices.max(1)],
             combs: vec![[[[0.0; COMB_BUF]; 2]; MAX_FILTERS]; max_voices.max(1)],
             strings: vec![0.0; max_voices.max(1) * MAX_OSCS * OSC_BUF],
@@ -2415,6 +2487,7 @@ impl Synth {
             let v = &mut self.voices[i];
             let (was, vid, ch, n) = (v.active, v.vid, v.ch, v.note);
             v.active = false;
+            v.let_go_streams();
             if was {
                 self.push_ended(vid, ch, n, 0); // held keys come back with the same id: take_ended skips those
             }
@@ -2790,6 +2863,7 @@ impl Synth {
             let (vid, ch, n) = (old.vid, old.ch, old.note);
             self.push_ended(vid, ch, n, 0);
         }
+        self.voices[idx].let_go_streams();
         self.voices[idx] = self.fresh_voice(note, vel, ord);
     }
 
@@ -2852,6 +2926,7 @@ impl Synth {
             let v = &mut self.voices[i];
             let (was, vid, ch, n) = (v.active, v.vid, v.ch, v.note);
             v.active = false;
+            v.let_go_streams();
             if was {
                 self.push_ended(vid, ch, n, 0);
             }
@@ -2867,7 +2942,7 @@ impl Synth {
 
     fn tail(&self) -> u64 {
         let p = self.patch.as_deref().unwrap();
-        (2.0 * p.patch.envelopes.amp.release_s * self.sr as f64) as u64 + 64
+        ((2.0 * p.patch.envelopes.amp.release_s * self.sr as f64) as u64 + 64).max(p.release_tail)
     }
 
     // ---- mono / legato (see Python `_mono_plans`)
@@ -2890,6 +2965,7 @@ impl Synth {
                 v.glide_t0 = 0;
                 v.gliding = true;
             }
+            self.voices[0].let_go_streams();
             self.voices[0] = v;
             self.mono_used = true;
         } else if held {
@@ -3023,6 +3099,7 @@ impl Synth {
             return;
         };
         let sr = self.sr as f64;
+        let wait = self.offline;
         let bpm = self.bpm;
         let mtarget = self.macro_target;
         let mut mcur = self.macro_cur;
@@ -3129,6 +3206,7 @@ impl Synth {
                 if let Some(k) = v.kill_at {
                     if v.t >= k {
                         v.active = false;
+                        v.let_go_streams();
                         if let (Some(id), true) = (v.vid, n_ended < MAX_ENDED) {
                             ended[n_ended] = (id, v.ch, v.note, i as u32);
                             n_ended += 1;
@@ -3232,6 +3310,8 @@ impl Synth {
 
                 // oscillators
                 let (mut l, mut r) = (0.0f64, 0.0f64);
+                // release samples: added after the filters and envelopes
+                let (mut post_l, mut post_r) = (0.0f64, 0.0f64);
                 // per oscillator, first unison voice: waveform x own envelope (cross FM, ring mod), and where in
                 // this sample it began a cycle (hard sync)
                 let mut osig = [0.0f64; MAX_OSCS];
@@ -3392,9 +3472,10 @@ impl Synth {
                                 // key-down: the zones this key, velocity, random number and round-robin step pick
                                 let u = (hash_uniform(seed, TAG_SAMPLER + oi as u64, v.ord, 0) + 1.0) / 2.0;
                                 let key = v.note as i64;
-                                st.n = 0;
+                                st.let_go();
                                 for (zi, z) in zones.iter().enumerate() {
-                                    if z.lo_key <= key
+                                    if !z.release
+                                        && z.lo_key <= key
                                         && key <= z.hi_key
                                         && z.lo_vel <= v.vel
                                         && v.vel <= z.hi_vel
@@ -3406,6 +3487,7 @@ impl Synth {
                                         st.pos[st.n] = z.offset;
                                         st.looping[st.n] = z.mode != LOOP_NONE;
                                         st.live[st.n] = true;
+                                        st.slot[st.n] = z.data.stream.and_then(|si| stream::pool().claim(si.key, z.offset as usize, si.resident));
                                         st.n += 1;
                                         if st.n == MAX_LAYERS {
                                             break;
@@ -3416,6 +3498,59 @@ impl Synth {
                             let note = osc.fixed_midi.unwrap_or(pitch);
                             let pm = tg[T_PITCH] + bend + tg[to + O_PITCH];
                             let released = offrel == Some(trel);
+                            if released && zones.iter().any(|z| z.release) {
+                                // key-up: the release zones, replacing any still playing from an earlier key-up
+                                let rs = &mut v.rel[oi];
+                                let u = (hash_uniform(seed, TAG_SAMPLER + oi as u64, v.ord, 1) + 1.0) / 2.0;
+                                let key = v.note as i64;
+                                let held = trel as f64 / sr;
+                                rs.let_go();
+                                for (zi, z) in zones.iter().enumerate() {
+                                    if z.release
+                                        && z.lo_key <= key
+                                        && key <= z.hi_key
+                                        && z.lo_vel <= v.vel
+                                        && v.vel <= z.hi_vel
+                                        && z.rand_lo <= u
+                                        && u < z.rand_hi
+                                        && v.ord % z.seq_len + 1 == z.seq_pos
+                                    {
+                                        let ex = (note - z.root) * z.keytrack + z.tune + osc.offset;
+                                        let g = db(z.gain_db - z.rt_decay * held) * db(osc.level_db) * vel_gain;
+                                        let (gl, gr) = pan_gains(osc.pan + z.pan);
+                                        rs.z[rs.n] = zi;
+                                        rs.pos[rs.n] = z.offset;
+                                        rs.slot[rs.n] = z.data.stream.and_then(|si| stream::pool().claim(si.key, z.offset as usize, si.resident));
+                                        rs.inc[rs.n] = 2f64.powf(ex / 12.0) * z.rate;
+                                        (rs.gl[rs.n], rs.gr[rs.n]) = (g * gl, g * gr);
+                                        rs.n += 1;
+                                        if rs.n == MAX_LAYERS {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            let rs = &mut v.rel[oi];
+                            for j in 0..rs.n {
+                                let z = &zones[rs.z[j]];
+                                let m = rs.pos[j];
+                                if m >= z.data.frames as f64 {
+                                    if let Some(h) = rs.slot[j].take() {
+                                        stream::pool().release(h);
+                                    }
+                                    continue;
+                                }
+                                let d = &z.data;
+                                let h = rs.slot[j];
+                                if let (Some(h), Some(si)) = (h, d.stream) {
+                                    stream::pool().touch(h, m as usize, si.resident);
+                                }
+                                let yl = d.read(0, m, h, wait);
+                                let yr = if d.ch.len() > 1 { d.read(1, m, h, wait) } else { yl };
+                                post_l += yl * rs.gl[j];
+                                post_r += yr * rs.gr[j];
+                                rs.pos[j] += rs.inc[j];
+                            }
                             for j in 0..st.n {
                                 if !st.live[j] {
                                     continue;
@@ -3430,19 +3565,18 @@ impl Synth {
                                 let d = &z.data;
                                 if m >= d.frames as f64 {
                                     st.live[j] = false;
+                                    if let Some(h) = st.slot[j].take() {
+                                        stream::pool().release(h);
+                                    }
                                     continue;
                                 }
-                                let i0 = m.floor();
-                                let f = m - i0;
-                                let i0 = i0 as i64;
+                                let h = st.slot[j];
+                                if let (Some(h), Some(si)) = (h, d.stream) {
+                                    stream::pool().touch(h, m as usize, si.resident);
+                                }
                                 let mut y = [0.0f64; 2];
-                                for (c, x) in d.ch.iter().enumerate() {
-                                    let tap = |k: i64| if k >= 0 && (k as usize) < d.frames { x[k as usize] as f64 } else { 0.0 };
-                                    let (xm1, x0, x1, x2) = (tap(i0 - 1), tap(i0), tap(i0 + 1), tap(i0 + 2));
-                                    let c1 = 0.5 * (x1 - xm1);
-                                    let c2 = xm1 - 2.5 * x0 + 2.0 * x1 - 0.5 * x2;
-                                    let c3 = 0.5 * (x2 - xm1) + 1.5 * (x0 - x1);
-                                    y[c] = ((c3 * f + c2) * f + c1) * f + x0;
+                                for (c, yc) in y.iter_mut().enumerate().take(d.ch.len()) {
+                                    *yc = d.read(c, m, h, wait);
                                 }
                                 if d.ch.len() == 1 {
                                     y[1] = y[0];
@@ -4102,8 +4236,8 @@ impl Synth {
                 }
                 let xpan = v.nexpr[X_PAN].at(abs);
                 let (gl, gr) = if p.modded[T_AMP_PAN] || xpan != 0.0 { pan_gains(tg[T_AMP_PAN] + xpan) } else { (1.0, 1.0) };
-                out_l[i] += (l * amp * gl) as f32;
-                out_r[i] += (r * amp * gr) as f32;
+                out_l[i] += (l * amp * gl + post_l) as f32;
+                out_r[i] += (r * amp * gr + post_r) as f32;
                 v.t += 1;
             }
         }
@@ -4310,6 +4444,7 @@ pub fn render(patch: Patch, notes: &[Note], sr: f32, seconds: f64, controllers: 
     let key: Vec<f32> = kick.as_ref().map_or(Vec::new(), |k| k.iter().map(|v| v.abs()).collect());
     let inp = preview_input(&patch, notes, total, sr as f64);
     let mut synth = Synth::new(sr, 64);
+    synth.offline = true;
     synth.set_tempo(tempo_bpm);
     synth.set_patch(Box::new(compile(patch, sr)));
     synth.set_controllers_now(controllers);
@@ -4426,6 +4561,72 @@ mod tests {
         let frozen = run(Some(800));
         assert!(free < 1e-3, "unfrozen grains should fall silent: {free}");
         assert!(frozen > 0.05, "frozen grains should keep sounding: {frozen}");
+    }
+
+    #[test]
+    fn streamed_sample_plays_in_real_time_like_the_offline_render() {
+        // a 3 s sample (streamed past its 0.25 s head) played at host pace matches the offline render, which waits
+        // for every page: the disk thread kept up
+        let dir = std::env::temp_dir().join(format!("mcpsynth-stream-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let id = "5e1f0000000000000000000000000001";
+        let frames = 3 * 44100;
+        let mut wav = Vec::new();
+        let data_len = (frames * 4) as u32;
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        for v in [1u16, 2] {
+            wav.extend_from_slice(&v.to_le_bytes());
+        }
+        wav.extend_from_slice(&44100u32.to_le_bytes());
+        wav.extend_from_slice(&(44100u32 * 4).to_le_bytes());
+        for v in [4u16, 16] {
+            wav.extend_from_slice(&v.to_le_bytes());
+        }
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_len.to_le_bytes());
+        for i in 0..frames {
+            let t = i as f64 / 44100.0;
+            let l = (0.4 * (TAU * 220.0 * t).sin() * 32767.0) as i16;
+            let r = (0.3 * (TAU * 331.0 * t).sin() * 32767.0) as i16;
+            wav.extend_from_slice(&l.to_le_bytes());
+            wav.extend_from_slice(&r.to_le_bytes());
+        }
+        std::fs::write(dir.join(format!("{id}.wav")), &wav).unwrap();
+        std::env::set_var("MCPSYNTH_SAMPLE_DIR", &dir);
+        let json = format!(
+            r#"{{"oscillators": [{{"type": "sampler", "zones": [{{"sample": "{id}", "root": 57}}]}}],
+                 "envelopes": {{"amp": {{"attack_s": 0.001, "sustain": 1.0, "release_s": 0.05}}}}}}"#
+        );
+        let patch = Patch::from_json(&json).unwrap();
+        let n = 48000 + 48000 / 2;
+        let notes: Vec<Note> = serde_json::from_str(r#"[{"note": 60, "start": 0.0, "dur": 1.4, "vel": 0.8}]"#).unwrap();
+        let (want, _) = render(patch.clone(), &notes, 48000.0, n as f64 / 48000.0, Controllers::default(), 120.0);
+        let under0 = stream::pool().underruns.load(std::sync::atomic::Ordering::Relaxed);
+        let mut s = Synth::new(48000.0, 8);
+        s.set_patch(Box::new(compile(patch, 48000.0)));
+        s.note_on(60, 0.8);
+        let (mut l, mut r) = (vec![0.0f32; n], vec![0.0f32; n]);
+        let off = (1.4 * 48000.0) as usize;
+        for b in (0..n).step_by(480) {
+            let e = (b + 480).min(n);
+            if (b..e).contains(&off) {
+                s.process(&mut l[b..off], &mut r[b..off]);
+                s.note_off(60);
+                s.process(&mut l[off..e], &mut r[off..e]);
+            } else {
+                s.process(&mut l[b..e], &mut r[b..e]);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10)); // a host's pace
+        }
+        let under = stream::pool().underruns.load(std::sync::atomic::Ordering::Relaxed) - under0;
+        let diff = want.iter().zip(&l).fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
+        assert_eq!(under, 0, "pages arrived late");
+        assert!(want.iter().fold(0.0f32, |m, v| m.max(v.abs())) > 0.05);
+        assert!(diff < 1e-6, "real-time and offline differ by {diff}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -225,6 +225,10 @@ pub enum Oscillator {
         instrument: Option<String>,
         #[serde(default)]
         zones: Option<Vec<SampleZoneDef>>,
+        /// where the instrument's pack comes from (the agent's fetch_samples rebuilds it; the plugin only reads it
+        /// to say so)
+        #[serde(default)]
+        source: Option<serde_json::Value>,
     },
     Noise {
         #[serde(default = "white")]
@@ -679,7 +683,13 @@ pub struct SampleZoneDef {
     pub seq_length: i64,
     #[serde(default = "one_i64")]
     pub seq_position: i64,
+    /// "attack" (key-down) or "release" (key-up)
+    #[serde(default = "attack")]
+    pub trigger: String,
+    #[serde(default)]
+    pub rt_decay: f64,
 }
+default_fn!(attack, String, "attack".into());
 default_fn!(legato, String, "legato".into());
 
 impl Default for Voice {

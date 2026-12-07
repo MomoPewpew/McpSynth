@@ -29,7 +29,7 @@ in a sentence or two how it got there.
 - **The MCP server** (Python) holds the reference engine, the renderer and the analysis. Its tools let the agent
   render sounds, look at them, play them to you, save presets and send them to a plugin instance.
 - **Both engines produce the same sound.** The plugin matches the Python reference to about -100 dB, checked by
-  98 golden cases, each at 48, 44.1 and 96 kHz, on every build.
+  101 golden cases, each at 48, 44.1 and 96 kHz, on every build.
 
 ## The synth
 
@@ -43,8 +43,9 @@ in a sentence or two how it got there.
   - Granular: clouds of grains from a wavetable, any sample (scrub through a recording, stretch it, freeze
     it) or the live Sidechain input (a rolling buffer you can scrub back through and freeze from a knob), scattered in pitch (optionally snapped to octaves and fifths for a shimmer), position, stereo and time.
   - Sampler: recorded samples mapped to keys and velocities, with loops, round robin and random variations;
-    imports SFZ instruments (multi-sampled pianos, drums…) and single files. Samples stay in a local store, so
-    presets stay small.
+    imports SFZ instruments (multi-sampled pianos, drums…) and single files, with release samples (key-up noises)
+    and disk streaming, so big instruments cost little memory. Samples stay in a local store, so presets stay small,
+    and a preset carries a recipe (the pack's own download link) that rebuilds its instrument on another computer.
   - White, pink or brown noise.
 
   Each has unison (detune, stereo spread), its own pitch and pan, and optionally a fixed frequency and its own
@@ -163,6 +164,7 @@ Copy any of them into `~/.mcpsynth/library/` to see them in the plugin.
 | `render`, `render_batch` | Render to WAV and return the analysis plus a spectrogram (a contact sheet for batches). |
 | `analyze_wav` | Analyzes any audio file, such as a reference sound you want matched. |
 | `import_wavetable`, `import_sample`, `import_sfz` | Bring your own wavetables, samples and SFZ instruments in. |
+| `fetch_samples` | Rebuild a sampler preset's instrument from its recipe (the pack's own download) on a new computer. |
 | `play`, `stop` | Play renders on your speakers. |
 | `save_preset`, `list_presets`, `load_preset` | Manage the shared preset library, with folders. |
 | `list_instances`, `send_to_instance`, `get_instance` | Find the plugins open in your DAW, fill their test bins, and see what you saved or rejected. |
@@ -207,9 +209,10 @@ Actions builds and tests all three platforms on every push, and a `v*` tag publi
 
 ## Known limitations
 
-- Sampler and sample-granular presets need their samples in the local sample store, so they don't travel to other
-  computers or the community library on their own. Live-input granular hears nothing offline unless the patch names
-  an input_preview sample.
+- Sampler presets travel only through their source: the pack must still be downloadable from its publisher (zip,
+  tar, or 7z with 7-Zip installed). Presets with inline zones or sample-granular can't go to other computers or the
+  community library. Live-input granular hears nothing offline unless the patch names an input_preview sample.
+- Release samples ignore the sustain pedal's state at key-up, and SFZ controller conditions are fixed at import.
 - Beyond its macro knobs, the plugin has no controls: for deeper changes, ask the agent or edit the JSON.
 - Automation lanes show the macros as "Macro 1" to "Macro 4"; only the plugin's own UI shows their names.
 - During glides and pitch modulation, wavetables switch at semitone boundaries, so formant vowels follow in steps.

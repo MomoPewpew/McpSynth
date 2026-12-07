@@ -235,7 +235,8 @@ def _load_zones(h: str, d: str) -> tuple:
     from .schema import SampleZone
     p = Path(d) / f"{h}.json"
     if not p.is_file():
-        raise ValueError(f"instrument {h} is not in the sample store ({d}); import it with import_sfz")
+        raise ValueError(f"instrument {h} is not in the sample store ({d}); import it with import_sfz, or "
+                         f"fetch_samples if the patch's sampler has a source")
     return tuple(SampleZone.model_validate(z) for z in json.loads(p.read_text()))
 
 

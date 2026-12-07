@@ -219,6 +219,8 @@ class SampleZone(Strict):
     rand_hi: float = Field(1.0, ge=0, le=1)
     seq_length: int = Field(1, ge=1, le=64, description="Round robin: notes cycle through seq_length steps; this zone plays on step seq_position.")
     seq_position: int = Field(1, ge=1, le=64)
+    trigger: Literal["attack", "release"] = Field("attack", description="attack = plays at key-down; release = plays at key-up (a piano's damper and key noise), once to its end, outside the voice's filters and envelopes, at its velocity range's note-on velocity.")
+    rt_decay: float = Field(0.0, ge=0, le=200, description="Release zones: dB quieter per second the key was held (a damper's noise fades as the string dies).")
 
     @model_validator(mode="after")
     def _ranges(self):
@@ -231,17 +233,34 @@ class SampleZone(Strict):
         return self
 
 
+class SampleSource(Strict):
+    """Where a sampler instrument's pack comes from, so other computers can rebuild it (fetch_samples): the
+    publisher's own download, the .sfz inside it, and the import settings. Nothing is re-hosted."""
+    url: str = Field(..., pattern=r"^https?://", max_length=2048, description="A direct download of the pack (zip or tar archive) from its original publisher.")
+    sfz: str = Field(..., min_length=1, max_length=512, description="The instrument's .sfz inside the download: its path, or the end of it (e.g. 'sfz_daw/Piano.sfz').")
+    max_layers: Optional[int] = Field(4, ge=1, le=127, description="As import_sfz (null = every layer).")
+    max_seconds: Optional[float] = Field(None, gt=0, le=600)
+    lowest_key: int = Field(0, ge=0, le=127)
+    highest_key: int = Field(127, ge=0, le=127)
+    cc: Optional[dict[str, float]] = Field(None, description="As import_sfz's controllers: SFZ option switches set at import, e.g. {\"20\": 127}.")
+    pack: str = Field("", max_length=200, description="The pack's name and publisher, for people reading the preset.")
+    license: str = Field("", max_length=200, description="The pack's license, as its publisher states it.")
+
+
 class SamplerOsc(OscBase):
     """Sampler: plays recorded samples, mapped to keys and velocities (zones), through the filters, envelopes and
     modulation like any oscillator. Samples live in the sample store (import_sample, import_sfz)."""
     type: Literal["sampler"]
     instrument: Optional[str] = Field(None, pattern=r"^[0-9a-f]{32}$", description="An imported instrument's zone map in the sample store (from import_sfz). Give this or zones.")
     zones: Optional[list[SampleZone]] = Field(None, min_length=1, max_length=MAX_ZONES, description="Zones listed here (a few hand-mapped samples). Give this or instrument.")
+    source: Optional[SampleSource] = Field(None, description="With instrument: where its pack comes from (import_sfz suggests it; add the pack's download URL), so the preset works on other computers (fetch_samples) and can be shared.")
 
     @model_validator(mode="after")
     def _sampler(self):
         if (self.instrument is None) == (self.zones is None):
             raise ValueError("sampler: give either instrument (an imported zone map) or zones")
+        if self.source is not None and self.instrument is None:
+            raise ValueError("sampler: source goes with instrument (an imported SFZ pack)")
         if self.unison.voices != 1:
             raise ValueError("sampler: unison must stay 1 (layer zones instead)")
         if self.fm_from or self.ring_with or self.sync_to:

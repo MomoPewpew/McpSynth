@@ -3,6 +3,7 @@ pub mod engine;
 pub mod fx;
 pub mod patch;
 pub mod samples;
+pub mod stream;
 pub mod tables;
 
 pub use engine::{compile, render, CompiledPatch, Controllers, Note, Synth};
