@@ -171,3 +171,51 @@ def test_granular_sample_needs_no_table_and_reports_missing(store):
     p = Patch.model_validate({"oscillators": [{"type": "granular", "sample": "0" * 32, "table": "anything"}]})
     with pytest.raises(ValueError, match="not in the sample store"):
         engine.render(p, [Note(note=60)])
+
+
+# ---- granular from the live input (offline: input_preview stands in)
+
+def _two_tone(store):
+    t = np.arange(3 * SR) / SR
+    x = np.where(t < 1.5, np.sin(2 * np.pi * 300 * t), np.sin(2 * np.pi * 700 * t))[None] * 0.5
+    return samples.import_file(put(store, "two.wav", x, SR))[0]
+
+
+def _live(h, **kw):
+    return Patch.model_validate({"oscillators": [{"type": "granular", "live_input": True, "input_preview": h,
+                                                  "input_seconds": 2, "position_spread": 0, "density_hz": 40,
+                                                  "grain_ms": 60, **kw}], "envelopes": ENV})
+
+
+def test_live_position_reads_back_in_time_and_pitch_follows_root(store):
+    # the input switches 300 -> 700 Hz at 1.5 s; at 1.6-2.3 s, position 0 hears 700 and 1 s back (0.5 of 2 s) 300
+    h = _two_tone(store)
+    seg = lambda p: engine.render(p, [Note(note=60, dur=3.0)])[0][int(1.6 * SR):int(2.3 * SR)]
+    assert abs(peak_hz(seg(_live(h, position=0.0))) / 700 - 1) < 0.03
+    assert abs(peak_hz(seg(_live(h, position=0.5))) / 300 - 1) < 0.03
+    assert abs(peak_hz(seg(_live(h, position=0.0, semitones=12))) / 1400 - 1) < 0.03
+
+
+def test_live_input_without_preview_or_frozen_is_silent_offline(store):
+    h = _two_tone(store)
+    for p in (_live(None), _live(h, freeze=1.0)):  # nothing recorded
+        assert np.abs(engine.render(p, [Note(note=60, dur=1.0)])).max() < 1e-6
+
+
+def test_live_input_validation(store):
+    h = _two_tone(store)
+    base = {"type": "granular", "live_input": True}
+    with pytest.raises(ValidationError, match="not both"):
+        Patch.model_validate({"oscillators": [{**base, "sample": h}]})
+    with pytest.raises(ValidationError, match="need live_input"):
+        Patch.model_validate({"oscillators": [{"type": "granular", "freeze": 1}]})
+    ok = {"oscillators": [base], "macros": [{"name": "F"}],
+          "modulation": [{"source": "macro1", "target": "osc1.freeze", "amount": 1}]}
+    Patch.model_validate(ok)
+    for src in ("velocity", "lfo1"):
+        bad = {**ok, "lfos": [{"shape": "sine"}], "modulation": [{"source": src, "target": "osc1.freeze", "amount": 1}]}
+        with pytest.raises(ValidationError, match="only macros and mod_wheel"):
+            Patch.model_validate(bad)
+    with pytest.raises(ValidationError, match="supports"):  # freeze needs live_input
+        Patch.model_validate({"oscillators": [{"type": "granular"}], "macros": [{"name": "F"}],
+                              "modulation": [{"source": "macro1", "target": "osc1.freeze", "amount": 1}]})

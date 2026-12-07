@@ -191,6 +191,16 @@ Use `synth_guide(section="schema")` for the exact JSON Schema.
     own pitch from `root_estimate`, or 60 for unpitched sounds), so the keyboard plays the texture. A slow LFO or
     envelope on `oscN.position` walks through the sound at any speed (time-stretch, freeze with no movement);
     voices, field recordings and single notes make lush pads and clouds. Stereo samples stay stereo.
+  - **From the live input**: `live_input: true` reads the plugin's **Sidechain** input (route any track to it,
+    as for compressor ducking) instead of a table. The plugin keeps the last `input_seconds` (default 4, up to
+    10) and `position` is *how far back* grains read: 0 = what just came in (an echoing, pitch-shifted halo of
+    the track), 1 = the oldest. Grains play at the note's pitch relative to `sample_root`, so chords turn a
+    vocal or guitar into a harmonised cloud. `freeze` (0..1; frozen at 0.5 and above) stops recording and the
+    grains keep reading what the buffer holds: route a macro or `mod_wheel` to `oscN.freeze` (only those: the
+    buffer is shared by all notes) to capture a moment and play it. Offline renders have no input:
+    `input_preview` names a sample from the store that they feed in from the first note, so the patch can be
+    heard and tuned; without it they are silent. Hosts that don't give the plugin its Sidechain input (the
+    layout without one) feed silence.
   - Targets: `oscN.position`, `oscN.density` and `oscN.grain` (octaves), pitch, level, pan. Unison 1 (the spreads
     are the unison); no fixed_hz, fm_from, ring_with or sync, and it can't be their source.
   - Ear-tested: **cloud pad**: formant table, position 0.3 (slow triangle LFO 0.1 Hz → position 0.3), density 40,

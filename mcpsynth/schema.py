@@ -178,7 +178,11 @@ class GranularOsc(OscBase):
     type: Literal["granular"]
     table: str = Field("basic", description="A built-in table (" + ", ".join(WAVETABLES) + ") or the name of one of the patch's own wavetables.")
     sample: Optional[str] = Field(None, pattern=r"^[0-9a-f]{32}$", description="Read grains from this sample in the sample store (import_sample) instead of a table: position then scrubs through the sample (0 = start, 1 = end).")
-    sample_root: float = Field(60.0, ge=-24, le=151, description="With sample: the note at which grains play the sample at its own speed and pitch.")
+    sample_root: float = Field(60.0, ge=-24, le=151, description="With sample or live_input: the note at which grains play the audio at its own speed and pitch.")
+    live_input: bool = Field(False, description="Read grains from the plugin's Sidechain input (route any track to it) instead of a table: the plugin keeps the last input_seconds of it, and position is how far back grains read (0 = what just came in, 1 = the oldest).")
+    input_seconds: float = Field(4.0, ge=0.5, le=10, description="With live_input: how much input the plugin keeps.")
+    input_preview: Optional[str] = Field(None, pattern=r"^[0-9a-f]{32}$", description="With live_input: a sample from the store that offline renders (render, render_batch) feed in as the input, starting at the first note. The plugin ignores it and listens to its Sidechain input.")
+    freeze: float = Field(0.0, ge=0, le=1, description="With live_input: at 0.5 and above the input stops recording, and the grains keep reading what it holds. Route a macro or mod_wheel to oscN.freeze to play it from a knob.")
     position: float = Field(0.0, ge=0, le=1, description="Table position the grains read (with sample: where in the sample, 0..1). Modulatable.")
     density_hz: float = Field(20.0, ge=0.5, le=1000, description="Grains per second. Modulatable (oscN.density, octaves).")
     grain_ms: float = Field(80.0, ge=2, le=1000, description="Grain length. Modulatable (oscN.grain, octaves).")
@@ -312,6 +316,7 @@ TARGET_UNITS = {
     "oscN.decay": "physical: ring time octaves (+1 = twice as long)",
     "oscN.density": "granular: grains per second, octaves (+1 = twice as many)",
     "oscN.grain": "granular: grain length, octaves (+1 = twice as long)",
+    "oscN.freeze": "granular live_input: freeze units (0..1; frozen at 0.5 and above); macros and mod_wheel only",
     "oscN.hardness": "physical: hardness units (0..1): pluck/strike/bow read it at key-down (velocity = a harder hammer); friction: bow pressure; tubes: breath pressure",
     "oscN.index": "FM index, fm only",
     "oscN.feedback": "FM feedback (0..1), fm only",
@@ -623,7 +628,7 @@ class Patch(Strict):
                 if k and k <= len(self.oscillators) and self.oscillators[k - 1].type == "sampler":
                     errors.append(f"oscillators.{oi}.{fld}: osc{k} is a sampler; samplers can't drive other oscillators")
             if osc.type in ("wavetable", "granular") and osc.table not in WAVETABLES and osc.table not in names \
-                    and not getattr(osc, "sample", None):
+                    and not getattr(osc, "sample", None) and not getattr(osc, "live_input", False):
                 errors.append(f"oscillators.{oi}.table: '{osc.table}' is neither a built-in table ({', '.join(WAVETABLES)}) "
                               + (f"nor one of the patch's wavetables ({', '.join(names)})" if names else "nor defined in the patch's wavetables"))
             if osc.type == "physical" and (osc.model == "tube") != (osc.exciter in ("reed", "jet", "lips")):
@@ -632,6 +637,10 @@ class Patch(Strict):
                 errors.append(f"oscillators.{oi}.exciter: {osc.exciter} plays a string (model 'string'); on a modal "
                               f"material use exciter 'bow' or 'strike'")
             if osc.type == "granular":
+                if osc.live_input and osc.sample:
+                    errors.append(f"oscillators.{oi}: granular reads a sample or the live input, not both")
+                if not osc.live_input and (osc.input_preview or osc.freeze):
+                    errors.append(f"oscillators.{oi}: input_preview and freeze need live_input true")
                 if osc.unison.voices > 1:
                     errors.append(f"oscillators.{oi}.unison: granular uses its spreads instead of unison (unison 1)")
                 if osc.fixed_hz:
@@ -695,6 +704,9 @@ class Patch(Strict):
                                   f"change the release, and without via")
                 if head in ENV_NAMES and any(u in ENV_NAMES for u in used):
                     errors.append(f"{where}: envelope times are read at key-down; envelopes can't modulate them")
+                if m.target.endswith(".freeze") and not all(u.startswith("macro") or u == "mod_wheel" for u in used):
+                    errors.append(f"{where}: the input buffer is shared by all notes, so only macros and mod_wheel "
+                                  f"can freeze it")
                 if head.startswith("lfo") and head[3:].isdigit():
                     if any(u.startswith("lfo") for u in used):
                         errors.append(f"{where}: LFOs can't modulate LFO rates")
@@ -750,7 +762,7 @@ class Patch(Strict):
             if osc.type == "wavetable":
                 allowed.add("position")
             if osc.type == "granular":
-                allowed |= {"position", "density", "grain"}
+                allowed |= {"position", "density", "grain"} | ({"freeze"} if osc.live_input else set())
                 allowed.discard("detune")
             if osc.type == "physical":
                 allowed |= {"position", "brightness", "decay", "hardness"}

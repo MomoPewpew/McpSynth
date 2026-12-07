@@ -142,6 +142,8 @@ pub struct McpSynth {
     latency: u32,
     /// the sidechain input's peak per sample (sized to the host's largest buffer in initialize)
     key: Vec<f32>,
+    /// the sidechain input's audio, left and right (live granular oscillators record it)
+    inp: [Vec<f32>; 2],
 }
 
 impl Default for McpSynth {
@@ -167,6 +169,7 @@ impl Default for McpSynth {
             worker: None,
             latency: 0,
             key: Vec::new(),
+            inp: [Vec::new(), Vec::new()],
         }
     }
 }
@@ -345,6 +348,7 @@ impl Plugin for McpSynth {
         self.synth = Synth::new(config.sample_rate, VOICES);
         ctx.set_current_voice_capacity(VOICES as u32);
         self.key = vec![0.0; config.max_buffer_size as usize];
+        self.inp = [vec![0.0; config.max_buffer_size as usize], vec![0.0; config.max_buffer_size as usize]];
         // drop whatever is queued for the old sample rate; the worker recompiles on the rate change
         while self.patch_rx.pop().is_ok() {}
         self.shared.sample_rate.store(config.sample_rate.to_bits(), Ordering::Relaxed);
@@ -393,6 +397,16 @@ impl Plugin for McpSynth {
                 for i in 0..len {
                     self.key[i] = ch.iter().fold(0.0f32, |m, c| m.max(c.get(i).map_or(0.0, |v| v.abs())));
                 }
+                // its audio too (mono: both sides)
+                for (c, buf) in self.inp.iter_mut().enumerate() {
+                    if let Some(src) = ch.get(c).or(ch.first()) {
+                        let m = len.min(src.len());
+                        buf[..m].copy_from_slice(&src[..m]);
+                        buf[m..len].fill(0.0);
+                    } else {
+                        buf[..len].fill(0.0);
+                    }
+                }
                 true
             }
             _ => false,
@@ -439,7 +453,8 @@ impl Plugin for McpSynth {
             }
             let end = next.map(|e| (e.timing() as usize).min(len)).unwrap_or(len).max(pos + 1);
             let key: &[f32] = if has_key { &self.key[pos..end] } else { &[] };
-            self.synth.process_keyed(&mut l[pos..end], &mut r[pos..end], key);
+            let inp: [&[f32]; 2] = if has_key { [&self.inp[0][pos..end], &self.inp[1][pos..end]] } else { [&[], &[]] };
+            self.synth.process_io(&mut l[pos..end], &mut r[pos..end], key, inp);
             // tell the host which voices ended (it frees their polyphonic modulation)
             self.synth.take_ended(|vid, channel, note, t| {
                 let timing = (pos + t as usize).min(len - 1) as u32;

@@ -188,6 +188,16 @@ pub enum Oscillator {
         sample: Option<String>,
         #[serde(default = "f60_64")]
         sample_root: f64,
+        /// grains from the Sidechain input: the last input_seconds of it (position = how far back)
+        #[serde(default)]
+        live_input: bool,
+        #[serde(default = "g_input_s")]
+        input_seconds: f64,
+        /// offline renders feed this sample in as the input
+        #[serde(default)]
+        input_preview: Option<String>,
+        #[serde(default)]
+        freeze: f64,
         #[serde(default)]
         position: f64,
         #[serde(default = "g_density")]
@@ -240,6 +250,7 @@ default_fn!(one_i64, i64, 1);
 default_fn!(one_64, f64, 1.0);
 default_fn!(f08_64, f64, 0.8);
 default_fn!(g_density, f64, 20.0);
+default_fn!(g_input_s, f64, 4.0);
 default_fn!(g_grain, f64, 80.0);
 default_fn!(half_64, f64, 0.5);
 default_fn!(f01_64, f64, 0.1);

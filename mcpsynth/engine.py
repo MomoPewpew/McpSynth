@@ -648,7 +648,7 @@ def plan_voices(patch: Patch, notes: list[Note], bpm: float = 120.0) -> list[Voi
     return plans
 
 
-def render_voice(patch: Patch, plan: VoicePlan, vi: int, global_lfos: list, bpm: float, ctl=None) -> np.ndarray:
+def render_voice(patch: Patch, plan: VoicePlan, vi: int, global_lfos: list, bpm: float, ctl=None, live=None) -> np.ndarray:
     n = len(plan.pitch)
     segs = plan.segs
     on_idx = np.zeros(n, dtype=np.int64)  # sample index of the current segment's key-down
@@ -781,7 +781,8 @@ def render_voice(patch: Patch, plan: VoicePlan, vi: int, global_lfos: list, bpm:
                 osc, n, segs, plan.note_ord, patch.seed, oi, bc(base_pitch + pitch_mod), bc(note_pitch),
                 bc(np.clip(osc.position + mods.get(f"{key}.position", n), 0, 1)),
                 bc(2.0 ** np.clip(mods.get(f"{key}.density", n), -10, 10)),
-                bc(2.0 ** np.clip(mods.get(f"{key}.grain", n), -10, 10)), bc(pan), frames_for)
+                bc(2.0 ** np.clip(mods.get(f"{key}.grain", n), -10, 10)), bc(pan), frames_for,
+                live=(live, plan.start) if live is not None and osc.live_input else None)
             out[0] += cloud[0] * level
             out[1] += cloud[1] * level
             continue
@@ -985,6 +986,65 @@ def read_sample(x: np.ndarray, mp: np.ndarray) -> np.ndarray:
     return ((c3 * f + c2) * f + c1) * f + x0
 
 
+LIVE_GUARD = 8
+"""Live input: frames kept beyond input_seconds plus one second (a grain's longest read), so nothing a grain reads
+is overwritten while it plays. Rust: LIVE_GUARD."""
+
+
+def live_capacity(seconds: float) -> int:
+    """Frames of live input that position 0..1 spans."""
+    return _round(seconds * SR)
+
+
+def live_valid(C: int) -> int:
+    """How far back from the write position frames stay readable."""
+    return C + _round(SR) + LIVE_GUARD
+
+
+def read_live(x: np.ndarray, mp: np.ndarray, w_t, V: int) -> np.ndarray:
+    """One channel of the live input buffer at fractional frame positions: x[a] is the a-th frame recorded; at a
+    moment where w frames have been recorded, frames w-V..w-1 are readable and others read 0. Catmull-Rom as
+    read_sample. Rust: engine.rs, LiveRing::read."""
+    i0 = np.floor(mp).astype(np.int64)
+    f = mp - i0
+
+    def tap(j):
+        ok = (j >= 0) & (j < w_t) & (j >= w_t - V)
+        return np.where(ok, x[np.clip(j, 0, len(x) - 1)].astype(np.float64), 0.0)
+    xm1, x0, x1, x2 = tap(i0 - 1), tap(i0), tap(i0 + 1), tap(i0 + 2)
+    c1 = 0.5 * (x1 - xm1)
+    c2 = xm1 - 2.5 * x0 + 2.0 * x1 - 0.5 * x2
+    c3 = 0.5 * (x2 - xm1) + 1.5 * (x0 - x1)
+    return ((c3 * f + c2) * f + c1) * f + x0
+
+
+def live_input(patch: Patch, notes: list, total: int, gmods) -> dict | None:
+    """Offline stand-in for the plugin's Sidechain input: the first live granular oscillator's input_preview,
+    played from the first note's start (silence without one); and which live oscillators are frozen (freeze
+    + its macro / mod wheel routes, held still offline). Rust: render()."""
+    lives = [oi for oi, o in enumerate(patch.oscillators) if isinstance(o, GranularOsc) and o.live_input]
+    if not lives:
+        return None
+    x = np.zeros((2, total), dtype=np.float32)  # the plugin's input arrives as f32
+    prev = next((patch.oscillators[oi].input_preview for oi in lives if patch.oscillators[oi].input_preview), None)
+    if prev:
+        from . import samples
+        w = samples.load(prev)
+        n0 = min(int(nt.start * SR) for nt in notes)
+        if n0 < total:
+            rate = w.sr / SR
+            mp = np.arange(total - n0) * rate
+            frames = w.data.shape[1]
+            for c in range(2):
+                ch = w.data[min(c, w.data.shape[0] - 1)]
+                x[c, n0:] = np.where(mp < frames, read_sample(ch, mp), 0.0)
+    frozen = {}
+    for oi in lives:
+        fz = patch.oscillators[oi].freeze + gmods.get(f"osc{oi + 1}.freeze", 1)
+        frozen[oi] = bool(np.asarray(fz).reshape(-1)[0] >= 0.5)
+    return {"input": x, "frozen": frozen}
+
+
 def sampler_zones(osc: SamplerOsc):
     if osc.zones is not None:
         return osc.zones
@@ -1063,7 +1123,7 @@ def _grain_snap(so: float, mode: str) -> float:
 
 
 def granular_wave(osc: GranularOsc, n: int, segs: list, ords, seed: int, oi: int, key_pitch, note_pitch, pos,
-                  dens, gsize, pan, frames_for) -> np.ndarray:
+                  dens, gsize, pan, frames_for, live=None) -> np.ndarray:
     """A grain cloud for one voice, stereo (2, n). A grain starts at the first held sample at or after the
     scheduled time; its pitch, table position, pan and phase are drawn from hash_uniform(seed, TAG_GRAIN + oi, note
     ordinal, 8 * grain + j) and fixed for its life. frames_for(table note) gives the band-limited table.
@@ -1074,6 +1134,10 @@ def granular_wave(osc: GranularOsc, n: int, segs: list, ords, seed: int, oi: int
     hidx = np.flatnonzero(held)
     out = np.zeros((2, n))
     rise = max(0.02, 0.5 * (1 - osc.shape))
+    if live is not None:
+        lv, start = live
+        x_in, C, frozen = lv["input"], live_capacity(osc.input_seconds), lv["frozen"][oi]
+        V = live_valid(C)
     smp = None
     if osc.sample:
         from . import samples
@@ -1105,6 +1169,20 @@ def granular_wave(osc: GranularOsc, n: int, segs: list, ords, seed: int, oi: int
         k = np.arange(m)
         x = (k + 0.5) / L
         w = np.where(x < rise, 0.5 - 0.5 * np.cos(np.pi * x / rise), 0.5 + 0.5 * np.cos(np.pi * (x - rise) / (1 - rise)))
+        if live is not None:
+            # the live input: D samples back from the newest frame written (w), at the note's pitch over sample_root,
+            # kept clear of the write head (and of audio about to be overwritten). Rust: engine.rs, LiveRing.
+            S = s + start
+            inc = 2.0 ** ((float(key_pitch[s]) + so - osc.sample_root) / 12)
+            dmin = inc * L + 4 if frozen else max(4.0, (inc - 1) * L + 4)
+            D = min(max(gpos * C, dmin), float(C))
+            w_s = 0 if frozen else S + 1
+            mp = (w_s - D) + inc * k
+            w_t = np.zeros(m, dtype=np.int64) if frozen else S + k + 1
+            for c in range(2):
+                v = read_live(x_in[c], mp, w_t, V) * w * gain
+                out[c, s:s + m] += v * (gl if c == 0 else gr)
+            continue
         if smp is not None:
             # a sample: the grain reads from gpos of its length, at the note's pitch over sample_root
             sf = smp.data.shape[1]
@@ -1831,12 +1909,13 @@ def render(patch: Patch, notes: list[Note], tempo_bpm: float = 120.0, controller
                 global_lfos.append(_lfo_shape(l, ph, ph % 1.0, lfo_edge(rate), (patch.seed, li, GLOBAL)))
         else:
             global_lfos.append(lfo_wave(l, total, SR, (patch.seed, li, GLOBAL), rate))
+    live = live_input(patch, notes, total, gmods)
     mix = np.zeros((2, total))
     for vi, plan in enumerate(plan_voices(patch, notes, tempo_bpm)):
         s = plan.start
         if s >= total:
             continue
-        v = render_voice(patch, plan, vi, global_lfos, tempo_bpm, controllers)
+        v = render_voice(patch, plan, vi, global_lfos, tempo_bpm, controllers, live)
         e = min(total, s + v.shape[1])
         mix[:, s:e] += v[:, :e - s]
 

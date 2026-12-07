@@ -159,7 +159,8 @@ const O_DECAY: usize = 11;
 const O_HARD: usize = 12;
 const O_DENS: usize = 13;
 const O_GRAIN: usize = 14;
-const OSC_T: usize = 15;
+const O_FREEZE: usize = 15;
+const OSC_T: usize = 16;
 const T_FILTER: usize = T_OSC + MAX_OSCS * OSC_T; // + filter * FILT_T + (0 cutoff | 1 resonance | 2 drive)
 const FILT_T: usize = 5; // cutoff, resonance, drive, vowel, fm
 /// envelope times: + envelope (0 amp, 1 env1, 2 env2) * 3 + (0 attack | 1 decay | 2 release)
@@ -462,6 +463,55 @@ struct GranSpec {
     /// grains read this sample (position = where in it) instead of the table; the note playing it unchanged
     sample: Option<Arc<SampleData>>,
     root: f64,
+    /// grains read the live input (LiveRing): frames that position 0..1 spans
+    live: Option<usize>,
+}
+
+/// Live input: frames kept beyond input_seconds plus one second (Python: LIVE_GUARD).
+const LIVE_GUARD: usize = 8;
+
+/// The last seconds of the Sidechain input, for a live granular oscillator (Python: read_live / live_input). Frame
+/// a (the a-th recorded) lives in slot a % len; with w frames recorded, frames w - valid .. w - 1 are readable.
+/// Recording stops while frozen. Written a chunk at a time before the voices read it: `len` leaves a chunk of room
+/// so frames still readable are never overwritten mid-chunk.
+pub(crate) struct LiveRing {
+    oi: usize,
+    freeze: f64,
+    ch: [Vec<f32>; 2],
+    /// frames recorded so far, and at the start of the current chunk
+    w: u64,
+    w0: u64,
+    frozen: bool,
+    valid: u64,
+}
+
+impl LiveRing {
+    fn new(oi: usize, freeze: f64, cap: usize, sr: f64) -> Self {
+        let valid = cap + sr.round() as usize + LIVE_GUARD;
+        let len = valid + CHUNK + 8;
+        Self { oi, freeze, ch: [vec![0.0; len], vec![0.0; len]], w: 0, w0: 0, frozen: false, valid: valid as u64 }
+    }
+
+    /// Frames recorded as of chunk sample `j` (0-based within the chunk).
+    #[inline]
+    fn w_at(&self, j: usize) -> u64 {
+        if self.frozen { self.w0 } else { self.w0 + j as u64 + 1 }
+    }
+
+    #[inline]
+    fn read(&self, c: usize, m: f64, w: u64) -> f64 {
+        let i0 = m.floor();
+        let f = m - i0;
+        let i0 = i0 as i64;
+        let x = &self.ch[c];
+        let (w, v, len) = (w as i64, self.valid as i64, x.len() as i64);
+        let tap = |j: i64| if j >= 0 && j < w && j >= w - v { x[(j % len) as usize] as f64 } else { 0.0 };
+        let (xm1, x0, x1, x2) = (tap(i0 - 1), tap(i0), tap(i0 + 1), tap(i0 + 2));
+        let c1 = 0.5 * (x1 - xm1);
+        let c2 = xm1 - 2.5 * x0 + 2.0 * x1 - 0.5 * x2;
+        let c3 = 0.5 * (x2 - xm1) + 1.5 * (x0 - x1);
+        ((c3 * f + c2) * f + c1) * f + x0
+    }
 }
 
 /// One channel of a sample at a fractional frame position: 4-point Catmull-Rom, zero outside (Python: read_sample).
@@ -1145,6 +1195,8 @@ pub struct CompiledPatch {
     /// effect chain with its buffers (a new patch starts with fresh, silent effects)
     fx: Vec<Fx>,
     fx_routes: Vec<FxRoute>,
+    /// live granular oscillators' input buffers
+    live: Vec<LiveRing>,
     /// an LFO moves an effect parameter: effects update on the FX_GRID instead of when knobs move
     fx_lfo: bool,
     /// macro knob positions when the preset loads
@@ -1257,6 +1309,7 @@ fn parse_target(t: &str) -> Option<usize> {
             "hardness" => O_HARD,
             "density" => O_DENS,
             "grain" => O_GRAIN,
+            "freeze" => O_FREEZE,
             _ => return None,
         };
         return Some(T_OSC + (i - 1) * OSC_T + k);
@@ -1416,7 +1469,7 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
                 };
                 (common, OscKind::Phys(spec), None)
             }
-            Oscillator::Granular { common, table, sample, sample_root, position, density_hz, grain_ms, jitter, pitch_spread, pitch_snap, position_spread, pan_spread, shape } => {
+            Oscillator::Granular { common, table, sample, sample_root, live_input, input_seconds, position, density_hz, grain_ms, jitter, pitch_spread, pitch_snap, position_spread, pan_spread, shape, .. } => {
                 let smp = sample.as_ref().and_then(|id| match samples::load(id) {
                     Ok(d) => Some(d),
                     Err(e) => {
@@ -1424,10 +1477,11 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
                         None
                     }
                 });
-                let tables = if smp.is_some() { None } else { Some((table.clone(), tables::all_positions())) };
+                let tables = if smp.is_some() || *live_input { None } else { Some((table.clone(), tables::all_positions())) };
                 (
                 common,
                 OscKind::Granular(GranSpec {
+                    live: live_input.then(|| (*input_seconds * sr as f64 + 0.5).floor() as usize),
                     sample: smp,
                     root: *sample_root,
                     position: *position,
@@ -1768,6 +1822,17 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
         env1: patch.envelopes.env1.clone(),
         env2: patch.envelopes.env2.clone(),
         fx: patch.fx.iter().take(8).map(|e| Fx::new(e, sr as f64)).collect(),
+        live: patch
+            .oscillators
+            .iter()
+            .enumerate()
+            .filter_map(|(oi, o)| match o {
+                Oscillator::Granular { live_input: true, input_seconds, freeze, .. } => {
+                    Some(LiveRing::new(oi, *freeze, (*input_seconds * sr as f64 + 0.5).floor() as usize, sr as f64))
+                }
+                _ => None,
+            })
+            .collect(),
         fx_lfo: fx_routes.iter().any(|r| r.lfo.is_some()),
         fx_routes,
         macro_defaults: std::array::from_fn(|i| patch.macros.get(i).map_or(0.0, |m| m.value as f64)),
@@ -2903,6 +2968,12 @@ impl Synth {
 
     /// As `process`, with the sidechain input's peak per sample (`key`, same length, or empty = silent).
     pub fn process_keyed(&mut self, out_l: &mut [f32], out_r: &mut [f32], key: &[f32]) {
+        self.process_io(out_l, out_r, key, [&[], &[]]);
+    }
+
+    /// As `process_keyed`, with the Sidechain input's audio (`inp`, left and right, same length, or empty =
+    /// silent) for live granular oscillators.
+    pub fn process_io(&mut self, out_l: &mut [f32], out_r: &mut [f32], key: &[f32], inp: [&[f32]; 2]) {
         // split the buffer where the arpeggiator plays or ends a note
         let n = out_l.len();
         let mut pos = 0;
@@ -2912,37 +2983,40 @@ impl Synth {
                 Some(t) => (pos + t.saturating_sub(self.clock).max(1) as usize).min(n),
                 None => n,
             };
-            self.process_span(&mut out_l[pos..end], &mut out_r[pos..end], key_part(key, pos, end));
+            let ip = [key_part(inp[0], pos, end), key_part(inp[1], pos, end)];
+            self.process_span(&mut out_l[pos..end], &mut out_r[pos..end], key_part(key, pos, end), ip);
             pos = end;
         }
     }
 
-    fn process_span(&mut self, out_l: &mut [f32], out_r: &mut [f32], key: &[f32]) {
+    fn process_span(&mut self, out_l: &mut [f32], out_r: &mut [f32], key: &[f32], inp: [&[f32]; 2]) {
         if self.pending.is_none() {
-            return self.render_block(out_l, out_r, key);
+            return self.render_block(out_l, out_r, key, inp);
         }
         // fading out the old patch before a preset switch
         let n = out_l.len();
         let m = self.fade_left.min(n);
-        self.render_block(&mut out_l[..m], &mut out_r[..m], key_part(key, 0, m)); // applies the fade (before the DC blocker)
+        let ip = [key_part(inp[0], 0, m), key_part(inp[1], 0, m)];
+        self.render_block(&mut out_l[..m], &mut out_r[..m], key_part(key, 0, m), ip); // applies the fade (before the DC blocker)
         self.fade_left -= m;
         if self.fade_left == 0 {
             self.finish_pending();
             if m < n {
-                self.render_block(&mut out_l[m..], &mut out_r[m..], key_part(key, m, n));
+                let ip = [key_part(inp[0], m, n), key_part(inp[1], m, n)];
+                self.render_block(&mut out_l[m..], &mut out_r[m..], key_part(key, m, n), ip);
             }
         }
     }
 
-    fn render_block(&mut self, out_l: &mut [f32], out_r: &mut [f32], key: &[f32]) {
+    fn render_block(&mut self, out_l: &mut [f32], out_r: &mut [f32], key: &[f32], inp: [&[f32]; 2]) {
         out_l.fill(0.0);
         out_r.fill(0.0);
         let n = out_l.len();
         // the effects run inside the chunk loop below, while `p` is borrowed: take them out of the patch meanwhile
         // (std::mem::take leaves an empty Vec: no allocation)
-        let mut fx = match self.patch.as_deref_mut() {
-            Some(p) => std::mem::take(&mut p.fx),
-            None => Vec::new(),
+        let (mut fx, mut live) = match self.patch.as_deref_mut() {
+            Some(p) => (std::mem::take(&mut p.fx), std::mem::take(&mut p.live)),
+            None => (Vec::new(), Vec::new()),
         };
         let Some(p) = self.patch.as_deref() else {
             self.clock += n as u64;
@@ -3022,6 +3096,26 @@ impl Synth {
                     _ => l.phase + lfo_rates[li] * abs as f64 / sr,
                 };
                 glfo[li][i - c0] = lfo_value(l, ph, lfo_edges[li], seed, li, GLOBAL);
+            }
+        }
+        // live input: freeze (macros and the mod wheel), then record this chunk before the voices read it
+        for ring in live.iter_mut() {
+            let mut gs = [0.0f64; N_SRC + 1];
+            gs[S_ONE] = 1.0;
+            gs[S_MACRO..S_MACRO + MAX_MACROS].copy_from_slice(&mcur);
+            gs[S_WHEEL] = ccur[0];
+            let t = T_OSC + ring.oi * OSC_T + O_FREEZE;
+            let m: f64 = p.routes.iter().filter(|r| r.tgt == t).map(|r| r.value(&gs)).sum();
+            ring.frozen = ring.freeze + m >= 0.5;
+            ring.w0 = ring.w;
+            if !ring.frozen {
+                let len = ring.ch[0].len() as u64;
+                for i in c0..c1 {
+                    let slot = (ring.w % len) as usize;
+                    ring.ch[0][slot] = inp[0].get(i).copied().unwrap_or(0.0);
+                    ring.ch[1][slot] = inp[1].get(i).copied().unwrap_or(0.0);
+                    ring.w += 1;
+                }
             }
         }
         let chan = self.chan;
@@ -3364,14 +3458,14 @@ impl Synth {
                             // a grain cloud (Python: granular_wave)
                             let t = osc.tables.as_deref().map_or(&[][..], |v| &v[..]);
                             let st = &mut v.grains[oi];
-                            let i = v.t;
-                            let held = v.off.is_none_or(|o| i < o);
-                            if held && i >= st.next {
+                            let vt = v.t;
+                            let held = v.off.is_none_or(|o| vt < o);
+                            if held && vt >= st.next {
                                 let tag = TAG_GRAIN + oi as u64;
                                 let u: [f64; 6] = std::array::from_fn(|j| hash_uniform(seed, tag, v.ord, (8 * st.count + j as u64) as i64));
                                 st.count += 1;
                                 let d = (gs.density * 2f64.powf(tg[to + O_DENS].clamp(-10.0, 10.0))).clamp(0.5, 2000.0);
-                                st.next = i + ((sr / d * (1.0 + gs.jitter * u[0]) + 0.5).floor().max(1.0) as u64);
+                                st.next = vt + ((sr / d * (1.0 + gs.jitter * u[0]) + 0.5).floor().max(1.0) as u64);
                                 let len = ((gs.grain_ms / 1000.0 * 2f64.powf(tg[to + O_GRAIN].clamp(-10.0, 10.0)) * sr + 0.5).floor())
                                     .max(16.0)
                                     .min(sr.round()) as u64;
@@ -3385,7 +3479,15 @@ impl Synth {
                                     let (gl, gr) = pan_gains(osc.pan + tg[to + O_PAN] + gs.pan_spread * u[3]);
                                     let gain = GRAIN_GAIN / (d * len as f64 / sr).max(1.0).min(MAX_GRAINS as f64).sqrt();
                                     *slot = Grain { ph0: (u[4] + 1.0) / 2.0, inc: f / sr, k: 0, len, gain, pos: gpos as f32, gl, gr, tk, ..Default::default() };
-                                    if let Some(sd) = &gs.sample {
+                                    if let (Some(cap), Some(ring)) = (gs.live, live.iter().find(|r| r.oi == oi)) {
+                                        // the live input: D frames back from the newest, clear of the write head
+                                        let inc = 2f64.powf((key - gs.root) / 12.0);
+                                        let l = len as f64;
+                                        let dmin = if ring.frozen { inc * l + 4.0 } else { ((inc - 1.0) * l + 4.0).max(4.0) };
+                                        let dd = (gpos * cap as f64).max(dmin).min(cap as f64);
+                                        slot.sp0 = ring.w_at(i - c0) as f64 - dd;
+                                        slot.sinc = inc;
+                                    } else if let Some(sd) = &gs.sample {
                                         // a sample: read from gpos of its length, at the note's pitch over its root
                                         slot.sp0 = gpos * (sd.frames as f64 - 1.0);
                                         slot.sinc = 2f64.powf((key - gs.root) / 12.0) * (sd.sr / sr);
@@ -3408,6 +3510,14 @@ impl Synth {
                                 }
                                 let w = if g.seg == 0 { 0.5 - 0.5 * g.wc } else { 0.5 + 0.5 * g.wc };
                                 (g.wc, g.ws) = (g.wc * g.rc - g.ws * g.rs, g.ws * g.rc + g.wc * g.rs);
+                                if let (Some(_), Some(ring)) = (gs.live, live.iter().find(|r| r.oi == oi)) {
+                                    let mp = g.sp0 + g.sinc * g.k as f64;
+                                    let wt = ring.w_at(i - c0);
+                                    l += ring.read(0, mp, wt) * w * g.gain * g.gl * level;
+                                    r += ring.read(1, mp, wt) * w * g.gain * g.gr * level;
+                                    g.k += 1;
+                                    continue;
+                                }
                                 if let Some(sd) = &gs.sample {
                                     let mp = g.sp0 + g.sinc * g.k as f64;
                                     let vl = read_sample(&sd.ch[0], mp) * w * g.gain;
@@ -4022,6 +4132,7 @@ impl Synth {
         self.ctl_cur = ccur;
         if let Some(p) = self.patch.as_deref_mut() {
             p.fx = fx;
+            p.live = live;
         }
 
         self.clock += n as u64;
@@ -4127,6 +4238,30 @@ pub fn note_number(v: &serde_json::Value) -> Option<u8> {
 
 /// Offline render with the real-time engine (for golden tests against the Python reference).
 /// Events are fed exactly like Python's `note_events`: notes in start order, note-offs first at equal samples.
+/// Offline stand-in for the Sidechain input (Python: live_input): the first live granular oscillator's
+/// input_preview, played from the first note's start; empty without one.
+fn preview_input(patch: &Patch, notes: &[Note], total: usize, sr: f64) -> [Vec<f32>; 2] {
+    let prev = patch.oscillators.iter().find_map(|o| match o {
+        Oscillator::Granular { live_input: true, input_preview: Some(id), .. } => Some(id.clone()),
+        _ => None,
+    });
+    let Some(Ok(sd)) = prev.map(|id| samples::load(&id)) else { return [Vec::new(), Vec::new()] };
+    let n0 = notes.iter().map(|n| (n.start * sr) as usize).min().unwrap_or(0);
+    let mut out = [vec![0.0f32; total], vec![0.0f32; total]];
+    let rate = sd.sr / sr;
+    for (c, o) in out.iter_mut().enumerate() {
+        let ch = &sd.ch[c.min(sd.ch.len() - 1)];
+        for j in 0..total.saturating_sub(n0) {
+            let m = j as f64 * rate;
+            if m >= sd.frames as f64 {
+                break;
+            }
+            o[n0 + j] = read_sample(ch, m) as f32;
+        }
+    }
+    out
+}
+
 pub fn render(patch: Patch, notes: &[Note], sr: f32, seconds: f64, controllers: Controllers, tempo_bpm: f64) -> (Vec<f32>, Vec<f32>) {
     let total = (seconds * sr as f64) as usize;
     let mut sorted: Vec<&Note> = notes.iter().collect();
@@ -4173,6 +4308,7 @@ pub fn render(patch: Patch, notes: &[Note], sr: f32, seconds: f64, controllers: 
     events.sort_by_key(|e| (e.0, e.1)); // offs, then expression, then ons at the same sample (stable)
     let kick = controllers.sidechain_kick.map(|b| ghost_kick(total, b * 60.0 / tempo_bpm, sr as f64));
     let key: Vec<f32> = kick.as_ref().map_or(Vec::new(), |k| k.iter().map(|v| v.abs()).collect());
+    let inp = preview_input(&patch, notes, total, sr as f64);
     let mut synth = Synth::new(sr, 64);
     synth.set_tempo(tempo_bpm);
     synth.set_patch(Box::new(compile(patch, sr)));
@@ -4193,7 +4329,8 @@ pub fn render(patch: Patch, notes: &[Note], sr: f32, seconds: f64, controllers: 
         }
         let next = ev.peek().map(|e| e.0).unwrap_or(total).min(total);
         let end = next.max(pos + 1).min(total);
-        synth.process_keyed(&mut l[pos..end], &mut r[pos..end], key_part(&key, pos, end));
+        let ip = [key_part(&inp[0], pos, end), key_part(&inp[1], pos, end)];
+        synth.process_io(&mut l[pos..end], &mut r[pos..end], key_part(&key, pos, end), ip);
         pos = end;
     }
     if let (Some(k), true) = (&kick, controllers.kick_audible) {
@@ -4251,6 +4388,44 @@ mod tests {
             assert!((v - closed(t)).abs() < 1e-12, "t={t}: {v} vs {}", closed(t));
             last = v;
         }
+    }
+
+    #[test]
+    fn live_input_grains_follow_the_input_and_freeze_holds_it() {
+        // a 440 Hz sine into the input for 1 s, then silence: unfrozen grains go quiet once the buffer has
+        // emptied; with the freeze knob up before the input stops, they keep playing the captured sine
+        let patch = r#"{"oscillators": [{"type": "granular", "live_input": true, "input_seconds": 0.5,
+                         "position": 0.2, "position_spread": 0, "density_hz": 50, "grain_ms": 40}],
+                         "macros": [{"name": "Freeze", "value": 0}],
+                         "modulation": [{"source": "macro1", "target": "osc1.freeze", "amount": 1}],
+                         "envelopes": {"amp": {"attack_s": 0.001, "sustain": 1.0}}}"#;
+        let run = |freeze_at_ms: Option<usize>| {
+            let mut s = synth_with(patch);
+            s.note_on(69, 0.8);
+            let (mut l, mut r) = (vec![0.0f32; 480], vec![0.0f32; 480]);
+            let mut late = 0.0f32;
+            for blk in 0..300 {
+                // 10 ms blocks: 3 s
+                if freeze_at_ms == Some(blk * 10) {
+                    s.set_macros([1.0, 0.0, 0.0, 0.0]);
+                }
+                let inp: Vec<f32> = (0..480)
+                    .map(|i| {
+                        let t = (blk * 480 + i) as f32 / 48000.0;
+                        if t < 1.0 { 0.5 * (TAU as f32 * 440.0 * t).sin() } else { 0.0 }
+                    })
+                    .collect();
+                s.process_io(&mut l, &mut r, &[], [&inp, &inp]);
+                if blk >= 250 {
+                    late = late.max(l.iter().fold(0.0f32, |m, v| m.max(v.abs())));
+                }
+            }
+            late
+        };
+        let free = run(None);
+        let frozen = run(Some(800));
+        assert!(free < 1e-3, "unfrozen grains should fall silent: {free}");
+        assert!(frozen > 0.05, "frozen grains should keep sounding: {frozen}");
     }
 
     #[test]

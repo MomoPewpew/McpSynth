@@ -203,10 +203,17 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     computes the read position as start + inc x k like Python (2 golden cases). A missing sample falls back to the
     table in the plugin (with a notice) and is an error in Python.
 
+24. **Granular from live input (done):** granular `live_input` reads the Sidechain port (shared with compressor
+    keying) into a per-oscillator ring of input_seconds + 1 s + LIVE_GUARD frames (+ a chunk of room); position =
+    how far back from the newest frame, each grain reading forward at 2^((note - sample_root) / 12) and kept
+    clear of the write head. `freeze` (+ macro / mod wheel routes, evaluated per 64-sample chunk) stops recording.
+    Offline, `input_preview` (a store sample) plays from the first note as the input, f32 like the plugin's
+    (2 golden cases); a Rust test drives freeze through process_io.
+
 ## Next (todo)
 
-- **Granular from live input:** the plugin's audio input as a grain source (a rolling buffer; offline renders
-  would need a stand-in file).
+- **Test by ear (user):** granular from samples and granular from live audio input are covered by automated
+  tests but haven't been tried in a DAW yet: play them, check routing, freeze and the knobs, then tune.
 - **Sampler follow-ups:** release-triggered samples (key-up noises), disk streaming for full multi-layer
   instruments, and a way to share samples (optional sample-pack downloads) so sampler presets can travel.
 - **Audio to patch (experimental):** the user points the agent at an audio file; the agent builds a patch that
