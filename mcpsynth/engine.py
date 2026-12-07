@@ -968,6 +968,23 @@ def pick_zones(osc: SamplerOsc, key: int, vel: float, u: float, ordn: int) -> li
     return out
 
 
+def read_sample(x: np.ndarray, mp: np.ndarray) -> np.ndarray:
+    """One channel of a sample at fractional frame positions: 4-point Catmull-Rom, zero outside the sample.
+    Rust: engine.rs, read_sample (same arithmetic)."""
+    frames = len(x)
+    i0 = np.floor(mp).astype(np.int64)
+    f = mp - i0
+
+    def tap(j):
+        ok = (j >= 0) & (j < frames)
+        return np.where(ok, x[np.clip(j, 0, frames - 1)].astype(np.float64), 0.0)
+    xm1, x0, x1, x2 = tap(i0 - 1), tap(i0), tap(i0 + 1), tap(i0 + 2)
+    c1 = 0.5 * (x1 - xm1)
+    c2 = xm1 - 2.5 * x0 + 2.0 * x1 - 0.5 * x2
+    c3 = 0.5 * (x2 - xm1) + 1.5 * (x0 - x1)
+    return ((c3 * f + c2) * f + c1) * f + x0
+
+
 def sampler_zones(osc: SamplerOsc):
     if osc.zones is not None:
         return osc.zones
@@ -1017,21 +1034,7 @@ def sampler_wave(osc: SamplerOsc, oi: int, n: int, segs: list, plan, seed: int, 
                 if mode == "sustain" and r < m:
                     # key-up: the loop lets go; play on from where it was
                     mp[r:] = np.cumsum(np.concatenate(([float(wrap(p[r:r + 1])[0])], inc[r:m - 1])))
-            i0 = np.floor(mp).astype(np.int64)
-            f = mp - i0
-            ys = []
-            for c in range(w.data.shape[0]):
-                x = w.data[c]
-
-                def tap(j):
-                    ok = (j >= 0) & (j < frames)
-                    return np.where(ok, x[np.clip(j, 0, frames - 1)].astype(np.float64), 0.0)
-                xm1, x0, x1, x2 = tap(i0 - 1), tap(i0), tap(i0 + 1), tap(i0 + 2)
-                c1 = 0.5 * (x1 - xm1)
-                c2 = xm1 - 2.5 * x0 + 2.0 * x1 - 0.5 * x2
-                c3 = 0.5 * (x2 - xm1) + 1.5 * (x0 - x1)
-                y = ((c3 * f + c2) * f + c1) * f + x0
-                ys.append(np.where(mp < frames, y, 0.0))
+            ys = [np.where(mp < frames, read_sample(w.data[c], mp), 0.0) for c in range(w.data.shape[0])]
             yl, yr = ys[0], ys[-1]
             g = db(z.gain_db)
             gl, gr = _pan_gains(pan[on:end] + z.pan)
@@ -1071,6 +1074,10 @@ def granular_wave(osc: GranularOsc, n: int, segs: list, ords, seed: int, oi: int
     hidx = np.flatnonzero(held)
     out = np.zeros((2, n))
     rise = max(0.02, 0.5 * (1 - osc.shape))
+    smp = None
+    if osc.sample:
+        from . import samples
+        smp = samples.load(osc.sample)
     ends: list = []
     nxt, g = 0, 0
     tag = TAG_GRAIN + oi
@@ -1098,6 +1105,15 @@ def granular_wave(osc: GranularOsc, n: int, segs: list, ords, seed: int, oi: int
         k = np.arange(m)
         x = (k + 0.5) / L
         w = np.where(x < rise, 0.5 - 0.5 * np.cos(np.pi * x / rise), 0.5 + 0.5 * np.cos(np.pi * (x - rise) / (1 - rise)))
+        if smp is not None:
+            # a sample: the grain reads from gpos of its length, at the note's pitch over sample_root
+            sf = smp.data.shape[1]
+            inc = 2.0 ** ((float(key_pitch[s]) + so - osc.sample_root) / 12) * (smp.sr / SR)
+            mp = gpos * (sf - 1) + inc * k
+            vs = [read_sample(smp.data[c], mp) * w * gain for c in range(smp.data.shape[0])]
+            out[0, s:s + m] += vs[0] * gl
+            out[1, s:s + m] += vs[-1] * gr
+            continue
         ph = ((u[4] + 1) / 2 + (f / SR) * k) % 1.0
         v = tables.lookup(frames_for(tk), ph, gpos) * w * gain
         out[0, s:s + m] += v * gl

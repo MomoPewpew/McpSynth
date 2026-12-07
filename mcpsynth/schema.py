@@ -177,7 +177,9 @@ class GranularOsc(OscBase):
     Unison must stay 1 (the spreads are the granular unison)."""
     type: Literal["granular"]
     table: str = Field("basic", description="A built-in table (" + ", ".join(WAVETABLES) + ") or the name of one of the patch's own wavetables.")
-    position: float = Field(0.0, ge=0, le=1, description="Table position the grains read. Modulatable.")
+    sample: Optional[str] = Field(None, pattern=r"^[0-9a-f]{32}$", description="Read grains from this sample in the sample store (import_sample) instead of a table: position then scrubs through the sample (0 = start, 1 = end).")
+    sample_root: float = Field(60.0, ge=-24, le=151, description="With sample: the note at which grains play the sample at its own speed and pitch.")
+    position: float = Field(0.0, ge=0, le=1, description="Table position the grains read (with sample: where in the sample, 0..1). Modulatable.")
     density_hz: float = Field(20.0, ge=0.5, le=1000, description="Grains per second. Modulatable (oscN.density, octaves).")
     grain_ms: float = Field(80.0, ge=2, le=1000, description="Grain length. Modulatable (oscN.grain, octaves).")
     jitter: float = Field(0.5, ge=0, le=1, description="Timing randomness: 0 = a regular stream (at audio rates a buzz at density_hz), 1 = scattered.")
@@ -620,7 +622,8 @@ class Patch(Strict):
                 k = getattr(osc, fld, None)
                 if k and k <= len(self.oscillators) and self.oscillators[k - 1].type == "sampler":
                     errors.append(f"oscillators.{oi}.{fld}: osc{k} is a sampler; samplers can't drive other oscillators")
-            if osc.type in ("wavetable", "granular") and osc.table not in WAVETABLES and osc.table not in names:
+            if osc.type in ("wavetable", "granular") and osc.table not in WAVETABLES and osc.table not in names \
+                    and not getattr(osc, "sample", None):
                 errors.append(f"oscillators.{oi}.table: '{osc.table}' is neither a built-in table ({', '.join(WAVETABLES)}) "
                               + (f"nor one of the patch's wavetables ({', '.join(names)})" if names else "nor defined in the patch's wavetables"))
             if osc.type == "physical" and (osc.model == "tube") != (osc.exciter in ("reed", "jet", "lips")):

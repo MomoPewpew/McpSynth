@@ -459,6 +459,24 @@ struct GranSpec {
     position_spread: f64,
     pan_spread: f64,
     rise: f64,
+    /// grains read this sample (position = where in it) instead of the table; the note playing it unchanged
+    sample: Option<Arc<SampleData>>,
+    root: f64,
+}
+
+/// One channel of a sample at a fractional frame position: 4-point Catmull-Rom, zero outside (Python: read_sample).
+#[inline]
+fn read_sample(x: &[f32], m: f64) -> f64 {
+    let i0 = m.floor();
+    let f = m - i0;
+    let i0 = i0 as i64;
+    let n = x.len() as i64;
+    let tap = |k: i64| if k >= 0 && k < n { x[k as usize] as f64 } else { 0.0 };
+    let (xm1, x0, x1, x2) = (tap(i0 - 1), tap(i0), tap(i0 + 1), tap(i0 + 2));
+    let c1 = 0.5 * (x1 - xm1);
+    let c2 = xm1 - 2.5 * x0 + 2.0 * x1 - 0.5 * x2;
+    let c3 = 0.5 * (x2 - xm1) + 1.5 * (x0 - x1);
+    ((c3 * f + c2) * f + c1) * f + x0
 }
 
 #[derive(Clone, Copy, Default)]
@@ -482,6 +500,9 @@ struct Grain {
     ph: f64,
     fo: usize,
     ff: f32,
+    /// sample grains: start frame and frames per output sample
+    sp0: f64,
+    sinc: f64,
 }
 
 impl Grain {
@@ -1395,9 +1416,20 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
                 };
                 (common, OscKind::Phys(spec), None)
             }
-            Oscillator::Granular { common, table, position, density_hz, grain_ms, jitter, pitch_spread, pitch_snap, position_spread, pan_spread, shape } => (
+            Oscillator::Granular { common, table, sample, sample_root, position, density_hz, grain_ms, jitter, pitch_spread, pitch_snap, position_spread, pan_spread, shape } => {
+                let smp = sample.as_ref().and_then(|id| match samples::load(id) {
+                    Ok(d) => Some(d),
+                    Err(e) => {
+                        missing.push(e); // falls back to the table
+                        None
+                    }
+                });
+                let tables = if smp.is_some() { None } else { Some((table.clone(), tables::all_positions())) };
+                (
                 common,
                 OscKind::Granular(GranSpec {
+                    sample: smp,
+                    root: *sample_root,
                     position: *position,
                     density: *density_hz,
                     grain_ms: *grain_ms,
@@ -1408,8 +1440,9 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
                     pan_spread: *pan_spread,
                     rise: (0.5 * (1.0 - *shape)).max(0.02),
                 }),
-                Some((table.clone(), tables::all_positions())),
-            ),
+                tables,
+                )
+            }
             Oscillator::Sampler { common, instrument, zones } => {
                 // load the samples now (never on the audio thread); a missing one drops its zones, with a notice
                 let zones: Vec<crate::patch::SampleZoneDef> = match (zones, instrument) {
@@ -3329,7 +3362,7 @@ impl Synth {
                         }
                         OscKind::Granular(gs) => {
                             // a grain cloud (Python: granular_wave)
-                            let t = osc.tables.as_ref().unwrap();
+                            let t = osc.tables.as_deref().map_or(&[][..], |v| &v[..]);
                             let st = &mut v.grains[oi];
                             let i = v.t;
                             let held = v.off.is_none_or(|o| i < o);
@@ -3352,11 +3385,17 @@ impl Synth {
                                     let (gl, gr) = pan_gains(osc.pan + tg[to + O_PAN] + gs.pan_spread * u[3]);
                                     let gain = GRAIN_GAIN / (d * len as f64 / sr).max(1.0).min(MAX_GRAINS as f64).sqrt();
                                     *slot = Grain { ph0: (u[4] + 1.0) / 2.0, inc: f / sr, k: 0, len, gain, pos: gpos as f32, gl, gr, tk, ..Default::default() };
-                                    // as tables::lookup computes them, once per grain
-                                    let frames = t[tk].frames;
-                                    let p = slot.pos.clamp(0.0, 1.0) * (frames - 1) as f32;
-                                    let f0 = (p as usize).min(frames - 2);
-                                    (slot.ph, slot.fo, slot.ff) = (slot.ph0, f0 * tables::TABLE_LEN, p - f0 as f32);
+                                    if let Some(sd) = &gs.sample {
+                                        // a sample: read from gpos of its length, at the note's pitch over its root
+                                        slot.sp0 = gpos * (sd.frames as f64 - 1.0);
+                                        slot.sinc = 2f64.powf((key - gs.root) / 12.0) * (sd.sr / sr);
+                                    } else {
+                                        // as tables::lookup computes them, once per grain
+                                        let frames = t[tk].frames;
+                                        let p = slot.pos.clamp(0.0, 1.0) * (frames - 1) as f32;
+                                        let f0 = (p as usize).min(frames - 2);
+                                        (slot.ph, slot.fo, slot.ff) = (slot.ph0, f0 * tables::TABLE_LEN, p - f0 as f32);
+                                    }
                                     let seg = if 0.5 / (len as f64) < gs.rise { 0 } else { 1 };
                                     slot.window_segment(gs.rise, seg);
                                 }
@@ -3369,6 +3408,15 @@ impl Synth {
                                 }
                                 let w = if g.seg == 0 { 0.5 - 0.5 * g.wc } else { 0.5 + 0.5 * g.wc };
                                 (g.wc, g.ws) = (g.wc * g.rc - g.ws * g.rs, g.ws * g.rc + g.wc * g.rs);
+                                if let Some(sd) = &gs.sample {
+                                    let mp = g.sp0 + g.sinc * g.k as f64;
+                                    let vl = read_sample(&sd.ch[0], mp) * w * g.gain;
+                                    let vr = if sd.ch.len() > 1 { read_sample(&sd.ch[1], mp) * w * g.gain } else { vl };
+                                    l += vl * g.gl * level;
+                                    r += vr * g.gr * level;
+                                    g.k += 1;
+                                    continue;
+                                }
                                 // the table, read like tables::lookup with the grain's frames precomputed; the phase runs
                                 // by addition (Python multiplies; same to ~1e-12)
                                 const TL: usize = tables::TABLE_LEN;

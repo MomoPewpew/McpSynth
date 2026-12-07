@@ -146,3 +146,28 @@ def test_sfz_import(store):
 def test_sfz_note_names():
     assert sfz.note_value("c4") == 60 and sfz.note_value("C#4") == 61 and sfz.note_value("db4") == 61
     assert sfz.note_value("a0") == 21 and sfz.note_value("64") == 64 and sfz.note_value("x") is None
+
+
+# ---- granular from samples
+
+def test_granular_sample_position_scrubs_and_pitch_follows_root(store):
+    # first half 300 Hz, second half 700 Hz: position picks the half; a note an octave over sample_root doubles it
+    sr = 48000
+    t = np.arange(sr) / sr
+    x = np.where(t < 0.5, np.sin(2 * np.pi * 300 * t), np.sin(2 * np.pi * 700 * t))[None] * 0.5
+    h = samples.import_file(put(store, "two.wav", x, sr))[0]
+    def cloud(pos, note):
+        p = Patch.model_validate({"oscillators": [{"type": "granular", "sample": h, "sample_root": 60, "position": pos,
+                                                   "position_spread": 0, "density_hz": 40, "grain_ms": 60}],
+                                  "envelopes": ENV})
+        return engine.render(p, [Note(note=note, dur=1.0)])[0][int(0.2 * SR):int(0.9 * SR)]
+    # (a cloud of windowed grains smears the spectrum: within 3%)
+    assert abs(peak_hz(cloud(0.2, 60)) / 300 - 1) < 0.03
+    assert abs(peak_hz(cloud(0.8, 60)) / 700 - 1) < 0.03
+    assert abs(peak_hz(cloud(0.2, 72)) / 600 - 1) < 0.03
+
+
+def test_granular_sample_needs_no_table_and_reports_missing(store):
+    p = Patch.model_validate({"oscillators": [{"type": "granular", "sample": "0" * 32, "table": "anything"}]})
+    with pytest.raises(ValueError, match="not in the sample store"):
+        engine.render(p, [Note(note=60)])

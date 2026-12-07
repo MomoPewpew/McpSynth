@@ -29,7 +29,7 @@ in a sentence or two how it got there.
 - **The MCP server** (Python) holds the reference engine, the renderer and the analysis. Its tools let the agent
   render sounds, look at them, play them to you, save presets and send them to a plugin instance.
 - **Both engines produce the same sound.** The plugin matches the Python reference to about -100 dB, checked by
-  94 golden cases, each at 48, 44.1 and 96 kHz, on every build.
+  96 golden cases, each at 48, 44.1 and 96 kHz, on every build.
 
 ## The synth
 
@@ -40,8 +40,8 @@ in a sentence or two how it got there.
   - 2-operator FM, with feedback.
   - Physical models: plucked, struck or bowed strings (with a real friction bow, string stiffness and instrument bodies), struck
     or bowed bars, bells, glass, drums and plates, and blown tubes: clarinet, flute and brass.
-  - Granular: clouds of wavetable grains, scattered in pitch (optionally snapped to octaves and fifths for a
-    shimmer), table position, stereo and time.
+  - Granular: clouds of grains from a wavetable or any sample (scrub through a recording, stretch it, freeze
+    it), scattered in pitch (optionally snapped to octaves and fifths for a shimmer), position, stereo and time.
   - Sampler: recorded samples mapped to keys and velocities, with loops, round robin and random variations;
     imports SFZ instruments (multi-sampled pianos, drums…) and single files. Samples stay in a local store, so
     presets stay small.
@@ -207,8 +207,8 @@ Actions builds and tests all three platforms on every push, and a `v*` tag publi
 
 ## Known limitations
 
-- The granular engine reads only wavetables (built-in or custom), not samples. Sampler presets need their samples
-  in the local sample store, so they don't travel to other computers or the community library on their own.
+- Sampler and sample-granular presets need their samples in the local sample store, so they don't travel to other
+  computers or the community library on their own. Granular can't read the plugin's live audio input yet.
 - Beyond its macro knobs, the plugin has no controls: for deeper changes, ask the agent or edit the JSON.
 - Automation lanes show the macros as "Macro 1" to "Macro 4"; only the plugin's own UI shows their names.
 - During glides and pitch modulation, wavetables switch at semitone boundaries, so formant vowels follow in steps.

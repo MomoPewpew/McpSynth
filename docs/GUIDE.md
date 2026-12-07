@@ -185,6 +185,12 @@ Use `synth_guide(section="schema")` for the exact JSON Schema.
     octave/fifth snapping = a consonant shimmer around the chord. 0.1-0.3 unsnapped = a soft chorus.
   - `position_spread` 0..1 (0.1), `pan_spread` 0..1 (0.5): per-grain table position and stereo scatter.
   - `shape` 0..1 (0): grain envelope, 0 = smooth (Hann, pads), 1 = percussive (sharp attack, long fade).
+  - **From a sample**: `sample` (an id from `import_sample`, in the sample store) instead of `table`: grains then
+    read the recording, and `position` (0..1) is *where* in it (`position_spread` scatters around that). Each
+    grain plays at the note's pitch relative to `sample_root` (the note at which it plays unchanged: the sample's
+    own pitch from `root_estimate`, or 60 for unpitched sounds), so the keyboard plays the texture. A slow LFO or
+    envelope on `oscN.position` walks through the sound at any speed (time-stretch, freeze with no movement);
+    voices, field recordings and single notes make lush pads and clouds. Stereo samples stay stereo.
   - Targets: `oscN.position`, `oscN.density` and `oscN.grain` (octaves), pitch, level, pan. Unison 1 (the spreads
     are the unison); no fixed_hz, fm_from, ring_with or sync, and it can't be their source.
   - Ear-tested: **cloud pad**: formant table, position 0.3 (slow triangle LFO 0.1 Hz → position 0.3), density 40,

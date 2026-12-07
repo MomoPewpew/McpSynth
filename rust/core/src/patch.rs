@@ -183,6 +183,11 @@ pub enum Oscillator {
         common: OscCommon,
         #[serde(default = "basic")]
         table: String,
+        /// grains from this sample in the store instead of the table
+        #[serde(default)]
+        sample: Option<String>,
+        #[serde(default = "f60_64")]
+        sample_root: f64,
         #[serde(default)]
         position: f64,
         #[serde(default = "g_density")]

@@ -197,10 +197,16 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     triggers. serde_json now parses floats exactly (float_roundtrip), so note times agree to the sample.
     Not yet: release-triggered samples, disk streaming (a full 16-layer grand needs GBs of RAM), sample sharing.
 
+23. **Granular from samples (done):** granular `sample` (store id) + `sample_root`; position = where in the
+    sample, each grain reads from position x (frames - 1) at 2^((note - root) / 12) x (sample rate / output rate)
+    frames per sample with the sampler's Catmull-Rom read (no masking: taps outside are zero), stereo kept. Rust
+    computes the read position as start + inc x k like Python (2 golden cases). A missing sample falls back to the
+    table in the plugin (with a notice) and is an error in Python.
+
 ## Next (todo)
 
-- **Granular from samples or live input:** the granular oscillator reads wavetables today; a sample from the
-  sample store or the plugin's audio input could become grain sources.
+- **Granular from live input:** the plugin's audio input as a grain source (a rolling buffer; offline renders
+  would need a stand-in file).
 - **Sampler follow-ups:** release-triggered samples (key-up noises), disk streaming for full multi-layer
   instruments, and a way to share samples (optional sample-pack downloads) so sampler presets can travel.
 - **Audio to patch (experimental):** the user points the agent at an audio file; the agent builds a patch that
