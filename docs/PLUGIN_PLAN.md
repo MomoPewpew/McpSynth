@@ -199,9 +199,9 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
 
 ## Next (todo)
 
-- **Granular from samples or live input:** the granular oscillator reads wavetables today; a sample (once the
-  sampler settles how samples travel with presets) or the plugin's audio input could become grain sources.
-- **Sampler:** playing recorded audio. Presets would no longer be pure JSON: decide how samples travel with
-  shared presets first.
+- **Granular from samples or live input:** the granular oscillator reads wavetables today; a sample from the
+  sample store or the plugin's audio input could become grain sources.
+- **Sampler follow-ups:** release-triggered samples (key-up noises), disk streaming for full multi-layer
+  instruments, and a way to share samples (optional sample-pack downloads) so sampler presets can travel.
 - **Audio to patch (experimental):** the user points the agent at an audio file; the agent builds a patch that
   sounds like it.
