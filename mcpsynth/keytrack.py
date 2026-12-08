@@ -31,7 +31,7 @@ NUDGE = {"amp.level": 3.0, "cutoff": 0.5, "hardness": 0.1, "brightness": 0.1, "d
 def features(x: np.ndarray, key: int) -> np.ndarray:
     """level, brightness, decay (as roundrobin.hit_features) and log2 of the inharmonicity B (stiff strings),
     for one note sounding at `key`."""
-    level, _, bright, decay = rr.hit_features(x)
+    level, _, bright, decay = rr.hit_features(x)[:4]
     ns = am.find_notes(x)
     s0 = max(0, ns[0]["start"] - int(am.PREROLL_S * SR)) if ns else 0
     mono = x[:, s0:s0 + int(am.MAX_NOTE_S * SR)].mean(0)

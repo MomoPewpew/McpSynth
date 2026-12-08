@@ -253,8 +253,11 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     level, pitch, brightness (centroid, 0.2 s) and decay (energy centre in time over 1.5 s: a fitted decay time
     jumps between layers); principal directions in just-noticeable units, minus the patch's own spread; a
     Jacobian of candidate targets from nudged renders (bounded ranges, each target in the role it moves most);
-    bounded least squares per direction; one correction from a 16-note check. Not yet: spectral detail per hit
-    (partial levels), attack timing.
+    bounded least squares per direction; two corrections from a 24-note check. Since v0.23.0: attack (log2
+    10-90% rise) and timbre (16 log bands re the strongest, floored -60, projected on the recorded hits' first
+    principal component) as measures; level as LUFS over 1.5 s; check hits 3 s apart (tails bled into the next
+    hit and squeezed the quiet side, so the fit overshot on loud hits: user heard it). Glass: timbre still not
+    reached (2 of 14 dB), the user found the attack and layer variation more realistic.
 
 29. **Key tracking from recordings (done):** target `oscN.stiffness` (physical strings, read at key-down; Rust
     O_STIFF), and MCP tool `match_key_tracking` (mcpsynth/keytrack.py): level, brightness, decay and log2 B per
@@ -278,7 +281,7 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
   Matched Salamander Piano is now the physical Grand re-tuned, with Hammer and Space knobs. Since v0.22.0 Matched
   Glass varies per hit (round robins) and the piano has fitted key tracking. Still to do: play them in the plugin
   across the keyboard and at different velocities, and try the knobs; also Piano Cloud (granular source, v0.21.0).
-- **Round robins, later:** per-hit spectral detail (partial levels) and attack timing as measures.
+- **Round robins, later:** the glass's timbre spread (brighter 2-4 kHz hits) isn't reached by any parameter.
 - **Audio to patch, later:** (several notes at once: done as match_key_tracking); two-layer layouts
   (e.g. a physical body plus a noise transient); reverb in the recording estimated and added as an effect. On
   the Salamander piano (best 0.92) the gap is energy between and below the partials (hammer and soundboard,

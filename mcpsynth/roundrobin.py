@@ -19,8 +19,8 @@ from scipy.optimize import lsq_linear
 from . import audiomatch as am
 from .engine import SR
 
-FEATURES = ("level_db", "cents", "bright_oct", "decay_oct")
-JND = np.array([1.0, 3.0, 0.05, 0.1])
+FEATURES = ("level_db", "cents", "bright_oct", "decay_oct", "attack_oct", "timbre_db")
+JND = np.array([1.0, 3.0, 0.05, 0.1, 0.3, 1.5])
 """Roughly the smallest change the ear notices in each feature: differences are measured in these units."""
 SOURCES = ("note_random", "note_random2", "note_random3")
 MIN_STD = 1.0
@@ -29,20 +29,29 @@ CENTS_OUTLIER = 50.0
 """A pitch further than this from the median is a detection slip (another partial), not a variation."""
 DECAY_WIN = 1.5
 """Seconds after the onset the decay measure looks at (renders and recordings alike)."""
+BANDS = np.geomspace(100.0, 16000.0, 17)
+"""Edges of the 16 bands the timbre measure compares (first 0.2 s of each hit)."""
 UNIFORM_STD = 1 / math.sqrt(3)
 """Standard deviation of a uniform -1..1 source: amount a spreads a parameter by a / sqrt(3)."""
 
 
-def hit_features(x: np.ndarray) -> np.ndarray:
-    """level (dB, first 0.3 s), pitch (cents re A440 grid, with the midi), brightness (log2 spectral centroid over
-    the first 0.2 s), decay (log2 seconds). x: stereo (2, n) at the engine rate, one hit."""
+def hit_features(x: np.ndarray, axis: np.ndarray | None = None, bands: bool = False):
+    """level (LUFS over the decay window), pitch (cents re A440 grid, with the midi), brightness (log2 spectral centroid over
+    the first 0.2 s), decay (log2 seconds), attack (log2 of the 10-90% rise time) and timbre (the hit's band
+    levels, less their mean, along `axis`: the main way the recorded hits' spectra differ; nan without one).
+    x: stereo (2, n) at the engine rate, one hit. bands=True also returns the band levels."""
     ns = am.find_notes(x)  # one hit: measure from its first onset (a decay can look like a second, "clearer" note)
     s0 = max(0, ns[0]["start"] - int(am.PREROLL_S * SR)) if ns else 0
     note = x[:, s0:s0 + int(am.MAX_NOTE_S * SR)]
     a = am.analyze_note(note)
     m = note.mean(0)
     on = int(np.argmax(np.abs(m) > 0.1 * np.abs(m).max()))
-    level = 10 * math.log10(float(np.mean(m[on:on + int(0.3 * SR)] ** 2)) + 1e-20)
+    # level: perceived loudness (LUFS, K-weighted) over the decay window, as the ear weighs it (a raw level misjudges
+    # a hit whose layers shift between bands)
+    from .analysis import loudness_lufs
+    seg = note[:, on:on + int(DECAY_WIN * SR)]
+    level = float(loudness_lufs(seg, SR)) if seg.shape[1] >= int(0.4 * SR) else \
+        10 * math.log10(float(np.mean(m[on:on + int(0.3 * SR)] ** 2)) + 1e-20)
     s = m[on:on + int(0.2 * SR)]
     S = np.abs(np.fft.rfft(s * np.hanning(len(s)))) ** 2
     f = np.fft.rfftfreq(len(s), 1 / SR)
@@ -56,7 +65,31 @@ def hit_features(x: np.ndarray) -> np.ndarray:
         decay = math.log2(float((t * e).sum() / (e.sum() + 1e-30)) + 1e-4)
     else:
         decay = float("nan")
-    return np.array([level, pitch, bright, decay])
+    # attack: 10% to 90% of the peak of a 1 ms envelope, from just before the onset
+    w = int(0.001 * SR)
+    a0 = max(0, on - int(0.01 * SR))
+    seg = m[a0:a0 + int(0.3 * SR)]
+    env = np.sqrt(np.convolve(seg ** 2, np.ones(w) / w, mode="same"))
+    pk = int(np.argmax(env))
+    t10 = int(np.argmax(env[:pk + 1] >= 0.1 * env[pk]))
+    t90 = int(np.argmax(env[:pk + 1] >= 0.9 * env[pk]))
+    attack = math.log2(max(t90 - t10, w // 5) / SR)
+    # timbre: band levels over the first 0.2 s re the strongest band (level apart), floored 60 dB down (bands under
+    # the floor then stay put instead of moving with the rest)
+    bl = np.array([10 * math.log10(float(S[(f >= lo) & (f < hi)].sum()) + 1e-20) for lo, hi in zip(BANDS, BANDS[1:])])
+    bl = np.maximum(bl - bl.max(), -60.0)
+    timbre = float(bl @ axis) if axis is not None else float("nan")
+    feat = np.array([level, pitch, bright, decay, attack, timbre])
+    return (feat, bl) if bands else feat
+
+
+def timbre_axis(recorded: list[np.ndarray]) -> np.ndarray | None:
+    """The main way the hits' band levels differ (first principal component, unit length)."""
+    B = np.array([hit_features(x, bands=True)[1] for x in recorded])
+    if len(B) < 3:
+        return None
+    _, _, vt = np.linalg.svd(B - B.mean(0), full_matrices=False)
+    return vt[0]
 
 
 def _clean(F: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -100,6 +133,9 @@ def components(F: np.ndarray, base_std: np.ndarray | None = None) -> tuple[list[
 def candidates(patch: dict) -> list[tuple[str, float, float]]:
     """Parameters that can carry a random range: (target, the nudge used to measure it, the largest range)."""
     out = [("amp.level", 3.0, 12.0), ("pitch", 0.1, 1.0)]
+    oscs = patch.get("oscillators", [])
+    if len(oscs) > 1:  # in a layered patch, each layer's level shifts the balance (the timbre)
+        out += [(f"osc{i}.level", 2.0, 6.0) for i in range(1, len(oscs) + 1)]
     for i, f in enumerate(patch.get("filters", []), 1):
         out.append((f"filter{i}.cutoff", 0.5, 2.0))
     for i, o in enumerate(patch.get("oscillators", []), 1):
@@ -111,11 +147,23 @@ def candidates(patch: dict) -> list[tuple[str, float, float]]:
                 if room >= 0.1:
                     out.append((f"osc{i}.{name}", min(0.1, room), room))
             out.append((f"osc{i}.decay", 0.5, 1.5))
+            room = min(o.get("position", 0.2), 1 - o.get("position", 0.2))  # where it's struck or plucked
+            if room >= 0.04:
+                out.append((f"osc{i}.position", min(0.04, room), room))
         elif t == "fm":
             out.append((f"osc{i}.index", 0.5, 3.0))
+        elif t == "wavetable":
+            room = min(o.get("position", 0.0), 1 - o.get("position", 0.0))
+            if room >= 0.05:
+                out.append((f"osc{i}.position", min(0.05, room), room))
+    for i, f in enumerate(patch.get("filters", []), 1):
+        room = min(f.get("resonance", 0.0), 0.9 - f.get("resonance", 0.0))
+        if room >= 0.05:
+            out.append((f"filter{i}.resonance", min(0.05, room), room))
     amp = patch.get("envelopes", {}).get("amp", {})
     if amp.get("sustain", 1.0) < 0.5:
         out.append(("amp_env.decay", 0.5, 1.5))
+    out.append(("amp_env.attack", 0.5, 1.5))
     return out
 
 
@@ -123,14 +171,21 @@ def _render_hits(patch: dict, key: int, hold_s: float, gap_s: float, n: int, vel
     """n separate notes (each its own note ordinal, so its own random draw), cut apart."""
     from .schema import Note, Patch
     from .studio import _render_fast
-    p = Patch.model_validate(patch)
     step = hold_s + gap_s
-    y = _render_fast(p, [Note(note=key, start=i * step, dur=hold_s, vel=vel) for i in range(n)], 120.0, None)
     L = int(step * SR)
-    return [y[:, i * L:(i + 1) * L] for i in range(n) if y[:, i * L:(i + 1) * L].shape[1] > SR // 10]
+    per = max(1, int(55 // step))  # note starts stay within a render's 60 s
+    out = []
+    for b in range(0, n, per):
+        # each batch its own seed, so its notes draw new randoms (ordinals restart per render)
+        p = Patch.model_validate({**patch, "seed": int(patch.get("seed", 0)) + 7919 * (b // per)})
+        m = min(per, n - b)
+        y = _render_fast(p, [Note(note=key, start=i * step, dur=hold_s, vel=vel) for i in range(m)], 120.0, None)
+        out += [y[:, i * L:(i + 1) * L] for i in range(m) if y[:, i * L:(i + 1) * L].shape[1] > SR // 10]
+    return out
 
 
-def _probe(patch: dict, target: str, amount: float, key: int, hold_s: float, gap_s: float) -> np.ndarray:
+def _probe(patch: dict, target: str, amount: float, key: int, hold_s: float, gap_s: float,
+           feat=hit_features) -> np.ndarray:
     """Features with a constant offset on target (a probe macro at 1)."""
     p = json.loads(json.dumps(patch))
     macros = p.setdefault("macros", [])
@@ -138,33 +193,33 @@ def _probe(patch: dict, target: str, amount: float, key: int, hold_s: float, gap
         raise ValueError("the patch uses all 4 macros: free one to fit round robins")
     macros.append({"name": "Probe", "value": 1.0})
     p.setdefault("modulation", []).append({"source": f"macro{len(macros)}", "target": target, "amount": amount})
-    return hit_features(_render_hits(p, key, hold_s, gap_s, 1)[0])
+    return feat(_render_hits(p, key, hold_s, gap_s, 1)[0])
 
 
-def jacobian(patch: dict, key: int, hold_s: float, gap_s: float):
+def jacobian(patch: dict, key: int, hold_s: float, gap_s: float, feat=hit_features):
     """Feature change per unit of each candidate target (central differences)."""
     cands = candidates(patch)
     cols = []
     for tgt, d, _ in cands:
-        hi = _probe(patch, tgt, d, key, hold_s, gap_s)
-        lo = _probe(patch, tgt, -d, key, hold_s, gap_s)
+        hi = _probe(patch, tgt, d, key, hold_s, gap_s, feat)
+        lo = _probe(patch, tgt, -d, key, hold_s, gap_s, feat)
         cols.append(np.nan_to_num((hi - lo) / (2 * d)))
     return [t for t, _, _ in cands], np.array(cols).T, np.array([r for _, _, r in cands])
 
 
 def _pick(names: list[str], J: np.ndarray, usable: np.ndarray, cap: np.ndarray) -> tuple[list[int], dict]:
-    """amp.level and pitch, plus the strongest mover of brightness and of decay among the rest (over its whole
-    sensible range). Also returns which feature each chosen target is there for."""
+    """amp.level and pitch, plus the strongest mover of each other feature among the rest (over its whole sensible
+    range). Also returns which feature each chosen target is there for."""
     chosen = [names.index("amp.level"), names.index("pitch")]
     role = {chosen[0]: 0, chosen[1]: 1}
     W = J / JND[:, None] * cap[None, :]  # JND over the largest range
-    for row in (2, 3):
+    for row in range(2, len(FEATURES)):
         if not usable[row]:
             continue
-        # only targets whose biggest effect (of brightness and decay) is this feature
+        # only targets whose biggest effect (of the features past level and pitch) is this feature
         rest = [j for j in range(len(names)) if j not in chosen and 2 + int(np.argmax(np.abs(W[2:, j]))) == row]
         if not rest:
-            break
+            continue
         # per unit change of this feature, how much the others move along (less is cleaner)
         score = [abs(W[row, j]) / (1e-9 + np.abs(np.delete(W[:, j], [0, 1, row])).sum() + abs(W[row, j])) *
                  min(1.0, abs(W[row, j])) for j in rest]
@@ -175,21 +230,24 @@ def _pick(names: list[str], J: np.ndarray, usable: np.ndarray, cap: np.ndarray) 
     return chosen, role
 
 
-def fit(patch: dict, recorded: list[np.ndarray], key: int, vel: float = 0.8, check_notes: int = 16) -> dict:
+def fit(patch: dict, recorded: list[np.ndarray], key: int, vel: float = 0.8, check_notes: int = 24) -> dict:
     """Random ranges on `patch` that spread its notes the way the recorded hits of `key` spread. recorded: hits as
     stereo arrays at the engine rate. Returns the new patch, the routes and a report."""
-    F = np.array([hit_features(x) for x in recorded])
+    from functools import partial
+    feat = partial(hit_features, axis=timbre_axis(recorded))
+    F = np.array([feat(x) for x in recorded])
     durs = [x.shape[1] / SR for x in recorded]
     hold_s = float(min(4.0, max(np.median(durs), DECAY_WIN)))
-    gap_s = 0.5
-    base = _clean(np.array([hit_features(y) for y in _render_hits(patch, key, hold_s, gap_s, max(check_notes, 12), vel)]))[0]
+    gap_s = 3.0  # a ringing tail under the next hit would lift its level (quiet hits read louder than they are)
+    base = _clean(np.array([feat(y) for y in _render_hits(patch, key, hold_s, gap_s, max(check_notes, 12), vel)]))[0]
     base_std = base.std(0, ddof=1)
     dirs, rec_std, usable = components(F, base_std)
     used = {m.get("source") for m in patch.get("modulation", [])}
     free = [s for s in SOURCES if s not in used]
     out = json.loads(json.dumps(patch))
     routes = []
-    names, J, cap = (jacobian(patch, key, hold_s, gap_s) if dirs else ([], np.zeros((4, 0)), np.zeros(0)))
+    names, J, cap = (jacobian(patch, key, hold_s, gap_s, feat) if dirs else
+                     ([], np.zeros((len(FEATURES), 0)), np.zeros(0)))
     short = set()
     role_of = {}
     for k, v in enumerate(dirs[:len(free)]):
@@ -199,7 +257,7 @@ def fit(patch: dict, recorded: list[np.ndarray], key: int, vel: float = 0.8, che
         rhs = np.where(usable, v / JND, 0.0)
         a = lsq_linear(A, rhs, bounds=(-cap[cols], cap[cols])).x
         got = A @ a
-        for f in range(4):
+        for f in range(len(FEATURES)):
             if abs(rhs[f]) >= 1 and abs(got[f]) < 0.5 * abs(rhs[f]):
                 short.add(FEATURES[f])
         for j, amt in zip(cols, a):
@@ -213,23 +271,24 @@ def fit(patch: dict, recorded: list[np.ndarray], key: int, vel: float = 0.8, che
         report["not_reached"] = sorted(short)
         report["hint"] = ("nothing in the patch moves " + ", ".join(sorted(short)) + " far enough within sensible "
                           "ranges: e.g. a lowpass filter gives brightness a handle, an amp envelope decay (sustain 0) "
-                          "or a physical decay gives decay one")
+                          "or a physical decay gives decay one, a strike position or a resonant filter gives timbre one")
     if routes and check_notes:
         def spread(p):
-            G = np.array([hit_features(y) for y in _render_hits(p, key, hold_s, gap_s, check_notes, vel)])
+            G = np.array([feat(y) for y in _render_hits(p, key, hold_s, gap_s, check_notes, vel)])
             return _clean(G)[0].std(0, ddof=1)
         # one correction: the nudges are small and a parameter's effect isn't linear over its whole range, so
         # each target is scaled by how far its feature's added spread is from the recording's
-        got = spread(out)
         caps = dict(zip(names, cap))
-        for r in routes:
-            f = role_of.get(r["target"])
-            if f is None:
-                continue
-            want = math.sqrt(max(rec_std[f] ** 2 - base_std[f] ** 2, 0.0))
-            have = math.sqrt(max(got[f] ** 2 - base_std[f] ** 2, 1e-12))
-            g = min(max(want / have, 1 / 3), 3.0)
-            r["amount"] = round(float(np.clip(r["amount"] * g, -caps[r["target"]], caps[r["target"]])), 3)
+        for _ in range(2):  # twice: one route's spread also shows in the others' features (layer levels in loudness)
+            got = spread(out)
+            for r in routes:
+                f = role_of.get(r["target"])
+                if f is None:
+                    continue
+                want = math.sqrt(max(rec_std[f] ** 2 - base_std[f] ** 2, 0.0))
+                have = math.sqrt(max(got[f] ** 2 - base_std[f] ** 2, 1e-12))
+                g = min(max(want / have, 1 / 3), 3.0)
+                r["amount"] = round(float(np.clip(r["amount"] * g, -caps[r["target"]], caps[r["target"]])), 3)
         # (routes are the same dicts as in out["modulation"]: scaled in place)
         report["patch_spread"] = _named(spread(out), usable)
     return {"patch": out, "routes": routes, "report": report}

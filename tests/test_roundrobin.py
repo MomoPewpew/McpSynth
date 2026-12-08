@@ -25,12 +25,13 @@ def test_the_three_note_randoms_are_independent_per_note():
 def test_one_shared_direction_is_found_and_noise_below_hearing_is_not():
     rng = np.random.default_rng(1)
     t = rng.uniform(-1, 1, 12)
-    F = np.stack([-30 + 4 * t, 0.3 * rng.standard_normal(12), 9.5 - 0.1 * t, 0.02 * rng.standard_normal(12)], 1)
+    F = np.stack([-30 + 4 * t, 0.3 * rng.standard_normal(12), 9.5 - 0.1 * t, 0.02 * rng.standard_normal(12),
+                  -9 + 0.05 * rng.standard_normal(12), 0.3 * rng.standard_normal(12)], 1)
     dirs, std, ok = rr.components(F)
     assert len(dirs) == 1 and ok.all()
     v = dirs[0] * np.sign(dirs[0][0])
     assert abs(v[0] - 4) < 1.0 and abs(v[2] + 0.1) < 0.04  # louder goes with darker, at the recorded sizes
-    assert rr.components(F, base_std=np.array([5.0, 0, 0.2, 0]))[0] == []  # the patch already varies that much
+    assert rr.components(F, base_std=np.array([5.0, 0, 0.2, 0, 0, 0]))[0] == []  # the patch already varies that much
 
 
 def test_round_trip_recovers_a_known_spread():

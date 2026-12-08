@@ -172,12 +172,13 @@ def match_round_robins(patch: dict[str, Any], key: int, instrument: Optional[str
                        paths: Optional[list[str]] = None, vel: float = 1.0, name: str = "match") -> str:
     """Synthesis round robins: make a patch vary from note to note the way recorded hits of one note vary. The hits
     come from a sampler instrument in the store (its zones that play `key` at velocity `vel`: its round robins), or
-    from WAV files (`paths`; a file may hold several hits in a row). Each hit is measured (level, pitch, brightness,
-    decay); their differences are split into independent directions (often one: a harder hit is louder, longer and
+    from WAV files (`paths`; a file may hold several hits in a row). Each hit is measured (loudness in LUFS, pitch,
+    brightness, decay, attack time, and timbre: its band levels along the main way the recorded hits' spectra
+    differ); their differences are split into independent directions (often one: a harder hit is louder, longer and
     brighter or darker), each driven by its own per-note random source (note_random, note_random2, note_random3)
     on the patch parameters that move those measures (found by rendering the patch with small nudges). The spread
     the patch already has (free LFOs, noise) is taken off first. Returns the patch with the routes added, the routes,
-    the spreads (recorded, patch before, patch after: std in dB, cents, octaves, octaves), and two WAVs of 8 repeated
+    the spreads (recorded, patch before, patch after: std in LU, cents, octaves, octaves, octaves, dB), and two WAVs of 8 repeated
     hits (recording, patch) to play to the user. Use one velocity layer: hits played at different strengths count
     as variation too. Needs a free macro slot (it measures with a temporary macro)."""
     from . import roundrobin
