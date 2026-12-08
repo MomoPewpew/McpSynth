@@ -1170,6 +1170,28 @@ def _grain_snap(so: float, mode: str) -> float:
     return so
 
 
+_SOURCES: dict = {}
+
+
+def source_recording(src):
+    """A granular source patch played once (src.note for src.hold_s, recorded for src.seconds) and scaled to peak
+    1, as a sample at the engine rate. Cached per source. Rust: engine.rs, source_recording."""
+    key = (SR, src.model_dump_json())
+    if key not in _SOURCES:
+        from types import SimpleNamespace
+        y = render(src.patch, [Note(note=src.note, start=0.0, dur=src.hold_s, vel=src.vel)])
+        n = int(src.seconds * SR)
+        y = np.asarray(y[:, :n], dtype=np.float32)
+        y = np.pad(y, ((0, 0), (0, n - y.shape[1])))
+        pk = float(np.abs(y).max())
+        if pk > 0:
+            y = (y * np.float32(1.0 / pk)).astype(np.float32)
+        if len(_SOURCES) > 16:
+            _SOURCES.clear()
+        _SOURCES[key] = SimpleNamespace(data=y.astype(np.float64), sr=float(SR))
+    return _SOURCES[key]
+
+
 def granular_wave(osc: GranularOsc, n: int, segs: list, ords, seed: int, oi: int, key_pitch, note_pitch, pos,
                   dens, gsize, pan, frames_for, live=None) -> np.ndarray:
     """A grain cloud for one voice, stereo (2, n). A grain starts at the first held sample at or after the
@@ -1186,10 +1208,12 @@ def granular_wave(osc: GranularOsc, n: int, segs: list, ords, seed: int, oi: int
         lv, start = live
         x_in, C, frozen = lv["input"], live_capacity(osc.input_seconds), lv["frozen"][oi]
         V = live_valid(C)
-    smp = None
+    smp, root = None, osc.sample_root
     if osc.sample:
         from . import samples
         smp = samples.load(osc.sample)
+    elif osc.source is not None:
+        smp, root = source_recording(osc.source), osc.source.note
     ends: list = []
     nxt, g = 0, 0
     tag = TAG_GRAIN + oi
@@ -1234,7 +1258,7 @@ def granular_wave(osc: GranularOsc, n: int, segs: list, ords, seed: int, oi: int
         if smp is not None:
             # a sample: the grain reads from gpos of its length, at the note's pitch over sample_root
             sf = smp.data.shape[1]
-            inc = 2.0 ** ((float(key_pitch[s]) + so - osc.sample_root) / 12) * (smp.sr / SR)
+            inc = 2.0 ** ((float(key_pitch[s]) + so - root) / 12) * (smp.sr / SR)
             mp = gpos * (sf - 1) + inc * k
             vs = [read_sample(smp.data[c], mp) * w * gain for c in range(smp.data.shape[0])]
             out[0, s:s + m] += vs[0] * gl

@@ -670,6 +670,24 @@ CASES = {
                                "modulation": [{"source": "macro1", "target": "osc1.freeze", "amount": 0.5},
                                               {"source": "key", "target": "osc1.grain", "amount": 0.5}],
                                "envelopes": {"amp": {"attack_s": 0.01, "sustain": 0.8, "release_s": 0.3}}}, "melody"),
+    # granular from another patch: recorded at load (note for hold_s, seconds long, peak 1), grains on that key
+    "granular_source_pluck": ({"oscillators": [{"type": "granular", "source": {"patch": {"oscillators": [
+                                   {"type": "physical", "model": "string", "exciter": "pluck", "decay_s": 1.5}]},
+                                   "note": 57, "hold_s": 0.5, "seconds": 1.2},
+                               "position": 0.1, "position_spread": 0.1, "density_hz": 35, "grain_ms": 80,
+                               "pitch_spread": 12, "pitch_snap": "octave", "pan_spread": 0.6}],
+                               "envelopes": {"amp": {"attack_s": 0.1, "sustain": 1.0, "release_s": 0.4}}}, "chord"),
+    "granular_source_fx": ({"oscillators": [{"type": "granular", "semitones": -5, "source": {"patch": {
+                                "oscillators": [{"type": "va", "wave": "saw", **FP}],
+                                "filters": [{"type": "lowpass", "cutoff_hz": 1200}],
+                                "lfos": [{"shape": "sine", "rate_hz": 2}],
+                                "modulation": [{"source": "lfo1", "target": "filter1.cutoff", "amount": 1}],
+                                "fx": [{"type": "chorus", "mix": 0.5}, {"type": "reverb", "decay_s": 1.0, "mix": 0.3}]},
+                                "note": 64, "vel": 0.6, "hold_s": 0.8, "seconds": 2.0},
+                            "density_hz": 60, "grain_ms": 50, "jitter": 1}],
+                            "lfos": [{"shape": "triangle", "rate_hz": 0.5}],
+                            "modulation": [{"source": "lfo1", "target": "osc1.position", "amount": 0.4}],
+                            "envelopes": {"amp": {"attack_s": 0.01, "sustain": 0.8, "release_s": 0.3}}}, "melody"),
     # release velocity: sets the release time at key-up, and moves the filter after it
     "release_velocity_poly": ({"oscillators": [{"type": "va", "wave": "saw", **FP}],
                                "filters": [{"type": "lowpass", "cutoff_hz": 1500}],

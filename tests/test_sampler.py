@@ -207,7 +207,7 @@ def test_live_input_without_preview_or_frozen_is_silent_offline(store):
 def test_live_input_validation(store):
     h = _two_tone(store)
     base = {"type": "granular", "live_input": True}
-    with pytest.raises(ValidationError, match="not both"):
+    with pytest.raises(ValidationError, match="reads one of"):
         Patch.model_validate({"oscillators": [{**base, "sample": h}]})
     with pytest.raises(ValidationError, match="need live_input"):
         Patch.model_validate({"oscillators": [{"type": "granular", "freeze": 1}]})

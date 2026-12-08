@@ -198,4 +198,6 @@ def share_problems(p: Patch) -> list[str]:
         if isinstance(osc, GranularOsc) and (osc.sample or osc.input_preview):
             errs.append(f"{where} reads a sample from your store (sample / input_preview), which other people won't "
                         f"have: remove it (input_preview only matters for offline previews) or use a table")
+        if isinstance(osc, GranularOsc) and osc.source is not None:
+            errs += [f"{where}.source: {e}" for e in share_problems(osc.source.patch)]
     return errs

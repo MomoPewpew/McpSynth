@@ -186,6 +186,9 @@ pub enum Oscillator {
         /// grains from this sample in the store instead of the table
         #[serde(default)]
         sample: Option<String>,
+        /// grains from another patch, recorded when this one compiles
+        #[serde(default)]
+        source: Option<Box<GrainSource>>,
         #[serde(default = "f60_64")]
         sample_root: f64,
         /// grains from the Sidechain input: the last input_seconds of it (position = how far back)
@@ -643,6 +646,25 @@ default_fn!(f48, f64, 48.0);
 default_fn!(f60_64, f64, 60.0);
 default_fn!(k127, i64, 127);
 default_fn!(loop_none, String, "none".into());
+
+default_fn!(k60, u8, 60);
+default_fn!(f08_32, f32, 0.8);
+default_fn!(f1_64, f64, 1.0);
+default_fn!(f3_64, f64, 3.0);
+
+/// A granular source (Python: schema.GrainSource): another patch, played once and recorded at compile time.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct GrainSource {
+    pub patch: Patch,
+    #[serde(default = "k60")]
+    pub note: u8,
+    #[serde(default = "f08_32")]
+    pub vel: f32,
+    #[serde(default = "f1_64")]
+    pub hold_s: f64,
+    #[serde(default = "f3_64")]
+    pub seconds: f64,
+}
 
 /// One sample mapped to keys and velocities (Python: schema.SampleZone). Positions in frames of the sample file.
 #[derive(Debug, Clone, Deserialize, Serialize)]

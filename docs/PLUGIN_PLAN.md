@@ -242,6 +242,12 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     - **Tests:** a subtractive patch's own render is matched back (distance < 0.6 in 2500 renders), along with slicing,
       analysis and the distance.
 
+27. **Granular from another patch (done):** granular `source` = {patch, note, vel, hold_s, seconds}: the patch
+    written out in full, played once (note held hold_s, recorded for seconds, scaled to peak 1) inside compile(),
+    off the audio thread, at the host rate; grains read it like a sample, root = note. One level (a source's own
+    granular can't have a source). Python engine.source_recording / Rust engine.rs source_recording; golden cases
+    granular_source_pluck and granular_source_fx. Share checks look inside the source.
+
 ## Next (todo)
 
 - **Test by ear (user):** granular from samples and granular from live audio input are covered by automated
@@ -250,9 +256,6 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
   DAW (2026-12-08) and tuned. Matched Marble Machine and Matched Glass keep their Brightness and Length knobs;
   Matched Salamander Piano is now the physical Grand re-tuned, with Hammer and Space knobs. Still to do: play
   them in the plugin across the keyboard and at different velocities, and try the knobs.
-- **Granular from another preset:** a granular source that is another McpSynth preset, rendered inside the
-  engine, so one patch can grain another (today: render it and import_sample the WAV, or route one instance into
-  another's Sidechain with live_input). Build only if the workarounds fall short in use.
 - **Synthesis round robins (experiment):** any patch parameter can carry a random range, drawn fresh per note
   (like a sampler's round robins, but for synth parameters). Then analyse a recording's round-robin samples of
   one note to find which properties really vary between hits (brightness, decay, pitch, attack, partial levels)

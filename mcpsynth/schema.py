@@ -171,6 +171,16 @@ class PhysicalOsc(OscBase):
     body_mix: float = Field(0.8, ge=0, le=1, description="How much of the sound comes through the body (0 = the bare string).")
 
 
+class GrainSource(Strict):
+    """Another patch, played once and recorded when the patch loads: granular then reads its grains from that
+    recording as from a sample (position scrubs through it, 0 = start, 1 = end)."""
+    patch: "Patch" = Field(..., description="The patch to record, written out in full (e.g. a preset's JSON); its own oscillators can't use a source.")
+    note: int = Field(60, ge=0, le=127, description="The note it plays. Grains play the recording at its own pitch on this key.")
+    vel: float = Field(0.8, ge=0, le=1)
+    hold_s: float = Field(1.0, ge=0.01, le=10, description="How long the key is held.")
+    seconds: float = Field(3.0, ge=0.1, le=10, description="How long the recording is (the hold plus whatever tail you want to grain).")
+
+
 class GranularOsc(OscBase):
     """Granular: a cloud of short grains read from a wavetable, each with its own pitch, table position, pan and
     timing. Sparse = crackles and droplets; dense = clouds and shimmering pads; dense and regular = a buzzy tone.
@@ -178,6 +188,7 @@ class GranularOsc(OscBase):
     type: Literal["granular"]
     table: str = Field("basic", description="A built-in table (" + ", ".join(WAVETABLES) + ") or the name of one of the patch's own wavetables.")
     sample: Optional[str] = Field(None, pattern=r"^[0-9a-f]{32}$", description="Read grains from this sample in the sample store (import_sample) instead of a table: position then scrubs through the sample (0 = start, 1 = end).")
+    source: Optional[GrainSource] = Field(None, description="Read grains from another patch, recorded when the patch loads (granulate any preset), instead of a table.")
     sample_root: float = Field(60.0, ge=-24, le=151, description="With sample or live_input: the note at which grains play the audio at its own speed and pitch.")
     live_input: bool = Field(False, description="Read grains from the plugin's Sidechain input (route any track to it) instead of a table: the plugin keeps the last input_seconds of it, and position is how far back grains read (0 = what just came in, 1 = the oldest).")
     input_seconds: float = Field(4.0, ge=0.5, le=10, description="With live_input: how much input the plugin keeps.")
@@ -647,7 +658,8 @@ class Patch(Strict):
                 if k and k <= len(self.oscillators) and self.oscillators[k - 1].type == "sampler":
                     errors.append(f"oscillators.{oi}.{fld}: osc{k} is a sampler; samplers can't drive other oscillators")
             if osc.type in ("wavetable", "granular") and osc.table not in WAVETABLES and osc.table not in names \
-                    and not getattr(osc, "sample", None) and not getattr(osc, "live_input", False):
+                    and not getattr(osc, "sample", None) and not getattr(osc, "live_input", False) \
+                    and not getattr(osc, "source", None):
                 errors.append(f"oscillators.{oi}.table: '{osc.table}' is neither a built-in table ({', '.join(WAVETABLES)}) "
                               + (f"nor one of the patch's wavetables ({', '.join(names)})" if names else "nor defined in the patch's wavetables"))
             if osc.type == "physical" and (osc.model == "tube") != (osc.exciter in ("reed", "jet", "lips")):
@@ -656,8 +668,12 @@ class Patch(Strict):
                 errors.append(f"oscillators.{oi}.exciter: {osc.exciter} plays a string (model 'string'); on a modal "
                               f"material use exciter 'bow' or 'strike'")
             if osc.type == "granular":
-                if osc.live_input and osc.sample:
-                    errors.append(f"oscillators.{oi}: granular reads a sample or the live input, not both")
+                if sum(map(bool, (osc.live_input, osc.sample, osc.source))) > 1:
+                    errors.append(f"oscillators.{oi}: granular reads one of a sample, a source patch or the live input")
+                if osc.source and any(getattr(o, "source", None) and o.type == "granular"
+                                      for o in osc.source.patch.oscillators):
+                    errors.append(f"oscillators.{oi}.source: the source patch's own granular oscillators can't use a "
+                                  f"source (one level only)")
                 if not osc.live_input and (osc.input_preview or osc.freeze):
                     errors.append(f"oscillators.{oi}: input_preview and freeze need live_input true")
                 if osc.unison.voices > 1:
@@ -876,6 +892,11 @@ class Note(Strict):
             if any(not lo <= v <= hi for _, v in pts):
                 raise ValueError(f"{name}: values must be within {lo}..{hi}")
         return self
+
+
+GrainSource.model_rebuild()
+GranularOsc.model_rebuild()
+Patch.model_rebuild()
 
 
 def format_validation_error(exc: Exception) -> list[str]:

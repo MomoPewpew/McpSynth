@@ -1509,21 +1509,24 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
                 };
                 (common, OscKind::Phys(spec), None)
             }
-            Oscillator::Granular { common, table, sample, sample_root, live_input, input_seconds, position, density_hz, grain_ms, jitter, pitch_spread, pitch_snap, position_spread, pan_spread, shape, .. } => {
-                let smp = sample.as_ref().and_then(|id| match samples::load(id) {
-                    Ok(d) => Some(d),
-                    Err(e) => {
-                        missing.push(e); // falls back to the table
-                        None
-                    }
-                });
+            Oscillator::Granular { common, table, sample, source, sample_root, live_input, input_seconds, position, density_hz, grain_ms, jitter, pitch_spread, pitch_snap, position_spread, pan_spread, shape, .. } => {
+                let smp = match source {
+                    Some(src) => Some(Arc::new(source_recording(src, sr))),
+                    None => sample.as_ref().and_then(|id| match samples::load(id) {
+                        Ok(d) => Some(d),
+                        Err(e) => {
+                            missing.push(e); // falls back to the table
+                            None
+                        }
+                    }),
+                };
                 let tables = if smp.is_some() || *live_input { None } else { Some((table.clone(), tables::all_positions())) };
                 (
                 common,
                 OscKind::Granular(GranSpec {
                     live: live_input.then(|| (*input_seconds * sr as f64 + 0.5).floor() as usize),
                     sample: smp,
-                    root: *sample_root,
+                    root: source.as_ref().map_or(*sample_root, |s| s.note as f64),
                     position: *position,
                     density: *density_hz,
                     grain_ms: *grain_ms,
@@ -4374,6 +4377,29 @@ pub fn note_number(v: &serde_json::Value) -> Option<u8> {
 /// Events are fed exactly like Python's `note_events`: notes in start order, note-offs first at equal samples.
 /// Offline stand-in for the Sidechain input (Python: live_input): the first live granular oscillator's
 /// input_preview, played from the first note's start; empty without one.
+/// A granular source patch played once (note for hold_s, recorded for seconds) and scaled to peak 1, as a sample
+/// at the engine rate (Python: engine.source_recording). Runs inside compile(), off the audio thread.
+fn source_recording(src: &crate::patch::GrainSource, sr: f32) -> SampleData {
+    let note = Note {
+        note: serde_json::Value::from(src.note),
+        start: 0.0,
+        dur: src.hold_s,
+        vel: src.vel,
+        release_vel: 0.5,
+        pressure: None,
+        slide: None,
+        bend: None,
+    };
+    let (mut l, mut r) = render(src.patch.clone(), &[note], sr, src.seconds, Controllers::default(), 120.0);
+    let pk = l.iter().chain(r.iter()).fold(0.0f32, |m, v| m.max(v.abs()));
+    if pk > 0.0 {
+        let g = (1.0 / pk as f64) as f32;
+        l.iter_mut().chain(r.iter_mut()).for_each(|v| *v *= g);
+    }
+    let frames = l.len();
+    SampleData { ch: vec![l, r], frames, sr: sr as f64, stream: None }
+}
+
 fn preview_input(patch: &Patch, notes: &[Note], total: usize, sr: f64) -> [Vec<f32>; 2] {
     let prev = patch.oscillators.iter().find_map(|o| match o {
         Oscillator::Granular { live_input: true, input_preview: Some(id), .. } => Some(id.clone()),

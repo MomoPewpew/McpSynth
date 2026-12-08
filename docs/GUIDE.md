@@ -222,6 +222,13 @@ Use `synth_guide(section="schema")` for the exact JSON Schema.
     own pitch from `root_estimate`, or 60 for unpitched sounds), so the keyboard plays the texture. A slow LFO or
     envelope on `oscN.position` walks through the sound at any speed (time-stretch, freeze with no movement);
     voices, field recordings and single notes make lush pads and clouds. Stereo samples stay stereo.
+  - **From another patch**: `source: {patch: {...}, note: 60, vel: 0.8, hold_s: 1, seconds: 3}` writes out a
+    whole patch (any preset's JSON, samplers included) and records it once when the patch loads: `note` held for
+    `hold_s`, `seconds` long (up to 10), scaled to peak 1. Grains then read that recording as from a sample:
+    `position` scrubs through it (the attack sits near 0, the release tail near the end) and the recording plays
+    at its own pitch on `note` (no `sample_root`). One level only: the source's own granular oscillators can't
+    have a source. It's self-contained, so sharing works whenever the source patch alone could be shared.
+    Every edit to the patch records it again (macros don't), so keep `seconds` as short as the part you grain.
   - **From the live input**: `live_input: true` reads the plugin's **Sidechain** input (route any track to it,
     as for compressor ducking) instead of a table. The plugin keeps the last `input_seconds` (default 4, up to
     10) and `position` is *how far back* grains read: 0 = what just came in (an echoing, pitch-shifted halo of
