@@ -246,6 +246,10 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
   tests but haven't been tried in a DAW yet: play them, check routing, freeze and the knobs, then tune.
 - **Test by ear (user): match_audio** on your own recordings. Are the candidates in the right family, and is the
   ranking what your ear says?
+- **Test by ear (user): the first matched presets.** In the library folder `matched/`: Matched Marble Machine
+  (wavetable, 0.50), Matched Glass (modal bar, 0.55), Matched Salamander Piano (FM, 0.92). Play them in the plugin
+  against the originals in `sampled/`, and try the Brightness and Length knobs. Every candidate and the target
+  slice are in `renders/matched/`, to check whether the ranking matches your ear.
 - **Audio to patch, later:** fit several notes at once (key tracking of brightness and decay); two-layer layouts
   (e.g. a physical body plus a noise transient); reverb in the recording estimated and added as an effect. On
   the Salamander piano (best 0.92) the gap is energy between and below the partials (hammer and soundboard,
