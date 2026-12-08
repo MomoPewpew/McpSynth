@@ -45,6 +45,9 @@ When the user wants "this sound" from an audio file, run `match_audio(path)` rat
   - `fm`: two operators with an index envelope, ratios suggested by the partials.
   - `physical`: strings, and modal bars, bells and plates.
   - `noise`: filtered noise, for unpitched sounds.
+- **Pulsing:** a steady pulse in the level is measured, not searched. Copies of the note just above and below
+  it mean tremolo (a vibraphone's fans), which every candidate gets as an LFO on `amp.level`; one extra note
+  beside it means detuned strings or bars beating, which becomes the starting unison detune.
 - **What you get back:** the best candidate per layout, closest first. Each has:
   - its `distance`: under ~0.3 is near-identical (a synth matching its own render), 0.5-0.7 a good match for a
     real instrument, around 1 the same family, over ~1.5 a different sound;

@@ -229,7 +229,9 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
       clearest note (periodicity x length x level) or the one at `at_s`, at most 4 s long.
     - **Analysis:** pitch by HPS, falling back to the lowest strong peak for struck glass and bars. Also read:
       harmonic frames over time (these become the wavetable), inharmonicity by energy and by count with a stiffness
-      allowance, noise share, envelope (two-stage decays included), vibrato and width.
+      allowance, noise share, envelope (two-stage decays included), vibrato and width. A steady level pulse
+      (1.5-12 Hz, sine-like) with symmetric sidebands is tremolo (an amp.level LFO in every layout, not searched);
+      one side component is a detuned beat (the starting unison detune).
     - **Distance:** onset-aligned, RMS-normalised log-mel at 2048/512 and 512/128, plus the 10 ms loudness curve
       and the long-term mel spectrum.
     - **Search:** a coarse 5x5 grid over each variant's two main tone parameters, then numpy CMA-ES per variant.

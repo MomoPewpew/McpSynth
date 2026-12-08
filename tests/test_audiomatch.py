@@ -54,6 +54,27 @@ def test_analysis_reads_pitch_envelope_and_inharmonicity():
     assert not n.pitched and {lay for lay, _ in am.variants(n)} <= {"noise", "physical"}
 
 
+def test_tremolo_and_detuned_beats_are_told_apart():
+    def analyze(patch):
+        return am.analyze_note(pad(render(patch, [{"note": 57, "dur": 2.0}]), 0.01))
+    decaying = {"attack_s": 0.002, "decay_s": 3, "sustain": 0, "release_s": 0.3}
+    trem = analyze({"oscillators": [{"type": "va", "wave": "triangle"}], "envelopes": {"amp": decaying},
+                    "lfos": [{"shape": "sine", "rate_hz": 3.0, "retrigger": True}],
+                    "modulation": [{"source": "lfo1", "target": "amp.level", "amount": 1.5}]})
+    assert abs(trem.tremolo_hz - 3.0) < 0.2 and 2.0 < trem.tremolo_db < 4.0 and trem.beat_cents == 0
+    params, build = am.BUILDERS["subtractive"](trem, "saw")
+    p = build({q.name: q.init for q in params})
+    assert {"source": "lfo1", "target": "amp.level", "amount": round(trem.tremolo_db / 2, 2)} in p["modulation"]
+    beat = analyze({"oscillators": [{"type": "va", "wave": "saw", "unison": {"voices": 2, "detune_cents": 12,
+                                                                              "spread": 0}}],
+                    "envelopes": {"amp": decaying}})
+    assert beat.tremolo_hz == 0 and abs(beat.beat_cents - 12) < 1.5
+    assert next(q for q in am.BUILDERS["subtractive"](beat, "saw")[0] if q.name == "detune").init == beat.beat_cents
+    for patch, dur in ((SAW, 1.0), (PLUCK, 1.0), (BELL, 2.0)):  # envelope corners and decays aren't tremolo
+        a = am.analyze_note(pad(render(patch, [{"note": 57, "dur": dur}]), 0.01))
+        assert a.tremolo_hz == 0 and a.beat_cents == 0
+
+
 def test_distance_ignores_level_and_grows_with_the_difference():
     x = render(SAW, [{"note": 57, "dur": 1.0}])
     t = am.prepare_target(x)

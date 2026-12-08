@@ -200,6 +200,57 @@ def _harmonics(mono: np.ndarray, f0: float, at: int, K: int) -> np.ndarray:
     return out
 
 
+def _modulation(mono: np.ndarray, f0: float, pitched: bool) -> tuple[float, float, float]:
+    """A steady pulse in the level after the strike: (tremolo Hz, tremolo depth dB peak to peak, beat cents).
+    Tremolo (a vibraphone's fans, a tremolo pedal) puts copies of the note symmetrically above and below it; two
+    detuned strings or bars put one more component beside it: that becomes beat cents (the detune) instead."""
+    hop = 240
+    n = len(mono) // hop
+    if n < 40:
+        return 0.0, 0.0, 0.0
+    env = 10 * np.log10(np.mean(mono[:n * hop].reshape(n, hop) ** 2, axis=1) + 1e-20)
+    pk = int(np.argmax(env))
+    a = pk + int(0.08 * SR / hop)
+    below = np.nonzero(env[a:] < env[pk] - 40)[0]
+    e = env[a:a + (int(below[0]) if len(below) else n - a)]
+    dt = hop / SR
+    if len(e) * dt < 0.7:
+        return 0.0, 0.0, 0.0
+    t = np.arange(len(e)) * dt
+    e = e - np.polyval(np.polyfit(t, e, 2), t)  # the decay's own curve away
+    if len(e) > 30:  # and what's slower than 1 Hz
+        e = signal.filtfilt(*signal.butter(2, 1.0, "highpass", fs=1 / dt), e)
+    nfft = 1 << 14
+    sp = np.abs(np.fft.rfft(e * np.hanning(len(e)), nfft))
+    fr = np.fft.rfftfreq(nfft, dt)
+    band = (fr >= max(1.5, 2.5 / t[-1])) & (fr <= 12.0)
+    if not band.any():
+        return 0.0, 0.0, 0.0
+    i = int(np.argmax(np.where(band, sp, 0)))
+    fm = float(fr[i])
+    if sp[i] < 5 * np.median(sp[band]):
+        return 0.0, 0.0, 0.0
+    amp = 2 * abs(np.dot(e, np.exp(-2j * np.pi * fm * t))) / len(e)  # sine fit
+    depth = 2 * amp  # peak to peak
+    if depth < 1.0 or amp ** 2 / 2 < 0.4 * np.var(e):  # too shallow, or not a steady pulse (a corner, noise)
+        return 0.0, 0.0, 0.0
+    if not pitched:
+        return fm, float(depth), 0.0
+    # which kind: look at the note's neighbourhood
+    s = mono[pk * hop:pk * hop + int(min(len(e) * dt, 2.0) * SR)]
+    big = 1 << int(np.ceil(np.log2(max(len(s), 2) * 8)))
+    P = np.abs(np.fft.rfft(s * np.hanning(len(s)), big))
+    F = np.fft.rfftfreq(big, 1 / SR)
+
+    def level(f):
+        m = (F > f - 0.3 * fm) & (F < f + 0.3 * fm)
+        return float(P[m].max()) if m.any() else 0.0
+    c, lo, hi = level(f0), level(f0 - fm), level(f0 + fm)
+    if lo > 0.03 * c and hi > 0.03 * c and min(lo, hi) > 0.3 * max(lo, hi):
+        return fm, float(depth), 0.0
+    return 0.0, 0.0, float(1200 * math.log2((f0 + fm) / f0))
+
+
 @dataclass
 class Analysis:
     pitched: bool
@@ -227,6 +278,9 @@ class Analysis:
     stiffness_B: float
     frames: list = field(default_factory=list)  # wavetable frames: harmonic amplitudes over time
     peaks: list = field(default_factory=list)   # strongest spectral peaks as ratios to f0
+    tremolo_hz: float = 0.0  # a steady pulse in level (0 = none)
+    tremolo_db: float = 0.0  # its depth, peak to peak
+    beat_cents: float = 0.0  # or: two detuned components this far apart beat against each other
 
     def summary(self) -> dict:
         d = {k: (round(v, 4) if isinstance(v, float) else v) for k, v in self.__dict__.items()
@@ -391,12 +445,14 @@ def analyze_note(x: np.ndarray) -> Analysis:
             k = np.where(k < 1, 1, k)
             Bs = [((p / kk) ** 2 - 1) / kk ** 2 for p, kk in zip(hs, k) if p > kk]
             B = float(np.median(Bs)) if Bs else 0.0
+    trem_hz, trem_db, beat_c = _modulation(mono, f0, pitched)
     return Analysis(pitched=pitched, f0=float(f0), midi=midi, cents=float(cents), dur_s=dur, held_s=float(held),
                     attack_s=float(attack), decaying=decaying, decay_s=float(decay_s), sustain=float(sustain),
                     release_s=float(release), harmonic_slope=hslope, odd_even_db=odd_even, inharmonic=inharm,
                     noise=noise, centroid_hz=c_body, centroid_drop_oct=float(drop), vibrato_cents=vib_c,
                     vibrato_hz=vib_hz, width=float(side / midE), early_db=early_db, early_s=early_s,
-                    stiffness_B=B, frames=frames, peaks=peaks)
+                    stiffness_B=B, frames=frames, peaks=peaks, tremolo_hz=trem_hz, tremolo_db=trem_db,
+                    beat_cents=beat_c)
 
 
 # ---------------------------------------------------------------- the distance
@@ -535,6 +591,22 @@ def _tune(a: Analysis) -> dict:
     return {"cents": round(max(-100.0, min(100.0, a.cents)), 2)} if a.pitched else {}
 
 
+def _tremolo(a: Analysis, patch: dict) -> dict:
+    """The measured tremolo as a sine LFO on the level (not searched: the distance can't line up its phase)."""
+    if a.tremolo_hz > 0:
+        patch.setdefault("lfos", []).append({"shape": "sine", "rate_hz": round(a.tremolo_hz, 2), "retrigger": True})
+        patch.setdefault("modulation", []).append({"source": f"lfo{len(patch['lfos'])}", "target": "amp.level",
+                                                   "amount": round(min(a.tremolo_db / 2, 12.0), 2)})
+    return patch
+
+
+def _detune0(a: Analysis) -> float:
+    """Starting unison detune: the measured beat, else a little for wide sustained sounds."""
+    if a.beat_cents > 0:
+        return min(30.0, a.beat_cents)
+    return 6.0 if a.width > 0.05 and not a.decaying else 0.0
+
+
 def _vibrato(a: Analysis, patch: dict) -> None:
     if a.vibrato_cents > 0:
         patch.setdefault("lfos", []).append({"shape": "sine", "rate_hz": round(a.vibrato_hz, 2), "retrigger": True,
@@ -550,7 +622,7 @@ def _subtractive(a: Analysis, wave: str):
         P("fenv", 0.0, 6.0, min(6.0, max(0.0, a.centroid_drop_oct * 1.5))),
         P("fdecay", 0.01, 6.0, max(0.02, min(6.0, a.decay_s * 0.5)), True),
         P("fsustain", 0.0, 1.0, 0.3),
-        P("detune", 0.0, 30.0, 6.0 if a.width > 0.05 and not a.decaying else 0.0)]
+        P("detune", 0.0, 30.0, _detune0(a))]
 
     def build(v):
         osc = {"type": "va", "wave": wave, "level_db": -6.0, **_tune(a)}
@@ -562,7 +634,7 @@ def _subtractive(a: Analysis, wave: str):
                                                      "sustain": v["fsustain"], "release_s": v["release"]}},
              "modulation": [{"source": "env1", "target": "filter1.cutoff", "amount": v["fenv"]}]}
         _vibrato(a, p)
-        return p
+        return _tremolo(a, p)
     return params, build
 
 
@@ -570,7 +642,7 @@ def _wavetable(a: Analysis, _variant: str):
     params = _amp_params(a) + [
         P("sweep", 0.01, 6.0, max(0.05, min(6.0, a.decay_s * 0.6)), True),
         P("cutoff", 200.0, 20000.0, 20000.0, True),
-        P("detune", 0.0, 30.0, 6.0 if a.width > 0.05 and not a.decaying else 0.0)]
+        P("detune", 0.0, 30.0, _detune0(a))]
     frames = a.frames or [[1.0]]
 
     def build(v):
@@ -584,7 +656,7 @@ def _wavetable(a: Analysis, _variant: str):
                                                      "release_s": v["release"]}},
              "modulation": [{"source": "env1", "target": "osc1.position", "amount": -1.0}]}
         _vibrato(a, p)
-        return p
+        return _tremolo(a, p)
     return params, build
 
 
@@ -603,7 +675,7 @@ def _fm(a: Analysis, ratio: str):
                                                      "release_s": v["release"]}},
              "modulation": [{"source": "env1", "target": "osc1.index", "amount": v["ienv"]}]}
         _vibrato(a, p)
-        return p
+        return _tremolo(a, p)
     return params, build
 
 
@@ -629,7 +701,7 @@ def _physical(a: Analysis, variant: str):
             osc["material"] = material
         p = {"oscillators": [osc, _noise_osc(v)],
              "envelopes": {"amp": {"attack_s": 0.0005, "decay_s": 1.0, "sustain": 1.0, "release_s": v["release"]}}}
-        return p
+        return _tremolo(a, p)
     return params, build
 
 
@@ -645,11 +717,12 @@ def _noise(a: Analysis, variant: str):
               P("fdecay", 0.005, 6.0, max(0.01, min(6.0, a.decay_s * 0.5)), True)]
 
     def build(v):
-        return {"oscillators": [{"type": "noise", "color": color, "level_db": -6.0}],
-                "filters": [{"type": ftype, "slope_db": 12, "cutoff_hz": v["cutoff"], "resonance": v["resonance"]}],
-                "envelopes": {"amp": _amp(v), "env1": {"attack_s": 0.0005, "decay_s": v["fdecay"], "sustain": 0.0,
-                                                        "release_s": v["release"]}},
-                "modulation": [{"source": "env1", "target": "filter1.cutoff", "amount": v["fenv"]}]}
+        return _tremolo(a, {
+            "oscillators": [{"type": "noise", "color": color, "level_db": -6.0}],
+            "filters": [{"type": ftype, "slope_db": 12, "cutoff_hz": v["cutoff"], "resonance": v["resonance"]}],
+            "envelopes": {"amp": _amp(v), "env1": {"attack_s": 0.0005, "decay_s": v["fdecay"], "sustain": 0.0,
+                                                    "release_s": v["release"]}},
+            "modulation": [{"source": "env1", "target": "filter1.cutoff", "amount": v["fenv"]}]})
     return params, build
 
 
