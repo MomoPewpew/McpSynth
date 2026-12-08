@@ -268,9 +268,13 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
   tests but haven't been tried in a DAW yet: play them, check routing, freeze and the knobs, then tune.
 - **Test in the DAW (user): the matched presets.** They were compared by ear against the recordings outside the
   DAW (2026-12-08) and tuned. Matched Marble Machine and Matched Glass keep their Brightness and Length knobs;
-  Matched Salamander Piano is now the physical Grand re-tuned, with Hammer and Space knobs. Still to do: play
-  them in the plugin across the keyboard and at different velocities, and try the knobs.
-- **Audio to patch, later:** fit several notes at once (key tracking of brightness and decay); two-layer layouts
+  Matched Salamander Piano is now the physical Grand re-tuned, with Hammer and Space knobs. Since v0.22.0 Matched
+  Glass varies per hit (round robins) and the piano has fitted key tracking. Still to do: play them in the plugin
+  across the keyboard and at different velocities, and try the knobs; also Piano Cloud (granular source, v0.21.0).
+- **Key-tracking curves:** key routes are straight lines per octave; a piano's stretch is V-shaped (wound bass as
+  stretched as the treble). A curve (a few breakpoints over the keyboard) would let match_key_tracking follow it.
+- **Round robins, later:** per-hit spectral detail (partial levels) and attack timing as measures.
+- **Audio to patch, later:** (several notes at once: done as match_key_tracking); two-layer layouts
   (e.g. a physical body plus a noise transient); reverb in the recording estimated and added as an effect. On
   the Salamander piano (best 0.92) the gap is energy between and below the partials (hammer and soundboard,
   ~20 dB more at 3.5-7 kHz) that no harmonic layout makes: probably the missing piano "fullness" too.
