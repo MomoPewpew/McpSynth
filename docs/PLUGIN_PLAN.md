@@ -262,6 +262,13 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     bounded least squares, existing key routes adjusted, one correction. _stretch now follows partials upward
     (reads B up to ~0.005). Not yet: curves (the piano's V-shaped stretch, wound bass), B above the top octaves.
 
+30. **Route curves (done):** modulation `curve` [[x, y], ...] (2-8 points; np.interp's formula, flat beyond
+    the ends) reshapes any voice route's source (Rust Route::shaped); golden cases curves_key_velocity_lfo and
+    curves_key_stiffness. match_key_tracking shape "curve" (default): 6 knots over the sampled keys, least squares
+    on hat functions with a second-difference penalty, flat beyond each measure's readable keys, 0 at C4, a
+    per-knot correction. On the Salamander the "V" of the stretch is only A0; the curve wins by ear on the top
+    octave (level, decay).
+
 ## Next (todo)
 
 - **Test by ear (user):** granular from samples and granular from live audio input are covered by automated
@@ -271,8 +278,6 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
   Matched Salamander Piano is now the physical Grand re-tuned, with Hammer and Space knobs. Since v0.22.0 Matched
   Glass varies per hit (round robins) and the piano has fitted key tracking. Still to do: play them in the plugin
   across the keyboard and at different velocities, and try the knobs; also Piano Cloud (granular source, v0.21.0).
-- **Key-tracking curves:** key routes are straight lines per octave; a piano's stretch is V-shaped (wound bass as
-  stretched as the treble). A curve (a few breakpoints over the keyboard) would let match_key_tracking follow it.
 - **Round robins, later:** per-hit spectral detail (partial levels) and attack timing as measures.
 - **Audio to patch, later:** (several notes at once: done as match_key_tracking); two-layer layouts
   (e.g. a physical body plus a noise transient); reverb in the recording estimated and added as an effect. On

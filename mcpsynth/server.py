@@ -202,16 +202,18 @@ def match_round_robins(patch: dict[str, Any], key: int, instrument: Optional[str
 
 
 @mcp.tool(structured_output=False)
-def match_key_tracking(patch: dict[str, Any], instrument: str, vel: float = 0.8, every: int = 2) -> str:
+def match_key_tracking(patch: dict[str, Any], instrument: str, vel: float = 0.8, every: int = 1,
+                       shape: str = "curve") -> str:
     """Key tracking from a multisampled instrument: make a patch change from low keys to high ones the way the
     instrument does (level, brightness, decay, and a stiff string's inharmonicity). The instrument (a sampler in the
     store) and the patch are measured at the same keys (each sample at its own root, in the velocity layer holding
-    `vel`; every n-th sampled key); the per-octave trend of their difference (a median of pairwise slopes, so a few
-    odd keys like a piano's wound bass don't flatten it) becomes `key` routes, amounts per octave from C4, on the
-    parameters that move those measures (found by nudging the patch). A target the patch already tracks has its
-    route adjusted. Returns the patch, the routes (with `was` for adjusted ones), the slopes (wanted, achieved) and a
-    per-key table, plus two WAVs of an octave run (instrument, patch) to play to the user. Straight lines per octave
-    only: tell the user when a measure bends (per_key shows it). Needs a free macro slot (it measures with one)."""
+    `vel`; every n-th sampled key). shape "curve" (default, 6+ keys): their difference becomes `key` routes with
+    curves (6 points over the sampled keys, smoothed, flat beyond the keys where a measure was readable, 0 at C4),
+    so bends are followed (a piano's top octave, its bass); "line": a slope per octave (a median of pairwise
+    slopes). Routes go on the parameters that move those measures (found by nudging the patch); a target the patch
+    already tracks has its route folded in. Returns the patch, the routes, wanted vs achieved (slopes, or values at
+    the curve points) and a per-key table, plus two WAVs of an octave run (instrument, patch) to play to the user:
+    compare by ear, a curve can fit numbers and still sound worse. Needs a free macro slot (it measures with one)."""
     from . import keytrack
     try:
         p = studio.parse_patch(patch)
@@ -220,7 +222,7 @@ def match_key_tracking(patch: dict[str, Any], instrument: str, vel: float = 0.8,
     try:
         notes = keytrack.instrument_notes(instrument, vel, step=max(1, int(every)))
         r = keytrack.fit(patch if isinstance(patch, dict) else p.model_dump(mode="json", exclude_none=True), notes,
-                         vel=vel)
+                         vel=vel, shape="line" if shape == "line" else "curve")
         r.update(keytrack.demo_wavs(notes, r["patch"], studio.RENDERS, studio.slugify(p.name), vel=vel))
     except ValueError as e:
         return _errors(e)

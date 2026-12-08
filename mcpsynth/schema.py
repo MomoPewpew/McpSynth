@@ -394,10 +394,27 @@ class Mod(Strict):
     quantize: bool = Field(False, description="Round this route's contribution to whole target units (e.g. pitch steps in semitones).")
     via: Optional[str] = Field(None, description="Optional second source that scales this route: amount x source x via "
                                "(e.g. lfo1 -> pitch via mod_wheel = vibrato depth on the wheel).")
+    curve: Optional[list[tuple[float, float]]] = Field(
+        None, description="Reshape the source first: [[x, y], ...] (2-8 points, x increasing), straight lines between "
+                          "them and flat beyond the ends; then amount x y. On key, x is octaves from C4: "
+                          "[[-4, 0.5], [-1.5, 0], [3, 1]] = less in the middle of the keyboard, more at both ends. On "
+                          "velocity, a velocity curve. Not on effect targets or release_velocity.")
 
     def headroom_scale(self) -> float:
-        """Largest |via| (key spans about +-5 octaves from C4): pitch headroom for wavetables."""
-        return 1.0 if self.via is None else 6.0 if self.via == "key" else 1.0
+        """Largest |via| (key spans about +-5 octaves from C4), times the curve's largest |y|: pitch headroom for
+        wavetables."""
+        v = 1.0 if self.via is None else 6.0 if self.via == "key" else 1.0
+        return v * max(abs(y) for _, y in self.curve) if self.curve else v
+
+    @field_validator("curve")
+    @classmethod
+    def _curve_points(cls, c):
+        if c is not None:
+            if not 2 <= len(c) <= 8:
+                raise ValueError("a curve has 2 to 8 points")
+            if any(b[0] <= a[0] for a, b in zip(c, c[1:])):
+                raise ValueError("curve points need increasing x")
+        return c
 
 
 # --------------------------------------------------------------------------- effects
@@ -728,6 +745,9 @@ class Patch(Strict):
             err = self._check_target(m.target)
             if err:
                 errors.append(f"{where}.target: {err}")
+            if m.curve and (m.target.startswith("fx") or m.source == "release_velocity"):
+                errors.append(f"{where}.curve: curves work on voice targets, not on effect targets or from "
+                              f"release_velocity")
             elif m.target.startswith("fx") and not (m.source.startswith("macro") or self._free_lfo(m.source)):
                 errors.append(f"{where}: effects process the sum of all notes, so only macros and free-running LFOs "
                               f"(retrigger false) can modulate '{m.target}'")

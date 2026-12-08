@@ -82,9 +82,10 @@ its own root, one velocity layer) and the patch at the same keys: level, brightn
 inharmonicity. The per-octave trend of their difference becomes `key` routes on the parameters that move those
 measures (an existing key route is adjusted, `was` shows the old amount). Lines only: per_key in the report shows
 where a measure bends (a piano's wound bass is stretched like its treble, a V the line can't follow; the median of
-pairwise slopes keeps it from flattening the trend). Play `instrument_wav` and `patch_wav` (an octave run).
-Ear-tested: Salamander → Matched Salamander Piano (user: better than without): key → stiffness +0.08, decay
--0.81, level -0.59 dB per octave.
+pairwise slopes keeps it from flattening the trend). Default `shape: "curve"`: key routes with 6-point curves
+over the sampled keys, smoothed, held flat beyond the keys where a measure was readable. Play `instrument_wav` and
+`patch_wav` (an octave run). Ear-tested on Salamander → Matched Salamander Piano: lines were better than none,
+curves (all 30 sampled keys) better than lines (user), mostly in the top octave's level and decay.
 
 ### Working with the plugin in the user's DAW
 
@@ -410,6 +411,12 @@ and `note_random3` are drawn independently, for things that should vary separate
 keyboard, 0..1; `aftertouch` and `slide` are per note on MPE controllers; see Performance controls),
 `release_velocity` (how fast the key came up: -1 slow .. +1 fast, 0 while held and on keyboards that don't measure
 it).
+
+**Curves**: a route's `curve` reshapes its source before `amount`: `[[x, y], ...]` (2-8 points, x increasing),
+straight lines between points, flat beyond the ends; the route adds amount x y (x via). On `key`, x is octaves
+from C4: `{"source": "key", "target": "osc1.stiffness", "amount": 1, "curve": [[-4, 0.3], [-1.5, 0], [3, 0.4]]}`
+= stiffer at both ends of the keyboard, like a piano. On `velocity`: a velocity curve (`[[0, -1], [0.6, -0.2],
+[1, 0]]` on amp.level 12 = soft notes drop off fast). Voice targets only (not effects), not from release_velocity.
 
 Targets and the unit of `amount`:
 | target | amount unit |

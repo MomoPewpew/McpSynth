@@ -399,15 +399,19 @@ pub struct Mod {
     /// optional second source scaling the route: amount x source x via
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
+    /// reshape the source first: points (x, y), straight lines between, flat beyond the ends
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curve: Option<Vec<(f64, f64)>>,
 }
 
 impl Mod {
-    /// Largest |via| (key spans about +-5 octaves from C4): pitch headroom for wavetables. Python: same name.
+    /// Largest |via| (key spans about +-5 octaves from C4), times the curve's largest |y|: pitch headroom for
+    /// wavetables. Python: same name.
     pub fn headroom_scale(&self) -> f64 {
-        if self.via.as_deref() == Some("key") {
-            6.0
-        } else {
-            1.0
+        let v = if self.via.as_deref() == Some("key") { 6.0 } else { 1.0 };
+        match &self.curve {
+            Some(c) if !c.is_empty() => v * c.iter().fold(0.0f64, |m, p| m.max(p.1.abs())),
+            _ => v,
         }
     }
 }

@@ -360,7 +360,10 @@ class _Mods:
         total = 0.0
         for m in self.patch.modulation:
             if m.target == target:
-                v = m.amount * self.sources[m.source]
+                s = self.sources[m.source]
+                if m.curve:  # Rust: Route::value (np.interp's formula, flat beyond the ends)
+                    s = np.interp(s, [p[0] for p in m.curve], [p[1] for p in m.curve])
+                v = m.amount * s
                 v = v * self.sources[m.via] if m.via else v
                 total = total + (np.floor(v + 0.5) if m.quantize else v)
         if isinstance(total, np.ndarray) and total.shape[-1] != n:

@@ -1177,12 +1177,33 @@ struct Route {
     amount: f64,
     via: usize,
     quantize: bool,
+    /// curve points (x, y), the first `ncurve` used (0 = none)
+    curve: [(f64, f64); MAX_CURVE],
+    ncurve: usize,
 }
 
+const MAX_CURVE: usize = 8;
+
 impl Route {
+    /// The source through the curve: straight lines between points, flat beyond the ends (numpy's interp).
+    #[inline]
+    fn shaped(&self, x: f64) -> f64 {
+        let c = &self.curve[..self.ncurve];
+        if x <= c[0].0 {
+            return c[0].1;
+        }
+        if x >= c[self.ncurve - 1].0 {
+            return c[self.ncurve - 1].1;
+        }
+        let j = c.iter().rposition(|p| p.0 <= x).unwrap_or(0);
+        let slope = (c[j + 1].1 - c[j].1) / (c[j + 1].0 - c[j].0);
+        slope * (x - c[j].0) + c[j].1
+    }
+
     #[inline]
     fn value(&self, src: &[f64]) -> f64 {
-        let x = self.amount * src[self.src] * src[self.via];
+        let s = if self.ncurve > 0 { self.shaped(src[self.src]) } else { src[self.src] };
+        let x = self.amount * s * src[self.via];
         if self.quantize {
             (x + 0.5).floor()
         } else {
@@ -1830,7 +1851,11 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
             }
         }
         let Some(tgt) = parse_target(&m.target) else { continue };
-        routes.push(Route { src, tgt, amount: m.amount as f64, via, quantize: m.quantize });
+        let mut curve = [(0.0, 0.0); MAX_CURVE];
+        let pts = m.curve.as_deref().unwrap_or(&[]);
+        let ncurve = if pts.len() >= 2 { pts.len().min(MAX_CURVE) } else { 0 };
+        curve[..ncurve].copy_from_slice(&pts[..ncurve]);
+        routes.push(Route { src, tgt, amount: m.amount as f64, via, quantize: m.quantize, curve, ncurve });
         modded[tgt] = true;
     }
 
