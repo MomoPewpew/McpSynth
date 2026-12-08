@@ -60,6 +60,17 @@ When the user wants "this sound" from an audio file, run `match_audio(path)` rat
   - Reverb in the recording is heard as a long tail.
   - Very complex sources (a full mix, several voices at once) don't match well.
 
+### Partials from recordings (`match_partials`)
+
+`match_partials(patch, key, instrument=...)` (or `paths=[...]`) makes a patch's partials match a recorded note's:
+the recording's strongest partials (up to 8) are tracked for frequency, level re the strongest and fade (dB per
+second); the patch's partial near each is traced to the layer that makes it, and that layer is retuned, re-levelled
+and its fade set (amp_env decay_s with sustain 0, or a physical decay_s). A partial the patch lacks gets a sine
+layer in a free oscillator slot. Run it before `match_round_robins`, on a patch that already has the main layers
+(e.g. from `match_audio`). Read `extra_partials` (loud partials the recording lacks) and `notes`. Ear-tested on the
+glass: it reproduces the hand fit that the user called the best so far (partials 11-22 cents off, upper partials
+fading 3-4x too slowly: heard as out of tune).
+
 ### Round robins from recordings (`match_round_robins`)
 
 Real instruments never play a note the same way twice. `match_round_robins(patch, key, instrument=...)` (a sampler

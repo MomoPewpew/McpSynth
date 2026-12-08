@@ -274,6 +274,13 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     bounded least squares, existing key routes adjusted, one correction. _stretch now follows partials upward
     (reads B up to ~0.005). Not yet: curves (the piano's V-shaped stretch, wound bass), B above the top octaves.
 
+31. **Partials from recordings (done):** MCP tool `match_partials` (mcpsynth/partials.py): the recording's
+    peaks (averaged 0.3 s spectrum, prominence 6 dB, within 45 dB, up to 8, parabola-refined) tracked at 8 frames
+    (window long enough to split the closest pair, read up to halfway to the neighbours); the patch's peak within
+    60 cents of each; owners by soloed renders; cents, level_db and decay (amp_env sustain 0 or physical decay_s,
+    scaled by the fade ratio) over 4 passes; missing partials as sine layers in free slots. Reproduces the hand
+    fit of Matched Glass from its pre-retune state.
+
 30. **Route curves (done):** modulation `curve` [[x, y], ...] (2-8 points; np.interp's formula, flat beyond
     the ends) reshapes any voice route's source (Rust Route::shaped); golden cases curves_key_velocity_lfo and
     curves_key_stiffness. match_key_tracking shape "curve" (default): 6 knots over the sampled keys, least squares
@@ -290,10 +297,9 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
   Matched Salamander Piano is now the physical Grand re-tuned, with Hammer and Space knobs. Since v0.22.0 Matched
   Glass varies per hit (round robins) and the piano has fitted key tracking. Still to do: play them in the plugin
   across the keyboard and at different velocities, and try the knobs; also Piano Cloud (granular source, v0.21.0).
-- **Round robins, later:** fitting a patch's average sound along with its spread. On the glass all of it was
-  done by hand from per-partial tables: a layer 12 dB too loud, a missing partial, partials 12-21 cents off,
-  and sine partials fading 3-4x too slowly. A tool could track the recording's partials (frequency, level,
-  decay) and tune and fade the patch's layers to them before fitting the ranges.
+- **Partials, later:** layers that make several partials (a modal bar, a saw) follow only their strongest;
+  replacing a near-silent layer when no slot is free; per-partial variation per hit (the round robins measure
+  bands, not partials).
 - **Audio to patch, later:** (several notes at once: done as match_key_tracking); two-layer layouts
   (e.g. a physical body plus a noise transient); reverb in the recording estimated and added as an effect. On
   the Salamander piano (best 0.92) the gap is energy between and below the partials (hammer and soundboard,

@@ -1,0 +1,32 @@
+"""Partials from recordings: a patch with known partials (tuning, level, fade) is fitted back from its own hits,
+including one partial the starting patch lacks."""
+import math
+
+from mcpsynth import partials as pt
+from mcpsynth import roundrobin as rr
+
+
+def _sine(semi, cents, level, decay):
+    return {"type": "va", "wave": "sine", "level_db": level, "semitones": semi, "cents": cents,
+            "amp_env": {"attack_s": 0.0005, "decay_s": decay, "sustain": 0.0, "release_s": 0.1}}
+
+
+ENV = {"amp": {"attack_s": 0.0005, "decay_s": 1.0, "sustain": 1.0, "release_s": 0.05}}
+# a struck bar: fundamental, a partial at 2.8x (fast) and one at 5.1x (faster)
+TRUTH = {"oscillators": [_sine(0, 0, -6, 1.0), _sine(17, 82.5, -18, 0.3), _sine(28, 22.0, -26, 0.15)],
+         "envelopes": ENV}
+START = {"oscillators": [_sine(0, 20, -6, 1.2), _sine(17, 50, -10, 0.8)], "envelopes": ENV}
+
+
+def test_partials_come_back_and_a_missing_one_is_added():
+    hits = rr._render_hits(TRUTH, 69, 1.5, 1.0, 3)
+    r = pt.fit(START, hits, 69)
+    rep = r["report"]
+    assert len(r["patch"]["oscillators"]) == 3, rep
+    assert any("added a sine layer" in n for n in rep.get("notes", [])), rep
+    for row in rep["partials"]:
+        a = row["after"]
+        assert a is not None, rep
+        assert abs(a["cents_off"]) < 2.0, row
+        assert abs(a["level_db"] - row["level_db"]) < 1.5, row
+        assert abs(math.log(a["fade_db_s"] / row["fade_db_s"])) < 0.15, row

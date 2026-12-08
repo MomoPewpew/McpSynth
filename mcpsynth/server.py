@@ -203,6 +203,43 @@ def match_round_robins(patch: dict[str, Any], key: int, instrument: Optional[str
 
 
 @mcp.tool(structured_output=False)
+def match_partials(patch: dict[str, Any], key: int, instrument: Optional[str] = None,
+                   paths: Optional[list[str]] = None, vel: float = 1.0, add_missing: bool = True,
+                   name: str = "partials") -> str:
+    """Tune, level and fade a patch's layers to the partials of recorded hits of one note (from a sampler
+    instrument in the store at `key`/`vel`, or WAV files in `paths`). The recording's strongest partials (up to 8,
+    within 45 dB of the strongest) are tracked over time: frequency, level re the strongest, fade in dB/s. The
+    patch's partial near each is traced to the layer that makes it (each layer rendered alone), and that layer is
+    retuned (cents), re-levelled (level_db; the strongest partial's layer keeps its level) and its fade set (amp_env
+    decay_s with sustain 0, or a physical layer's decay_s), a few passes. A recorded partial the patch lacks gets a
+    sine layer if an oscillator slot is free (add_missing). Returns the patch, a table per partial (recorded,
+    before, after), the changes per layer, extra_partials (loud patch partials the recording doesn't have) and
+    notes, plus two WAVs of 8 repeated hits (recording, patch) to play. Run it before match_round_robins: an
+    inharmonic partial that is off in pitch, or rings longer than the recording's, sounds out of tune. Per-note
+    random routes stay in the patch (they're left out while measuring). A layer making several partials follows
+    its strongest."""
+    from . import partials, roundrobin
+    try:
+        p = studio.parse_patch(patch)
+    except studio.PatchError as e:
+        return json.dumps({"ok": False, "errors": e.errors})
+    if (instrument is None) == (not paths):
+        return json.dumps({"ok": False, "errors": ["give either instrument (with key) or paths"]})
+    try:
+        hits = roundrobin.instrument_hits(instrument, int(key), vel) if instrument else roundrobin.file_hits(paths)
+        if not hits:
+            return json.dumps({"ok": False, "errors": ["found no hits"]})
+        r = partials.fit(patch if isinstance(patch, dict) else p.model_dump(mode="json", exclude_none=True), hits,
+                         int(key), add_missing=add_missing)
+        r.update(roundrobin.demo_wavs(hits, r["patch"], int(key), studio.RENDERS, studio.slugify(name)))
+    except FileNotFoundError as e:
+        return json.dumps({"ok": False, "errors": [f"no such file: {e.filename}"]})
+    except ValueError as e:
+        return _errors(e)
+    return json.dumps({"ok": True, **r}, indent=1)
+
+
+@mcp.tool(structured_output=False)
 def match_key_tracking(patch: dict[str, Any], instrument: str, vel: float = 0.8, every: int = 1,
                        shape: str = "curve") -> str:
     """Key tracking from a multisampled instrument: make a patch change from low keys to high ones the way the
