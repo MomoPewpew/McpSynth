@@ -159,6 +159,32 @@ def _owners(patch: dict, key: int, vel: float, freqs: np.ndarray) -> list[int | 
     return [int(np.argmax(lv[:, j])) if np.isfinite(lv[:, j]).any() else None for j in range(len(freqs))]
 
 
+QUIET_DB = 40.0
+"""A layer whose strongest partial is this far under the patch's strongest is near silent: replaceable."""
+
+
+def _quiet_layers(patch: dict, key: int, vel: float, pfreq: np.ndarray, matched: dict) -> list[tuple[int, float]]:
+    """Pitched layers that make none of the matched partials, modulate no other oscillator, and whose strongest
+    partial alone is QUIET_DB or more under the patch's strongest; quietest first, with how far under."""
+    oscs = patch["oscillators"]
+    used = {o.get(f) for o in oscs for f in ("fm_from", "ring_with", "sync_to")}
+    used |= {f.get("fm_from") for f in patch.get("filters", [])}
+    found = np.array([pfreq[k] for k in matched.values()])
+    own = set(_owners(patch, key, vel, found)) if len(found) else set()
+    hs = _hits(patch, key, vel, 1)
+    top = np.nanmax(track(hs, find_partials(hs), rel=False)[1][0])
+    out = []
+    for i, o in enumerate(oscs):
+        if o.get("type") not in PITCHED or i in own or (i + 1) in used or o.get("audible") is False:
+            continue
+        sh = _hits(_solo(patch, i), key, vel, 1)
+        pf = find_partials(sh)
+        lv = np.nanmax(track(sh, pf, rel=False)[1][0]) - top if len(pf) else -np.inf
+        if lv <= -QUIET_DB:
+            out.append((i, float(lv)))
+    return sorted(out, key=lambda t: t[1])
+
+
 def _decay_knob(o: dict):
     env = o.get("amp_env")
     if env and env.get("sustain", 1.0) == 0.0:
@@ -222,15 +248,26 @@ def fit(patch: dict, recorded: list[np.ndarray], key: int, vel: float = 0.8, add
     # recorded partials the patch lacks: a sine layer each, in free slots (strongest first)
     missing = [j for j in np.argsort(-RL[0]) if j not in m]
     if add_missing:
+        quiet = _quiet_layers(out, key, vel, pfreq, m) if len(out["oscillators"]) >= 4 and missing else []
         for j in missing:
-            if len(out["oscillators"]) >= 4:
-                notes.append(f"no free oscillator for the partial at {rfreq[j]:.0f} Hz ({RL[0, j]:.0f} dB): free one "
-                             "(e.g. a layer you can do without) and run again")
-                continue
             dec = rdec[j] if np.isfinite(rdec[j]) and rdec[j] > 0 else 20.0
             # an amp_env decay of d seconds falls about 40/d dB per second (the passes refine it)
-            out["oscillators"].append(_new_sine(rfreq[j], key, -6.0 + RL[0, j], 40.0 / dec))
-            notes.append(f"added a sine layer (osc{len(out['oscillators'])}) for the partial at {rfreq[j]:.0f} Hz")
+            new = _new_sine(rfreq[j], key, -6.0 + RL[0, j], 40.0 / dec)
+            if len(out["oscillators"]) < 4:
+                out["oscillators"].append(new)
+                notes.append(f"added a sine layer (osc{len(out['oscillators'])}) for the partial at {rfreq[j]:.0f} Hz")
+            elif quiet:
+                i, lv = quiet.pop(0)
+                old = out["oscillators"][i].get("type")
+                out["oscillators"][i] = new
+                gone = [md for md in out.get("modulation", []) if str(md.get("target", "")).startswith(f"osc{i + 1}.")]
+                out["modulation"] = [md for md in out.get("modulation", []) if md not in gone]
+                notes.append(f"replaced osc{i + 1} ({old}, {lv:.0f} dB under the strongest partial: near silent) with a "
+                             f"sine for the partial at {rfreq[j]:.0f} Hz" +
+                             (f"; removed its {len(gone)} modulation route(s)" if gone else ""))
+            else:
+                notes.append(f"no free oscillator for the partial at {rfreq[j]:.0f} Hz ({RL[0, j]:.0f} dB): free one "
+                             "(e.g. a layer you can do without) and run again")
     elif missing:
         notes += [f"the patch has no partial at {rfreq[j]:.0f} Hz ({RL[0, j]:.0f} dB)" for j in missing]
     changes: dict[int, dict] = {}

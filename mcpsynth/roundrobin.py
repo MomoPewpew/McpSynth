@@ -106,32 +106,34 @@ def _clean(F: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         col = F[:, j]
         med = np.nanmedian(col) if ok[j] else 0.0
         col = np.where(np.isnan(col), med, col)
-        if FEATURES[j] == "cents":
+        if j == FEATURES.index("cents"):
             col = np.where(np.abs(col - med) > CENTS_OUTLIER, med, col)
         F[:, j] = col
     return F, ok
 
 
-def components(F: np.ndarray, base_std: np.ndarray | None = None) -> tuple[list[np.ndarray], np.ndarray, np.ndarray]:
+def components(F: np.ndarray, base_std: np.ndarray | None = None,
+               jnd: np.ndarray | None = None) -> tuple[list[np.ndarray], np.ndarray, np.ndarray]:
     """The independent directions the hits vary in. F: hits x FEATURES; base_std: the spread the patch already has
     on its own (free LFOs, noise), taken off first. Returns ([feature change for a source at +1 per direction, in
     feature units], the per-feature spread (std) of the hits, which features could be used)."""
+    JND_ = JND if jnd is None else jnd
     F, ok = _clean(F)
-    D = (F - F.mean(0)) / JND
+    D = (F - F.mean(0)) / JND_
     D[:, ~ok] = 0.0
     n = len(D)
     if n < 3:
         return [], F.std(0), ok
     C = D.T @ D / (n - 1)
     if base_std is not None:
-        C -= np.diag(np.where(ok, base_std / JND, 0.0) ** 2)
+        C -= np.diag(np.where(ok, base_std / JND_, 0.0) ** 2)
     lam, vec = np.linalg.eigh(C)
     order = np.argsort(lam)[::-1]
     dirs = []
     for k in order[:len(SOURCES)]:
         std = math.sqrt(max(lam[k], 0.0))
         if std >= MIN_STD:
-            dirs.append(vec[:, k] * std / UNIFORM_STD * JND)
+            dirs.append(vec[:, k] * std / UNIFORM_STD * JND_)
     return dirs, F.std(0, ddof=1), ok
 
 
@@ -218,11 +220,12 @@ RIDGE = 0.3
 """Weight of the penalty on random ranges (in JND units at a target's largest range) in the joint solve."""
 
 
-def _solve_cols(names: list[str], J: np.ndarray, usable: np.ndarray, cap: np.ndarray) -> tuple[list[int], dict]:
+def _solve_cols(names: list[str], J: np.ndarray, usable: np.ndarray, cap: np.ndarray,
+                jnd: np.ndarray | None = None) -> tuple[list[int], dict]:
     """Every candidate that moves some usable feature by a noticeable step over its range goes into the joint solve
     (amp.level and pitch always); its role (for the correction) is the feature it moves most, past level and pitch
     for the others."""
-    W = J / JND[:, None] * cap[None, :]
+    W = J / (JND if jnd is None else jnd)[:, None] * cap[None, :]
     li, pi = names.index("amp.level"), names.index("pitch")
     cols, role = [li, pi], {li: 0, pi: 1}
     for j in range(len(names)):
@@ -238,48 +241,57 @@ def _solve_cols(names: list[str], J: np.ndarray, usable: np.ndarray, cap: np.nda
 def fit(patch: dict, recorded: list[np.ndarray], key: int, vel: float = 0.8, check_notes: int = 40) -> dict:
     """Random ranges on `patch` that spread its notes the way the recorded hits of `key` spread. recorded: hits as
     stereo arrays at the engine rate. Returns the new patch, the routes and a report."""
-    from functools import partial
-    feat = partial(hit_features, axis=timbre_axis(recorded))
+    # measures: the fixed ones, plus each strong partial's level (when the recording has clear partials those
+    # replace the band timbre: each partial is matched in its own right, none can stand in for another)
+    rf, pj = recorded_partials(recorded)
+    ax = None if pj else timbre_axis(recorded)
+    names_f = list(FEATURES) + [f"partial_{rf[j]:.0f}hz_db" for j in pj]
+    jnd = np.concatenate([JND, np.full(len(pj), PARTIAL_JND)])
+
+    def feat(x):
+        b = hit_features(x, axis=ax)
+        return np.concatenate([b, partial_levels(x, rf)[pj]]) if pj else b
     F = np.array([feat(x) for x in recorded])
     durs = [x.shape[1] / SR for x in recorded]
     hold_s = float(min(4.0, max(np.median(durs), DECAY_WIN)))
     gap_s = 3.0  # a ringing tail under the next hit would lift its level (quiet hits read louder than they are)
     base = _clean(np.array([feat(y) for y in _render_hits(patch, key, hold_s, gap_s, max(check_notes, 12), vel)]))[0]
     base_std = base.std(0, ddof=1)
-    dirs, rec_std, usable = components(F, base_std)
+    dirs, rec_std, usable = components(F, base_std, jnd)
     used = {m.get("source") for m in patch.get("modulation", [])}
     free = [s for s in SOURCES if s not in used]
     out = json.loads(json.dumps(patch))
     routes = []
     names, J, cap = (jacobian(patch, key, hold_s, gap_s, feat) if dirs else
-                     ([], np.zeros((len(FEATURES), 0)), np.zeros(0)))
+                     ([], np.zeros((len(names_f), 0)), np.zeros(0)))
     short = set()
     role_of = {}
     for k, v in enumerate(dirs[:len(free)]):
-        cols, role = _solve_cols(names, J, usable, cap)
+        cols, role = _solve_cols(names, J, usable, cap, jnd)
         role_of.update({names[j]: f for j, f in role.items()})
-        A = J[:, cols] / JND[:, None]
-        rhs = np.where(usable, v / JND, 0.0)
+        A = J[:, cols] / jnd[:, None]
+        rhs = np.where(usable, v / jnd, 0.0)
         # a small penalty on each range (relative to its largest) prefers fewer, smaller ranges among equal fits
         R = RIDGE * np.diag(1 / cap[cols])
         a = lsq_linear(np.vstack([A, R]), np.concatenate([rhs, np.zeros(len(cols))]),
                        bounds=(-cap[cols], cap[cols])).x
         got = A @ a
-        for f in range(len(FEATURES)):
+        for f in range(len(names_f)):
             if abs(rhs[f]) >= 1 and abs(got[f]) < 0.5 * abs(rhs[f]):
-                short.add(FEATURES[f])
+                short.add(names_f[f])
         for j, amt in zip(cols, a):
-            if abs(J[:, j] * amt / JND).max() < 0.3:  # less than a third of a noticeable step: leave it out
+            if abs(J[:, j] * amt / jnd).max() < 0.3:  # less than a third of a noticeable step: leave it out
                 continue
             routes.append({"source": free[k], "target": names[j], "amount": round(float(amt), 3)})
     out.setdefault("modulation", []).extend(routes)
-    report = {"hits": len(recorded), "directions": len(dirs), "recorded_spread": _named(rec_std, usable),
-              "patch_spread_before": _named(base_std, usable)}
+    report = {"hits": len(recorded), "directions": len(dirs), "recorded_spread": _named(rec_std, usable, names_f),
+              "patch_spread_before": _named(base_std, usable, names_f)}
     if short:
         report["not_reached"] = sorted(short)
         report["hint"] = ("nothing in the patch moves " + ", ".join(sorted(short)) + " far enough within sensible "
                           "ranges: e.g. a lowpass filter gives brightness a handle, an amp envelope decay (sustain 0) "
-                          "or a physical decay gives decay one, a strike position or a resonant filter gives timbre one")
+                          "or a physical decay gives decay one, a strike position or a resonant filter gives timbre one; "
+                          "a partial_*hz measure needs a layer making that partial (match_partials adds one)")
     if routes and check_notes:
         def spread(p):
             G = np.array([feat(y) for y in _render_hits(p, key, hold_s, gap_s, check_notes, vel)])
@@ -317,12 +329,46 @@ def fit(patch: dict, recorded: list[np.ndarray], key: int, vel: float = 0.8, che
             report.setdefault("band_limited", []).append(round(over, 2))
             for r in timbre_routes:
                 r["amount"] = round(r["amount"] / over, 3)
-        report["patch_spread"] = _named(spread(out), usable)
+        report["patch_spread"] = _named(spread(out), usable, names_f)
     return {"patch": out, "routes": routes, "report": report}
 
 
-def _named(v: np.ndarray, usable: np.ndarray) -> dict:
-    return {f: round(float(x), 2) for f, x, u in zip(FEATURES, v, usable) if u}
+def _named(v: np.ndarray, usable: np.ndarray, names=FEATURES) -> dict:
+    return {f: round(float(x), 2) for f, x, u in zip(names, v, usable) if u}
+
+
+PARTIAL_JND = 1.5
+MAX_PARTIAL_FEATURES = 4
+PARTIAL_FLOOR_DB = 40.0
+
+
+def partial_levels(x: np.ndarray, freqs: np.ndarray) -> np.ndarray:
+    """Each partial's level (dB) over the hit's first 0.2 s, re the strongest of them, floored PARTIAL_FLOOR_DB
+    down. Each is read within 25 cents (or halfway to its neighbour)."""
+    m = x.mean(0)
+    on = int(np.argmax(np.abs(m) > 0.1 * np.abs(m).max()))
+    s = m[on:on + int(0.2 * SR)]
+    S = np.abs(np.fft.rfft(s * np.hanning(len(s)), 8 * len(s))) ** 2
+    f = np.fft.rfftfreq(8 * len(s), 1 / SR)
+    lv = []
+    for fr in freqs:
+        half = min(fr * (2 ** (25 / 1200) - 1), 0.5 * min([abs(fr - g) for g in freqs if g != fr] or [1e9]))
+        sel = (f > fr - half) & (f < fr + half)
+        lv.append(10 * math.log10(float(S[sel].max()) + 1e-30) if sel.any() else np.nan)
+    lv = np.array(lv)
+    return np.maximum(lv - np.nanmax(lv), -PARTIAL_FLOOR_DB)
+
+
+def recorded_partials(recorded: list[np.ndarray]) -> tuple[np.ndarray, list[int]]:
+    """The recording's partials (as match_partials finds them) and which of them become measures: the strongest
+    few after the strongest one (it is the reference), within PARTIAL_FLOOR_DB of it."""
+    from . import partials
+    rf = partials.find_partials(recorded)
+    if len(rf) < 2:
+        return rf, []
+    L = np.median([partial_levels(x, rf) for x in recorded], axis=0)
+    order = [j for j in np.argsort(-L) if L[j] > -PARTIAL_FLOOR_DB + 1]
+    return rf, sorted(order[1:1 + MAX_PARTIAL_FEATURES])
 
 
 def instrument_hits(instrument: str, key: int, vel: float = 1.0) -> list[np.ndarray]:

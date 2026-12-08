@@ -173,8 +173,8 @@ def match_round_robins(patch: dict[str, Any], key: int, instrument: Optional[str
     """Synthesis round robins: make a patch vary from note to note the way recorded hits of one note vary. The hits
     come from a sampler instrument in the store (its zones that play `key` at velocity `vel`: its round robins), or
     from WAV files (`paths`; a file may hold several hits in a row). Each hit is measured (loudness in LUFS, pitch,
-    brightness, decay, attack time, and timbre: its band levels along the main way the recorded hits' spectra
-    differ); their differences are split into independent directions (often one: a harder hit is louder, longer and
+    brightness, decay, attack time, and either each strong partial's level (up to 4, when the recording has clear
+    partials) or timbre: its band levels along the main way the recorded hits' spectra differ); their differences are split into independent directions (often one: a harder hit is louder, longer and
     brighter or darker), each driven by its own per-note random source (note_random, note_random2, note_random3)
     on the patch parameters that move those measures (found by rendering the patch with small nudges). The spread
     the patch already has (free LFOs, noise) is taken off first. Returns the patch with the routes added, the routes,
@@ -212,7 +212,9 @@ def match_partials(patch: dict[str, Any], key: int, instrument: Optional[str] = 
     patch's partial near each is traced to the layer that makes it (each layer rendered alone), and that layer is
     retuned (cents), re-levelled (level_db; the strongest partial's layer keeps its level) and its fade set (amp_env
     decay_s with sustain 0, or a physical layer's decay_s), a few passes. A recorded partial the patch lacks gets a
-    sine layer if an oscillator slot is free (add_missing). Returns the patch, a table per partial (recorded,
+    sine layer if an oscillator slot is free, or else in place of a near-silent layer (40 dB under the strongest
+    partial, making none of the recorded ones, modulating nothing; its modulation routes go with it) (add_missing).
+    Returns the patch, a table per partial (recorded,
     before, after), the changes per layer, extra_partials (loud patch partials the recording doesn't have) and
     notes, plus two WAVs of 8 repeated hits (recording, patch) to play. Run it before match_round_robins: an
     inharmonic partial that is off in pitch, or rings longer than the recording's, sounds out of tune. Per-note

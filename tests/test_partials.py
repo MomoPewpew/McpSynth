@@ -30,3 +30,18 @@ def test_partials_come_back_and_a_missing_one_is_added():
         assert abs(a["cents_off"]) < 2.0, row
         assert abs(a["level_db"] - row["level_db"]) < 1.5, row
         assert abs(math.log(a["fade_db_s"] / row["fade_db_s"])) < 0.15, row
+
+
+def test_a_near_silent_layer_makes_room_for_a_missing_partial():
+    full = {"oscillators": [_sine(0, 20, -6, 1.2), _sine(17, 50, -10, 0.8), _sine(5, 0, -60, 0.5),
+                            {"type": "noise", "level_db": -40, "amp_env": {"attack_s": 0.001, "decay_s": 0.05,
+                                                                           "sustain": 0.0, "release_s": 0.05}}],
+            "envelopes": ENV, "modulation": [{"source": "note_random", "target": "osc3.level", "amount": 3}]}
+    hits = rr._render_hits(TRUTH, 69, 1.5, 1.0, 3)
+    r = pt.fit(full, hits, 69)
+    rep = r["report"]
+    oscs = r["patch"]["oscillators"]
+    assert len(oscs) == 4 and oscs[3]["type"] == "noise", oscs  # the noise layer stays
+    assert any("replaced osc3" in n for n in rep["notes"]), rep
+    assert not any(m["target"].startswith("osc3.") for m in r["patch"]["modulation"])
+    assert all(row["after"] is not None for row in rep["partials"]), rep

@@ -274,6 +274,11 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     bounded least squares, existing key routes adjusted, one correction. _stretch now follows partials upward
     (reads B up to ~0.005). Not yet: curves (the piano's V-shaped stretch, wound bass), B above the top octaves.
 
+33. **Partials in round robins; a slot for a missing partial (done):** match_round_robins measures each strong
+    recorded partial's level per hit (up to 4 after the strongest, within 40 dB, 1.5 dB steps) instead of the band
+    timbre when the recording has clear partials. Glass: 2339 Hz 6.8 vs 6.9 dB, 4252 Hz 7.2 vs 9.4; user preferred
+    it to the saved version (saved). match_partials replaces a near-silent pitched layer when all slots are full.
+
 32. **Harmonics from recordings (done):** MCP tool `match_harmonics` (mcpsynth/harmonics.py): harmonic
     tables (1-16, stretch-tolerant windows, 4 time windows re the strike's strongest), mean clipped |dB| over
     harmonics within 45 dB; candidates per layer type plus filter and amp envelope; random draws then
@@ -304,9 +309,8 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
   Matched Salamander Piano is now the physical Grand re-tuned, with Hammer and Space knobs. Since v0.22.0 Matched
   Glass varies per hit (round robins) and the piano has fitted key tracking. Still to do: play them in the plugin
   across the keyboard and at different velocities, and try the knobs; also Piano Cloud (granular source, v0.21.0).
-- **Partials, later:** layers that make several partials (a modal bar, a saw) follow only their strongest;
-  replacing a near-silent layer when no slot is free; per-partial variation per hit (the round robins measure
-  bands, not partials).
+- **Partials, later:** layers that make several partials (a modal bar, a saw) follow only their strongest in
+  match_partials (match_harmonics fits such layers' settings instead).
 - **Audio to patch, later:** (several notes at once: done as match_key_tracking; two-layer layouts tried on the
   piano and dropped, see 32); reverb in the recording estimated and added as an effect. On
   the Salamander piano (best 0.92) the gap is energy between and below the partials (hammer and soundboard,

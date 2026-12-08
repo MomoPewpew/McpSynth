@@ -79,7 +79,8 @@ the measured level: inaudible).
 the recording's strongest partials (up to 8) are tracked for frequency, level re the strongest and fade (dB per
 second); the patch's partial near each is traced to the layer that makes it, and that layer is retuned, re-levelled
 and its fade set (amp_env decay_s with sustain 0, or a physical decay_s). A partial the patch lacks gets a sine
-layer in a free oscillator slot. Run it before `match_round_robins`, on a patch that already has the main layers
+layer in a free oscillator slot, or in place of a near-silent layer (40 dB under the strongest partial; noise
+layers and layers that modulate others are kept). Run it before `match_round_robins`, on a patch that already has the main layers
 (e.g. from `match_audio`). Read `extra_partials` (loud partials the recording lacks) and `notes`. Ear-tested on the
 glass: it reproduces the hand fit that the user called the best so far (partials 11-22 cents off, upper partials
 fading 3-4x too slowly: heard as out of tune).
@@ -88,7 +89,8 @@ fading 3-4x too slowly: heard as out of tune).
 
 Real instruments never play a note the same way twice. `match_round_robins(patch, key, instrument=...)` (a sampler
 instrument's round robins at that key; or `paths=[...]` of WAVs with repeated hits) measures each hit (loudness,
-pitch, brightness, decay, attack time, and timbre: the main way the hits' spectra differ), finds the independent ways they differ (often just one: a harder hit is louder,
+pitch, brightness, decay, attack time, and each strong partial's level, up to 4, or for sounds without clear
+partials timbre: the main way the hits' spectra differ), finds the independent ways they differ (often just one: a harder hit is louder,
 rings longer and is darker or brighter), and gives the patch one per-note random source per way
 (`note_random`, `note_random2`, `note_random3`) on the parameters that produce it. It works out which parameters
 those are by rendering the patch with small nudges, subtracts what the patch already varies by itself (free LFOs,
