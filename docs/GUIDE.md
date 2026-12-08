@@ -60,6 +60,19 @@ When the user wants "this sound" from an audio file, run `match_audio(path)` rat
   - Reverb in the recording is heard as a long tail.
   - Very complex sources (a full mix, several voices at once) don't match well.
 
+### Harmonics from recordings (`match_harmonics`)
+
+For a layer that makes many partials (a physical string, a filtered saw, FM), `match_harmonics(patch,
+instrument=..., keys=[...])` (or `paths` + `key`) fits that layer's own settings and the amp envelope to the
+recording's harmonics 1-16 in four windows (strike, early drop, body, tail) at a few keys (default 5 over the
+middle of the sampled range). It returns the best-scoring patch and up to 3 clearly different `candidates`, each
+with a WAV. Play them: equally scored settings sound different, and the score misjudges pianos. On the Salamander
+piano the fitted string (harder hammer at ~1/7, less soundboard, quicker early drop) gave the user's "best piano
+tone so far"; in a second run the user heard a lower-scoring candidate as equal to it and the best-scoring one as
+worse. What it can't copy: a real instrument's note-to-note differences in harmonic balance (6-10 dB per key on
+the piano). A noise "knock" layer for the piano was tried and failed by ear (unfiltered: a hi-hat; lowpassed at
+the measured level: inaudible).
+
 ### Partials from recordings (`match_partials`)
 
 `match_partials(patch, key, instrument=...)` (or `paths=[...]`) makes a patch's partials match a recorded note's:

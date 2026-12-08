@@ -240,6 +240,63 @@ def match_partials(patch: dict[str, Any], key: int, instrument: Optional[str] = 
 
 
 @mcp.tool(structured_output=False)
+def match_harmonics(patch: dict[str, Any], instrument: Optional[str] = None, keys: Optional[list[int]] = None,
+                    paths: Optional[list[str]] = None, key: Optional[int] = None, layer: int = 1, vel: float = 0.8,
+                    effort: str = "normal") -> str:
+    """Fit one layer's own settings (physical: hardness, brightness, position, decay, body_mix; fm: index;
+    wavetable: position; plus filter cutoff/resonance and the amp envelope's decay and sustain) so the patch's
+    harmonics match recorded notes over time: harmonics 1-16 (a stiff string's stretch allowed) in four windows
+    (0-50 ms strike, 50-150 early drop, 150-400 body, 0.4-1 s tail), each re the strongest at the strike, scored as
+    the mean dB difference. For layers making many partials at once (strings, saws, FM), where match_partials only
+    follows the strongest. Notes from a sampler instrument in the store (`keys`, default 5 spread over its sampled
+    keys, in the velocity layer holding `vel`) or from WAVs of one note (`paths` with `key`). Search: random draws
+    then local refinement (effort: quick ~10 s, normal ~3 min, thorough ~6 min for 5 keys). Existing key routes
+    and macros stay (their base values move). Returns the best-scoring patch, settings before/after, the score per
+    key [before, after], WAVs (an octave run, or repeated hits), and up to 3 clearly different good `candidates`
+    (settings, score, patch, wav). Play the recording and the candidates to the user and let them pick: equally
+    scored settings can sound quite different, and on the piano the user preferred one that scored worse. The
+    Salamander piano's "best tone so far" came from this fit."""
+    from . import harmonics, keytrack, roundrobin
+    try:
+        p = studio.parse_patch(patch)
+    except studio.PatchError as e:
+        return json.dumps({"ok": False, "errors": e.errors})
+    if (instrument is None) == (not paths):
+        return json.dumps({"ok": False, "errors": ["give either instrument (with keys) or paths (with key)"]})
+    try:
+        pd = patch if isinstance(patch, dict) else p.model_dump(mode="json", exclude_none=True)
+        if instrument:
+            allnotes = keytrack.instrument_notes(instrument, vel)
+            if not allnotes:
+                return json.dumps({"ok": False, "errors": [f"no notes in {instrument} at velocity {vel}"]})
+            ks = [k for k in (keys or harmonics.pick_keys(allnotes)) if k in allnotes]
+            if not ks:
+                return json.dumps({"ok": False, "errors": ["none of those keys is sampled: "
+                                                           f"{sorted(allnotes)}"]})
+            r = harmonics.fit(pd, {k: allnotes[k] for k in ks}, layer=layer, vel=vel, effort=effort)
+            r.update(keytrack.demo_wavs(allnotes, r["patch"], studio.RENDERS, studio.slugify(p.name), vel=vel))
+            for i, c in enumerate(r["report"]["candidates"], 1):
+                c["wav"] = keytrack.demo_wavs(allnotes, c["patch"], studio.RENDERS,
+                                              f"{studio.slugify(p.name)}-candidate{i}", vel=vel)["patch_wav"]
+        else:
+            if key is None:
+                return json.dumps({"ok": False, "errors": ["paths need the key they play"]})
+            hits = roundrobin.file_hits(paths)
+            if not hits:
+                return json.dumps({"ok": False, "errors": ["found no notes in those files"]})
+            r = harmonics.fit(pd, {int(key): hits[0]}, layer=layer, vel=vel, effort=effort)
+            r.update(roundrobin.demo_wavs(hits, r["patch"], int(key), studio.RENDERS, studio.slugify(p.name)))
+            for i, c in enumerate(r["report"]["candidates"], 1):
+                c["wav"] = roundrobin.demo_wavs(hits, c["patch"], int(key), studio.RENDERS,
+                                                f"{studio.slugify(p.name)}-candidate{i}")["patch_wav"]
+    except FileNotFoundError as e:
+        return json.dumps({"ok": False, "errors": [f"no such file: {e.filename}"]})
+    except ValueError as e:
+        return _errors(e)
+    return json.dumps({"ok": True, **r}, indent=1)
+
+
+@mcp.tool(structured_output=False)
 def match_key_tracking(patch: dict[str, Any], instrument: str, vel: float = 0.8, every: int = 1,
                        shape: str = "curve") -> str:
     """Key tracking from a multisampled instrument: make a patch change from low keys to high ones the way the

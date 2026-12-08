@@ -274,6 +274,13 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     bounded least squares, existing key routes adjusted, one correction. _stretch now follows partials upward
     (reads B up to ~0.005). Not yet: curves (the piano's V-shaped stretch, wound bass), B above the top octaves.
 
+32. **Harmonics from recordings (done):** MCP tool `match_harmonics` (mcpsynth/harmonics.py): harmonic
+    tables (1-16, stretch-tolerant windows, 4 time windows re the strike's strongest), mean clipped |dB| over
+    harmonics within 45 dB; candidates per layer type plus filter and amp envelope; random draws then
+    Nelder-Mead from the best few; up to 3 candidates at least 0.3 apart in scaled settings, each with a WAV.
+    Salamander: fit 3 (saved) the user's best piano tone; the score is flat across very different settings.
+    Two-layer layouts (noise knock) were tried and dropped: the gap was the string's harmonics over time.
+
 31. **Partials from recordings (done):** MCP tool `match_partials` (mcpsynth/partials.py): the recording's
     peaks (averaged 0.3 s spectrum, prominence 6 dB, within 45 dB, up to 8, parabola-refined) tracked at 8 frames
     (window long enough to split the closest pair, read up to halfway to the neighbours); the patch's peak within
@@ -300,8 +307,8 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
 - **Partials, later:** layers that make several partials (a modal bar, a saw) follow only their strongest;
   replacing a near-silent layer when no slot is free; per-partial variation per hit (the round robins measure
   bands, not partials).
-- **Audio to patch, later:** (several notes at once: done as match_key_tracking); two-layer layouts
-  (e.g. a physical body plus a noise transient); reverb in the recording estimated and added as an effect. On
+- **Audio to patch, later:** (several notes at once: done as match_key_tracking; two-layer layouts tried on the
+  piano and dropped, see 32); reverb in the recording estimated and added as an effect. On
   the Salamander piano (best 0.92) the gap is energy between and below the partials (hammer and soundboard,
   ~20 dB more at 3.5-7 kHz) that no harmonic layout makes: probably the missing piano "fullness" too.
   By-ear session 2026-12-08: the distance disagrees with the ear on pianos. The hand-fitted Grand Piano scored
