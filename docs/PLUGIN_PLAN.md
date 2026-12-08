@@ -257,7 +257,12 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     10-90% rise) and timbre (16 log bands re the strongest, floored -60, projected on the recorded hits' first
     principal component) as measures; level as LUFS over 1.5 s; check hits 3 s apart (tails bled into the next
     hit and squeezed the quiet side, so the fit overshot on loud hits: user heard it). Glass: timbre still not
-    reached (2 of 14 dB), the user found the attack and layer variation more realistic.
+    reached (2 of 14 dB), the user found the attack and layer variation more realistic. Then: timbre floored
+    at -40 dB (masked bands the patch lacked dominated it), a joint ridge-penalised solve over all candidates
+    (one target per feature left timbre without any), loudest layer ±6 dB / quiet layers ±12, 40-note checks,
+    demos from the median-spread seed of 16 (seed 0's draws ramped quiet to loud in every demo: the user heard
+    it as "stacking"). Matched Glass reworked: layer 2 (2340 Hz) -12 dB, the 14 kHz ting replaced by a 4253 Hz
+    partial; timbre reached 6.9 of 10.2 dB; user: closer in tone, "much better".
 
 29. **Key tracking from recordings (done):** target `oscN.stiffness` (physical strings, read at key-down; Rust
     O_STIFF), and MCP tool `match_key_tracking` (mcpsynth/keytrack.py): level, brightness, decay and log2 B per
@@ -281,7 +286,8 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
   Matched Salamander Piano is now the physical Grand re-tuned, with Hammer and Space knobs. Since v0.22.0 Matched
   Glass varies per hit (round robins) and the piano has fitted key tracking. Still to do: play them in the plugin
   across the keyboard and at different velocities, and try the knobs; also Piano Cloud (granular source, v0.21.0).
-- **Round robins, later:** the glass's timbre spread (brighter 2-4 kHz hits) isn't reached by any parameter.
+- **Round robins, later:** fitting a patch's average sound along with its spread (here a layer was 12 dB too
+  loud and a partial missing, found by hand from the per-hit partial table); pitch dropped out of the glass fit.
 - **Audio to patch, later:** (several notes at once: done as match_key_tracking); two-layer layouts
   (e.g. a physical body plus a noise transient); reverb in the recording estimated and added as an effect. On
   the Salamander piano (best 0.92) the gap is energy between and below the partials (hammer and soundboard,

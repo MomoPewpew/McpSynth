@@ -31,6 +31,8 @@ DECAY_WIN = 1.5
 """Seconds after the onset the decay measure looks at (renders and recordings alike)."""
 BANDS = np.geomspace(100.0, 16000.0, 17)
 """Edges of the 16 bands the timbre measure compares (first 0.2 s of each hit)."""
+TIMBRE_FLOOR = 40.0
+"""dB under the strongest band below which the timbre measure ignores a band."""
 UNIFORM_STD = 1 / math.sqrt(3)
 """Standard deviation of a uniform -1..1 source: amount a spreads a parameter by a / sqrt(3)."""
 
@@ -74,10 +76,10 @@ def hit_features(x: np.ndarray, axis: np.ndarray | None = None, bands: bool = Fa
     t10 = int(np.argmax(env[:pk + 1] >= 0.1 * env[pk]))
     t90 = int(np.argmax(env[:pk + 1] >= 0.9 * env[pk]))
     attack = math.log2(max(t90 - t10, w // 5) / SR)
-    # timbre: band levels over the first 0.2 s re the strongest band (level apart), floored 60 dB down (bands under
-    # the floor then stay put instead of moving with the rest)
+    # timbre: band levels over the first 0.2 s re the strongest band (level apart), floored TIMBRE_FLOOR down: what
+    # sits further below is mostly masked, and a band the patch has nothing in would otherwise dominate the measure
     bl = np.array([10 * math.log10(float(S[(f >= lo) & (f < hi)].sum()) + 1e-20) for lo, hi in zip(BANDS, BANDS[1:])])
-    bl = np.maximum(bl - bl.max(), -60.0)
+    bl = np.maximum(bl - bl.max(), -TIMBRE_FLOOR)
     timbre = float(bl @ axis) if axis is not None else float("nan")
     feat = np.array([level, pitch, bright, decay, attack, timbre])
     return (feat, bl) if bands else feat
@@ -135,7 +137,9 @@ def candidates(patch: dict) -> list[tuple[str, float, float]]:
     out = [("amp.level", 3.0, 12.0), ("pitch", 0.1, 1.0)]
     oscs = patch.get("oscillators", [])
     if len(oscs) > 1:  # in a layered patch, each layer's level shifts the balance (the timbre)
-        out += [(f"osc{i}.level", 2.0, 6.0) for i in range(1, len(oscs) + 1)]
+        lv = [o.get("level_db", -6.0) for o in oscs]
+        # the loudest layer is most of the loudness (a wide range on it skews it); quiet layers can swing further
+        out += [(f"osc{i}.level", 2.0, 6.0 if l > max(lv) - 10 else 12.0) for i, l in enumerate(lv, 1)]
     for i, f in enumerate(patch.get("filters", []), 1):
         out.append((f"filter{i}.cutoff", 0.5, 2.0))
     for i, o in enumerate(patch.get("oscillators", []), 1):
@@ -207,30 +211,28 @@ def jacobian(patch: dict, key: int, hold_s: float, gap_s: float, feat=hit_featur
     return [t for t, _, _ in cands], np.array(cols).T, np.array([r for _, _, r in cands])
 
 
-def _pick(names: list[str], J: np.ndarray, usable: np.ndarray, cap: np.ndarray) -> tuple[list[int], dict]:
-    """amp.level and pitch, plus the strongest mover of each other feature among the rest (over its whole sensible
-    range). Also returns which feature each chosen target is there for."""
-    chosen = [names.index("amp.level"), names.index("pitch")]
-    role = {chosen[0]: 0, chosen[1]: 1}
-    W = J / JND[:, None] * cap[None, :]  # JND over the largest range
-    for row in range(2, len(FEATURES)):
-        if not usable[row]:
-            continue
-        # only targets whose biggest effect (of the features past level and pitch) is this feature
-        rest = [j for j in range(len(names)) if j not in chosen and 2 + int(np.argmax(np.abs(W[2:, j]))) == row]
-        if not rest:
-            continue
-        # per unit change of this feature, how much the others move along (less is cleaner)
-        score = [abs(W[row, j]) / (1e-9 + np.abs(np.delete(W[:, j], [0, 1, row])).sum() + abs(W[row, j])) *
-                 min(1.0, abs(W[row, j])) for j in rest]
-        j = rest[int(np.argmax(score))]
-        if abs(W[row, j]) >= 1.0:  # it can move the feature at least one noticeable step
-            chosen.append(j)
-            role[j] = row
-    return chosen, role
+RIDGE = 0.3
+"""Weight of the penalty on random ranges (in JND units at a target's largest range) in the joint solve."""
 
 
-def fit(patch: dict, recorded: list[np.ndarray], key: int, vel: float = 0.8, check_notes: int = 24) -> dict:
+def _solve_cols(names: list[str], J: np.ndarray, usable: np.ndarray, cap: np.ndarray) -> tuple[list[int], dict]:
+    """Every candidate that moves some usable feature by a noticeable step over its range goes into the joint solve
+    (amp.level and pitch always); its role (for the correction) is the feature it moves most, past level and pitch
+    for the others."""
+    W = J / JND[:, None] * cap[None, :]
+    li, pi = names.index("amp.level"), names.index("pitch")
+    cols, role = [li, pi], {li: 0, pi: 1}
+    for j in range(len(names)):
+        if j in (li, pi):
+            continue
+        w = np.where(usable, np.abs(W[:, j]), 0.0)
+        if w[2:].max() >= 1.0:
+            cols.append(j)
+            role[j] = 2 + int(np.argmax(w[2:]))
+    return cols, role
+
+
+def fit(patch: dict, recorded: list[np.ndarray], key: int, vel: float = 0.8, check_notes: int = 40) -> dict:
     """Random ranges on `patch` that spread its notes the way the recorded hits of `key` spread. recorded: hits as
     stereo arrays at the engine rate. Returns the new patch, the routes and a report."""
     from functools import partial
@@ -251,11 +253,14 @@ def fit(patch: dict, recorded: list[np.ndarray], key: int, vel: float = 0.8, che
     short = set()
     role_of = {}
     for k, v in enumerate(dirs[:len(free)]):
-        cols, role = _pick(names, J, usable, cap)
+        cols, role = _solve_cols(names, J, usable, cap)
         role_of.update({names[j]: f for j, f in role.items()})
         A = J[:, cols] / JND[:, None]
         rhs = np.where(usable, v / JND, 0.0)
-        a = lsq_linear(A, rhs, bounds=(-cap[cols], cap[cols])).x
+        # a small penalty on each range (relative to its largest) prefers fewer, smaller ranges among equal fits
+        R = RIDGE * np.diag(1 / cap[cols])
+        a = lsq_linear(np.vstack([A, R]), np.concatenate([rhs, np.zeros(len(cols))]),
+                       bounds=(-cap[cols], cap[cols])).x
         got = A @ a
         for f in range(len(FEATURES)):
             if abs(rhs[f]) >= 1 and abs(got[f]) < 0.5 * abs(rhs[f]):
@@ -360,8 +365,18 @@ def demo_wavs(hits: list[np.ndarray], patch: dict, key: int, out_dir, name: str,
         s = int(i * step * SR)
         h = h[:, :rec.shape[1] - s]
         rec[:, s:s + h.shape[1]] += h
-    syn = _render_fast(Patch.model_validate(patch), [Note(note=key, start=i * step, dur=step - 0.05, vel=vel)
-                                                     for i in range(n)], 120.0, None)
+    notes = [Note(note=key, start=i * step, dur=step - 0.05, vel=vel) for i in range(n)]
+
+    def take(seed):
+        y = _render_fast(Patch.model_validate({**patch, "seed": seed}), notes, 120.0, None)
+        L = int(step * SR)
+        lv = [loudness_lufs(y[:, i * L:i * L + int(0.5 * SR)], SR) for i in range(n)]
+        return float(np.std(lv)), y
+
+    # n draws are a small sample: of 16 seeds, play the one whose loudness spread is the median (a typical take,
+    # not one seed's luck repeated in every demo)
+    takes = sorted((take(int(patch.get("seed", 0)) + 101 * k) for k in range(16)), key=lambda t: t[0])
+    syn = takes[len(takes) // 2][1]
     paths = {}
     for tag, y in (("recording", rec), ("patch", syn)):
         y = y * 10 ** ((-20 - loudness_lufs(y, SR)) / 20)

@@ -68,9 +68,14 @@ pitch, brightness, decay, attack time, and timbre: the main way the hits' spectr
 rings longer and is darker or brighter), and gives the patch one per-note random source per way
 (`note_random`, `note_random2`, `note_random3`) on the parameters that produce it. It works out which parameters
 those are by rendering the patch with small nudges, subtracts what the patch already varies by itself (free LFOs,
-noise), and checks the result twice with 24 rendered notes (rendered 3 s apart: a ringing tail under the next
+noise), solves for all of them at once (a small penalty prefers fewer, smaller ranges), and checks the result
+twice with 40 rendered notes (rendered 3 s apart: a ringing tail under the next
 note would make quiet notes read louder). Candidates include the levels of a layered patch's oscillators (they
-shift the timbre), strike and wavetable positions, filter resonance and the amp attack. The report gives the spreads (recorded, before, after); a
+shift the timbre; the loudest layer ±6 dB, quieter ones ±12), strike and wavetable positions, filter resonance
+and the amp attack. Timbre ignores bands more than 40 dB under the strongest (mostly masked). A random range can
+only vary what the patch has: if the recording's hits differ in a partial the patch lacks (or plays far louder
+than any hit), timbre ends up in `not_reached`; add or re-level that layer first, then fit. The demo plays a
+typical take of 8 notes (the median loudness spread of 16 seeds), not one seed's luck. The report gives the spreads (recorded, before, after); a
 measure in `not_reached` has no parameter in the patch to drive it (e.g. brightness without a filter on a modal
 bar: add one if it matters). Play `recording_wav` and `patch_wav` (8 repeated hits each) to the user. Feed it one
 velocity layer: hits at different strengths count as variation. Example: Glasses of Water, key 80 → Matched
