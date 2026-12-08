@@ -246,8 +246,6 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
 
 - **Test by ear (user):** granular from samples and granular from live audio input are covered by automated
   tests but haven't been tried in a DAW yet: play them, check routing, freeze and the knobs, then tune.
-- **Test by ear (user): match_audio** on recordings of your own. On marble, glass and piano the right family
-  won. The ranking matched your ear for marble and glass but not for the piano (see "Audio to patch, later").
 - **Test in the DAW (user): the matched presets.** They were compared by ear against the recordings outside the
   DAW (2026-12-08) and tuned. Matched Marble Machine and Matched Glass keep their Brightness and Length knobs;
   Matched Salamander Piano is now the physical Grand re-tuned, with Hammer and Space knobs. Still to do: play
