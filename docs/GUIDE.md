@@ -131,6 +131,10 @@ Each instance has a **test bin** (right side) and shows the shared **library** (
 
 - "Make 5 pads in synth 13": design and render them as usual, then `send_to_instance("synth 13", [patches])`.
   They appear in that instance's test bin, numbered in the order you send them. The user clicks to audition live.
+- `send_to_instance`, `save_preset` and the match_* tools return `warnings` when a patch fails a check: a macro
+  that barely changes the sound (a fit can push its target to the end of its range: move the base value so the
+  macro has room, keeping the default sound), clipping at a full-velocity chord or repeated hits (previews are
+  loudness-matched and hide it: lower master.level_db as suggested), or far too quiet. Fix them before the user plays.
 - `list_instances` shows which instances are running. If the named one isn't there, say so (DAW closed? renamed?).
 - "Make 3 versions of the third melody": `get_instance("synth 14")` returns the test bin in the order the user
   sees it (`index` 1, 2, 3…) with full patches; base the variations on that patch and send them back.

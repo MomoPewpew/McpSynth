@@ -300,15 +300,18 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     per-knot correction. On the Salamander the "V" of the stretch is only A0; the curve wins by ear on the top
     octave (level, decay).
 
+34. **Patch checks (done):** mcpsynth/checks.py, from the DAW test of 2026-12-08 (granular from samples and live
+    input, Matched Glass, the piano, Piano Cloud all worked; the piano's Hammer knob did nothing because the
+    harmonics fit had saturated hardness, and Matched Glass peaked at 4x full scale behind loudness-matched demos).
+    macro_reach: each macro at 0 vs 1 on a C4 at velocity 0.7 (strike, body, tail windows x 12 bands) must move
+    some band 1.5 dB; velocity 0.3 is tried to tell a saturated target. levels: peak of a full-velocity chord and
+    16 repeated hits (random ranges reach their extremes) under 0.98, and a C4 at 0.8 above -32 LUFS when there's
+    3 dB of headroom. Warnings in send_to_instance, save_preset and the four match_* tools.
+
 ## Next (todo)
 
-- **Test by ear (user):** granular from samples and granular from live audio input are covered by automated
-  tests but haven't been tried in a DAW yet: play them, check routing, freeze and the knobs, then tune.
-- **Test in the DAW (user): the matched presets.** They were compared by ear against the recordings outside the
-  DAW (2026-12-08) and tuned. Matched Marble Machine and Matched Glass keep their Brightness and Length knobs;
-  Matched Salamander Piano is now the physical Grand re-tuned, with Hammer and Space knobs. Since v0.22.0 Matched
-  Glass varies per hit (round robins) and the piano has fitted key tracking. Still to do: play them in the plugin
-  across the keyboard and at different velocities, and try the knobs; also Piano Cloud (granular source, v0.21.0).
+- **Checks, later:** levels are checked at the macros' saved values only; maxed knobs can still clip (Matched
+  Glass did, +1.4 dBFS, fixed by hand).
 - **Partials, later:** layers that make several partials (a modal bar, a saw) follow only their strongest in
   match_partials (match_harmonics fits such layers' settings instead).
 - **Audio to patch, later:** (several notes at once: done as match_key_tracking; two-layer layouts tried on the

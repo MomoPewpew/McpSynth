@@ -143,6 +143,19 @@ def analyze_wav(path: str, include_image: bool = True) -> list:
     return out
 
 
+def _checked(r: dict) -> dict:
+    """Attach checks.check warnings (dead macros, clipping, far too quiet) to a fit result and its candidates."""
+    from . import checks
+    w = checks.check(r["patch"])
+    if w:
+        r["warnings"] = w
+    for c in r.get("report", {}).get("candidates", []) if isinstance(r.get("report"), dict) else []:
+        cw = checks.check(c["patch"])
+        if cw:
+            c["warnings"] = cw
+    return r
+
+
 @mcp.tool(structured_output=False)
 def match_audio(path: str, at_s: Optional[float] = None, time_s: float = 120.0,
                 layouts: Optional[list[str]] = None, name: Optional[str] = None) -> str:
@@ -195,6 +208,7 @@ def match_round_robins(patch: dict[str, Any], key: int, instrument: Optional[str
         r = roundrobin.fit(patch if isinstance(patch, dict) else p.model_dump(mode="json", exclude_none=True), hits,
                            int(key))
         r.update(roundrobin.demo_wavs(hits, r["patch"], int(key), studio.RENDERS, studio.slugify(name)))
+        _checked(r)
     except FileNotFoundError as e:
         return json.dumps({"ok": False, "errors": [f"no such file: {e.filename}"]})
     except ValueError as e:
@@ -234,6 +248,7 @@ def match_partials(patch: dict[str, Any], key: int, instrument: Optional[str] = 
         r = partials.fit(patch if isinstance(patch, dict) else p.model_dump(mode="json", exclude_none=True), hits,
                          int(key), add_missing=add_missing)
         r.update(roundrobin.demo_wavs(hits, r["patch"], int(key), studio.RENDERS, studio.slugify(name)))
+        _checked(r)
     except FileNotFoundError as e:
         return json.dumps({"ok": False, "errors": [f"no such file: {e.filename}"]})
     except ValueError as e:
@@ -291,6 +306,7 @@ def match_harmonics(patch: dict[str, Any], instrument: Optional[str] = None, key
             for i, c in enumerate(r["report"]["candidates"], 1):
                 c["wav"] = roundrobin.demo_wavs(hits, c["patch"], int(key), studio.RENDERS,
                                                 f"{studio.slugify(p.name)}-candidate{i}")["patch_wav"]
+        _checked(r)
     except FileNotFoundError as e:
         return json.dumps({"ok": False, "errors": [f"no such file: {e.filename}"]})
     except ValueError as e:
@@ -321,6 +337,7 @@ def match_key_tracking(patch: dict[str, Any], instrument: str, vel: float = 0.8,
         r = keytrack.fit(patch if isinstance(patch, dict) else p.model_dump(mode="json", exclude_none=True), notes,
                          vel=vel, shape="line" if shape == "line" else "curve")
         r.update(keytrack.demo_wavs(notes, r["patch"], studio.RENDERS, studio.slugify(p.name), vel=vel))
+        _checked(r)
     except ValueError as e:
         return _errors(e)
     return json.dumps({"ok": True, **r}, indent=1)
@@ -427,9 +444,17 @@ def save_preset(patch: dict[str, Any], name: Optional[str] = None, overwrite: bo
                 folder: Optional[str] = None) -> str:
     """Save a patch straight into the user's library (the plugin's left list). Normally the USER saves from the
     plugin's test bin; use this only when they ask you to save something directly. folder: optional library
-    folder, e.g. "stranger things" or "pads/dark" (created if missing)."""
+    folder, e.g. "stranger things" or "pads/dark" (created if missing). The result's `warnings` (if any) flag
+    macros that barely change the sound, clipping at the loudest playing, or a far too quiet patch: fix and
+    save again."""
+    from . import checks
     try:
-        return json.dumps({"ok": True, "path": studio.save_preset(patch, name, overwrite, folder)})
+        path = studio.save_preset(patch, name, overwrite, folder)
+        out = {"ok": True, "path": path}
+        w = checks.check(patch)
+        if w:
+            out["warnings"] = w
+        return json.dumps(out, indent=1)
     except (studio.PatchError, ValueError, FileExistsError) as e:
         return _errors(e)
 
@@ -463,9 +488,16 @@ def list_instances() -> str:
 def send_to_instance(instance: str, patches: list[dict[str, Any]], replace: bool = False) -> str:
     """Put patches in an instance's TEST BIN (right side of the plugin), where the user clicks to audition them live
     and saves the keepers. Validates every patch first (nothing is written if one is invalid). Patches are numbered
-    after the existing ones; replace=true clears the test bin first. Render and check them before sending."""
+    after the existing ones; replace=true clears the test bin first. Render and check them before sending. The
+    result's `warnings` (by patch name) flag macros that barely change the sound, clipping at the loudest playing
+    (loudness-matched previews hide it), or a far too quiet patch: fix those and send again."""
+    from . import checks
     try:
-        return json.dumps(instances.send_to_instance(instance, patches, replace), indent=1)
+        out = instances.send_to_instance(instance, patches, replace)
+        w = {pt.get("name", f"patch {i}"): cw for i, pt in enumerate(patches, 1) if (cw := checks.check(pt))}
+        if w and isinstance(out, dict):
+            out["warnings"] = w
+        return json.dumps(out, indent=1)
     except (studio.PatchError, ValueError) as e:
         return _errors(e)
     except Exception as e:  # pydantic ValidationError
