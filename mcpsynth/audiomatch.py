@@ -184,20 +184,54 @@ def _f0(mono: np.ndarray) -> float | None:
     return float((k + dk) * SR / nfft)
 
 
-def _harmonics(mono: np.ndarray, f0: float, at: int, K: int) -> np.ndarray:
-    """Amplitudes of harmonics 1..K in a window of ~6 periods (at least 30 ms) starting at sample `at`."""
+def _harmonics(mono: np.ndarray, f0: float, at: int, K: int, B: float = 0.0) -> np.ndarray:
+    """Amplitudes of partials 1..K in a window of ~6 periods (at least 30 ms) starting at sample `at`. A stiff
+    string's partials sit above k f0 (f_k = k f0 sqrt(1 + B k^2)); each is read at its stretched place, the
+    strongest of a few points around it (a piano's 16th partial is ~4% sharp: measured at 16 f0 it reads as nothing)."""
     win = int(max(6 * SR / f0, 0.03 * SR))
     seg = mono[at:at + win]
     if len(seg) < win:
         seg = np.pad(seg, (0, win - len(seg)))
     w = np.hanning(win)
+    sw = seg * w
     t = np.arange(win) / SR
     out = np.zeros(K)
     for k in range(1, K + 1):
-        if k * f0 > 0.45 * SR:
+        fk = k * f0 * math.sqrt(1 + B * k * k)
+        if fk > 0.45 * SR:
             break
-        out[k - 1] = abs(np.dot(seg * w, np.exp(-2j * np.pi * k * f0 * t))) * 2 / w.sum()
+        step = 0.25 * SR / win
+        out[k - 1] = max(abs(np.dot(sw, np.exp(-2j * np.pi * (fk + d * step) * t))) for d in (-2, -1, 0, 1, 2)) \
+            * 2 / w.sum()
     return out
+
+
+def _stretch(mono: np.ndarray, f0: float, at: int) -> float:
+    """B of f_k = k f0 sqrt(1 + B k^2), from the upper partials' peaks in ~0.5 s after the strike (0 when they
+    sit on the series)."""
+    seg = mono[at:at + int(0.5 * SR)]
+    if len(seg) < int(0.2 * SR):
+        return 0.0
+    n = 1 << int(math.ceil(math.log2(len(seg) * 4)))
+    S = np.abs(np.fft.rfft(seg * np.hanning(len(seg)), n))
+    f = np.fft.rfftfreq(n, 1 / SR)
+    Bs, ws = [], []
+    for k in range(5, 40):
+        if k * f0 * 1.1 > 0.45 * SR:
+            break
+        m = (f > k * f0 * 0.995) & (f < k * f0 * 1.08) & (f < (k + 0.5) * f0)
+        if not m.any():
+            continue
+        i = np.argmax(np.where(m, S, 0))
+        if S[i] < S.max() * 10 ** (-60 / 20) or not (S[i - 1] < S[i] > S[i + 1]):
+            continue
+        Bs.append(((f[i] / (k * f0)) ** 2 - 1) / k ** 2)
+        ws.append(S[i])
+    if len(Bs) < 3:
+        return 0.0
+    Bs = np.array(Bs)
+    B = float(np.median(Bs))
+    return B if B > 2e-5 and np.mean(np.abs(Bs - B) < max(0.5 * B, 2e-5)) >= 0.5 else 0.0
 
 
 def _modulation(mono: np.ndarray, f0: float, pitched: bool) -> tuple[float, float, float]:
@@ -376,7 +410,8 @@ def analyze_note(x: np.ndarray) -> Analysis:
     peaks = [float(ratio[i]) for i in order[:16]]
     # harmonic shape
     K = 64
-    H = _harmonics(mono, f0, a, K) if pitched else np.zeros(K)
+    Bst = _stretch(mono, f0, a) if pitched else 0.0
+    H = _harmonics(mono, f0, a, K, Bst) if pitched else np.zeros(K)
     hk = H[:16]
     ok = hk > hk.max() * 1e-3 if hk.max() > 0 else np.zeros(16, bool)
     ks = np.arange(1, 17)
@@ -431,7 +466,7 @@ def analyze_note(x: np.ndarray) -> Analysis:
             at = s0 + int(mt * SR)
             if at > n - int(0.03 * SR) and frames:
                 break
-            h = _harmonics(mono, f0, min(at, max(0, n - int(0.03 * SR))), K)
+            h = _harmonics(mono, f0, min(at, max(0, n - int(0.03 * SR))), K, Bst)
             if h.max() > 0:
                 frames.append((h / h.max()).round(4).tolist())
     side = ((x[0] - x[1]) ** 2).mean()
@@ -445,6 +480,7 @@ def analyze_note(x: np.ndarray) -> Analysis:
             k = np.where(k < 1, 1, k)
             Bs = [((p / kk) ** 2 - 1) / kk ** 2 for p, kk in zip(hs, k) if p > kk]
             B = float(np.median(Bs)) if Bs else 0.0
+    B = B or Bst
     trem_hz, trem_db, beat_c = _modulation(mono, f0, pitched)
     return Analysis(pitched=pitched, f0=float(f0), midi=midi, cents=float(cents), dur_s=dur, held_s=float(held),
                     attack_s=float(attack), decaying=decaying, decay_s=float(decay_s), sustain=float(sustain),
