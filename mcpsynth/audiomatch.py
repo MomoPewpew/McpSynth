@@ -706,6 +706,8 @@ SCAN = {"subtractive": ("cutoff", "fenv"), "wavetable": ("sweep", "cutoff"), "fm
         "physical": ("brightness", "ring"), "noise": ("cutoff", "fenv")}
 """Per layout, the two parameters a coarse grid tries before the search (what most changes the tone)."""
 MIN_GENS = 10
+POP_TOTAL = 32
+"""After the halving, the survivors' populations add up to about this many renders per round."""
 
 
 def _init_worker(target: Target, a: Analysis):
@@ -915,9 +917,10 @@ def search(x: np.ndarray, time_s: float = 120.0, layouts=LAYOUTS, seed: int = 0,
             want = max(1, math.ceil(len(vs) / 2 ** stage))
             if len(alive) > want and rounds >= MIN_GENS * (1 + stage):
                 alive = sorted(alive, key=lambda k: states[k].best[0])[:want]
-                # fewer variants: bigger populations keep every worker busy
+                # fewer variants: bigger populations keep the workers busy (a fixed size, not the core count,
+                # so a run is the same on any machine)
                 for k in alive:
-                    lam = max(4 + int(3 * math.log(states[k].d)), (2 * _workers()) // len(alive))
+                    lam = max(4 + int(3 * math.log(states[k].d)), POP_TOTAL // len(alive))
                     if lam > states[k].lam:
                         states[k].set_lam(lam)
             if el >= time_s:

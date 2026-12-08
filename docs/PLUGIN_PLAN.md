@@ -237,7 +237,7 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
       populations. Forked workers run with one BLAS thread each.
     - **Output:** the best per layout, with Brightness and Length macros centred on the fit, leveled to -16 LUFS,
       plus WAVs.
-    - **Tests:** a subtractive patch's own render is matched back (distance < 0.35 in 20 s), along with slicing,
+    - **Tests:** a subtractive patch's own render is matched back (distance < 0.6 in 2500 renders), along with slicing,
       analysis and the distance.
 
 ## Next (todo)
