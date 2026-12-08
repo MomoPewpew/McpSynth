@@ -60,6 +60,21 @@ When the user wants "this sound" from an audio file, run `match_audio(path)` rat
   - Reverb in the recording is heard as a long tail.
   - Very complex sources (a full mix, several voices at once) don't match well.
 
+### Round robins from recordings (`match_round_robins`)
+
+Real instruments never play a note the same way twice. `match_round_robins(patch, key, instrument=...)` (a sampler
+instrument's round robins at that key; or `paths=[...]` of WAVs with repeated hits) measures each hit (level,
+pitch, brightness, decay), finds the independent ways they differ (often just one: a harder hit is louder,
+rings longer and is darker or brighter), and gives the patch one per-note random source per way
+(`note_random`, `note_random2`, `note_random3`) on the parameters that produce it. It works out which parameters
+those are by rendering the patch with small nudges, subtracts what the patch already varies by itself (free LFOs,
+noise), and checks the result with 16 rendered notes. The report gives the spreads (recorded, before, after); a
+measure in `not_reached` has no parameter in the patch to drive it (e.g. brightness without a filter on a modal
+bar: add one if it matters). Play `recording_wav` and `patch_wav` (8 repeated hits each) to the user. Feed it one
+velocity layer: hits at different strengths count as variation. Example: Glasses of Water, key 80 → Matched
+Glass: ±4.9 dB level with ±0.6 octave of ring time on one source, a quieter second source on level (the user
+heard the hits vary like the recording's with an earlier version of the fit).
+
 ### Working with the plugin in the user's DAW
 
 The user runs McpSynth plugin instances in their DAW, each with a name shown in its header ("synth 13").
@@ -378,7 +393,8 @@ also makes `smooth_random` differ per note: organic). The jumps of `square`, `sa
 
 ### Modulation
 Sources: `lfo1`..`lfo4` (bipolar -1..1), `amp_env`, `env1`, `env2` (0..1), `velocity` (0..1),
-`key` (octaves from C4, bipolar), `note_random` (fixed random -1..1 per note: per-note variation),
+`key` (octaves from C4, bipolar), `note_random` (fixed random -1..1 per note: per-note variation; `note_random2`
+and `note_random3` are drawn independently, for things that should vary separately, e.g. level and pitch),
 `macro1`..`macro4` (the knob positions, 0..1; see Macros), `mod_wheel`, `aftertouch` and `slide` (the player's
 keyboard, 0..1; `aftertouch` and `slide` are per note on MPE controllers; see Performance controls),
 `release_velocity` (how fast the key came up: -1 slow .. +1 fast, 0 while held and on keyboards that don't measure

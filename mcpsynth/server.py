@@ -168,6 +168,40 @@ def match_audio(path: str, at_s: Optional[float] = None, time_s: float = 120.0,
 
 
 @mcp.tool(structured_output=False)
+def match_round_robins(patch: dict[str, Any], key: int, instrument: Optional[str] = None,
+                       paths: Optional[list[str]] = None, vel: float = 1.0, name: str = "match") -> str:
+    """Synthesis round robins: make a patch vary from note to note the way recorded hits of one note vary. The hits
+    come from a sampler instrument in the store (its zones that play `key` at velocity `vel`: its round robins), or
+    from WAV files (`paths`; a file may hold several hits in a row). Each hit is measured (level, pitch, brightness,
+    decay); their differences are split into independent directions (often one: a harder hit is louder, longer and
+    brighter or darker), each driven by its own per-note random source (note_random, note_random2, note_random3)
+    on the patch parameters that move those measures (found by rendering the patch with small nudges). The spread
+    the patch already has (free LFOs, noise) is taken off first. Returns the patch with the routes added, the routes,
+    the spreads (recorded, patch before, patch after: std in dB, cents, octaves, octaves), and two WAVs of 8 repeated
+    hits (recording, patch) to play to the user. Use one velocity layer: hits played at different strengths count
+    as variation too. Needs a free macro slot (it measures with a temporary macro)."""
+    from . import roundrobin
+    try:
+        p = studio.parse_patch(patch)
+    except studio.PatchError as e:
+        return json.dumps({"ok": False, "errors": e.errors})
+    if (instrument is None) == (not paths):
+        return json.dumps({"ok": False, "errors": ["give either instrument (with key) or paths"]})
+    try:
+        hits = roundrobin.instrument_hits(instrument, int(key), vel) if instrument else roundrobin.file_hits(paths)
+        if len(hits) < 3:
+            return json.dumps({"ok": False, "errors": [f"found {len(hits)} hits; round robins need at least 3"]})
+        r = roundrobin.fit(patch if isinstance(patch, dict) else p.model_dump(mode="json", exclude_none=True), hits,
+                           int(key))
+        r.update(roundrobin.demo_wavs(hits, r["patch"], int(key), studio.RENDERS, studio.slugify(name)))
+    except FileNotFoundError as e:
+        return json.dumps({"ok": False, "errors": [f"no such file: {e.filename}"]})
+    except ValueError as e:
+        return _errors(e)
+    return json.dumps({"ok": True, **r}, indent=1)
+
+
+@mcp.tool(structured_output=False)
 def import_wavetable(path: str, name: str, frame_size: int = 2048, max_frames: int = 8) -> str:
     """Turn a WAV into a wavetable for a patch: returns {"name", "data"} to put in the patch's "wavetables" list;
     oscillators then use it with table: "<name>" (wavetable or granular; position morphs through its frames).

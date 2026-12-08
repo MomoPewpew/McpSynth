@@ -330,7 +330,7 @@ class Macro(Strict):
 
 ENV_NAMES = ("amp_env", "env1", "env2")
 ENV_TIME_PARAMS = ("attack", "decay", "release")
-MOD_SOURCES_STATIC = ("amp_env", "env1", "env2", "velocity", "key", "note_random", "mod_wheel", "aftertouch", "slide",
+MOD_SOURCES_STATIC = ("amp_env", "env1", "env2", "velocity", "key", "note_random", "note_random2", "note_random3", "mod_wheel", "aftertouch", "slide",
                       "release_velocity")
 GLOBAL_CONTROLLERS = ("mod_wheel", "aftertouch", "slide")
 
@@ -387,7 +387,7 @@ FX_TARGETS = {
 
 
 class Mod(Strict):
-    source: str = Field(..., description="lfo1..lfo4, macro1..macro4, amp_env, env1, env2, velocity, key, note_random, mod_wheel, aftertouch (pressure: per note with MPE or poly aftertouch), slide (MPE's forward/back finger slide, CC74), release_velocity (how fast the key came up: -1 slow .. +1 fast, 0 while held)")
+    source: str = Field(..., description="lfo1..lfo4, macro1..macro4, amp_env, env1, env2, velocity, key, note_random (and note_random2, note_random3: drawn independently, for parameters that vary separately), mod_wheel, aftertouch (pressure: per note with MPE or poly aftertouch), slide (MPE's forward/back finger slide, CC74), release_velocity (how fast the key came up: -1 slow .. +1 fast, 0 while held)")
     target: str = Field(..., description="e.g. filter1.cutoff, osc2.position, pitch, amp.level")
     amount: float = Field(..., ge=-96, le=96, description="In the target's mod unit (see TARGET_UNITS).")
     quantize: bool = Field(False, description="Round this route's contribution to whole target units (e.g. pitch steps in semitones).")

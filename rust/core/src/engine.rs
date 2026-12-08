@@ -35,7 +35,8 @@ const S_WHEEL: usize = S_MACRO + MAX_MACROS;
 const S_AT: usize = S_WHEEL + 1;
 const S_SLIDE: usize = S_AT + 1;
 const S_RELV: usize = S_SLIDE + 1;
-const N_SRC: usize = S_RELV + 1;
+const S_RAND2: usize = S_RELV + 1; // note_random2, note_random3: drawn independently of note_random
+const N_SRC: usize = S_RAND2 + 2;
 /// voice-end reports kept for the host (polyphonic modulation) between drains
 const MAX_ENDED: usize = 64;
 /// constant 1: the `via` of routes that have none
@@ -1296,6 +1297,8 @@ fn parse_source(s: &str) -> Option<usize> {
         "velocity" => S_VEL,
         "key" => S_KEY,
         "note_random" => S_RAND,
+        "note_random2" => S_RAND2,
+        "note_random3" => S_RAND2 + 1,
         "mod_wheel" => S_WHEEL,
         "aftertouch" => S_AT,
         "slide" => S_SLIDE,
@@ -2033,7 +2036,7 @@ struct Voice {
     vel: f64,
     /// ordinal of the note-on that started the current segment (keys note_random and retriggered LFOs)
     ord: u64,
-    note_rand: f64,
+    note_rand: [f64; 3],
     /// samples since the voice started
     t: u64,
     /// current key-down segment: start, key-up (both voice samples)
@@ -2093,7 +2096,7 @@ impl Default for Voice {
             note: 0,
             vel: 0.0,
             ord: 0,
-            note_rand: 0.0,
+            note_rand: [0.0; 3],
             t: 0,
             seg_on: 0,
             off: None,
@@ -2583,7 +2586,7 @@ impl Synth {
             note,
             vel,
             ord,
-            note_rand: hash_uniform(p.patch.seed, TAG_NOTE_RANDOM, ord, 0),
+            note_rand: std::array::from_fn(|j| hash_uniform(p.patch.seed, TAG_NOTE_RANDOM, ord, j as i64)),
             age: self.age_counter,
             pitch: p.key_pitch[note as usize & 127],
             target: p.key_pitch[note as usize & 127],
@@ -3012,7 +3015,7 @@ impl Synth {
             v.seg_on = v.t;
             v.vel = vel;
             v.ord = ord;
-            v.note_rand = hash_uniform(seed, TAG_NOTE_RANDOM, ord, 0);
+            v.note_rand = std::array::from_fn(|j| hash_uniform(seed, TAG_NOTE_RANDOM, ord, j as i64));
         }
         v.off = None;
         v.kill_at = None;
@@ -3238,7 +3241,9 @@ impl Synth {
                 src[S_ONE] = 1.0;
                 src[S_VEL] = v.vel;
                 src[S_KEY] = (pitch - 60.0) / 12.0;
-                src[S_RAND] = v.note_rand;
+                src[S_RAND] = v.note_rand[0];
+                src[S_RAND2] = v.note_rand[1];
+                src[S_RAND2 + 1] = v.note_rand[2];
                 src[S_MACRO..S_MACRO + MAX_MACROS].copy_from_slice(&mcur);
                 if v.poly {
                     // polyphonic modulation: this voice's knobs sit off the shared ones

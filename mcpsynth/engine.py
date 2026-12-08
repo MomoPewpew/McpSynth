@@ -656,11 +656,14 @@ def render_voice(patch: Patch, plan: VoicePlan, vi: int, global_lfos: list, bpm:
         on_idx[on:] = on
     t_on = (np.arange(n) - on_idx) / SR
 
-    seg_rand = [float(hash_uniform(patch.seed, TAG_NOTE_RANDOM, int(plan.note_ord[on]), 0)[0]) for on, _ in segs]
+    seg_rand = [[float(v) for v in hash_uniform(patch.seed, TAG_NOTE_RANDOM, int(plan.note_ord[on]), np.arange(3))]
+                for on, _ in segs]
     sources: dict = {
         "velocity": plan.vel,
         "key": (plan.pitch - 60) / 12,
-        "note_random": _step(n, segs, seg_rand),
+        "note_random": _step(n, segs, [r[0] for r in seg_rand]),
+        "note_random2": _step(n, segs, [r[1] for r in seg_rand]),
+        "note_random3": _step(n, segs, [r[2] for r in seg_rand]),
         **patch.macro_values(),
         "mod_wheel": ctl.mod_wheel if ctl else 0.0,
         "aftertouch": ctl.aftertouch if ctl else 0.0,

@@ -248,6 +248,14 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     granular can't have a source). Python engine.source_recording / Rust engine.rs source_recording; golden cases
     granular_source_pluck and granular_source_fx. Share checks look inside the source.
 
+28. **Synthesis round robins (done, experimental):** sources `note_random2`, `note_random3` (independent draws,
+    hash index 1 and 2 of TAG_NOTE_RANDOM), and MCP tool `match_round_robins` (mcpsynth/roundrobin.py): per-hit
+    level, pitch, brightness (centroid, 0.2 s) and decay (energy centre in time over 1.5 s: a fitted decay time
+    jumps between layers); principal directions in just-noticeable units, minus the patch's own spread; a
+    Jacobian of candidate targets from nudged renders (bounded ranges, each target in the role it moves most);
+    bounded least squares per direction; one correction from a 16-note check. Not yet: spectral detail per hit
+    (partial levels), attack timing.
+
 ## Next (todo)
 
 - **Test by ear (user):** granular from samples and granular from live audio input are covered by automated
@@ -256,10 +264,6 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
   DAW (2026-12-08) and tuned. Matched Marble Machine and Matched Glass keep their Brightness and Length knobs;
   Matched Salamander Piano is now the physical Grand re-tuned, with Hammer and Space knobs. Still to do: play
   them in the plugin across the keyboard and at different velocities, and try the knobs.
-- **Synthesis round robins (experiment):** any patch parameter can carry a random range, drawn fresh per note
-  (like a sampler's round robins, but for synth parameters). Then analyse a recording's round-robin samples of
-  one note to find which properties really vary between hits (brightness, decay, pitch, attack, partial levels)
-  and by how much, and set those ranges automatically (a match_audio extension).
 - **Audio to patch, later:** fit several notes at once (key tracking of brightness and decay); two-layer layouts
   (e.g. a physical body plus a noise transient); reverb in the recording estimated and added as an effect. On
   the Salamander piano (best 0.92) the gap is energy between and below the partials (hammer and soundboard,
