@@ -309,7 +309,10 @@ def play(paths: str | list[str], gap_s: float = 0.6, wait: bool = False) -> str:
         return "done"
     threading.Thread(target=run, daemon=True).start()
     def dur(p):
-        sr, data = wavfile.read(p, mmap=True)
+        try:
+            sr, data = wavfile.read(p, mmap=True)
+        except ValueError:  # 24-bit files can't be memory-mapped
+            sr, data = wavfile.read(p)
         return len(data) / sr
 
     total = sum(dur(p) for p in paths)

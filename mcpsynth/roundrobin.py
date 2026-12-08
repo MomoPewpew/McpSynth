@@ -290,7 +290,7 @@ def demo_wavs(hits: list[np.ndarray], patch: dict, key: int, out_dir, name: str,
     from pathlib import Path
 
     from .analysis import loudness_lufs
-    from .samples import write_wav_bytes
+    from scipy.io import wavfile
     from .schema import Note, Patch
     from .studio import _render_fast
     out_dir = Path(out_dir)
@@ -307,6 +307,6 @@ def demo_wavs(hits: list[np.ndarray], patch: dict, key: int, out_dir, name: str,
     for tag, y in (("recording", rec), ("patch", syn)):
         y = y * 10 ** ((-20 - loudness_lufs(y, SR)) / 20)
         p = out_dir / f"rr-{name}-{tag}.wav"
-        p.write_bytes(write_wav_bytes(y, SR, 24))
+        wavfile.write(p, SR, y.T.astype(np.float32))
         paths[f"{tag}_wav"] = str(p)
     return paths
