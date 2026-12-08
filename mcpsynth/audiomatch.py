@@ -1,0 +1,1033 @@
+"""Audio to patch: build a patch that sounds like a recorded note.
+
+1. Slice: find the notes in the recording (onsets) and take the clearest one, or the one at a given time.
+2. Analyse it: pitch, harmonic spectrum over time, inharmonicity, noise share, loudness and brightness curves,
+   vibrato, stereo width. The analysis picks which layouts can make the sound and where each one starts.
+3. Refine: a small CMA-ES per layout variant moves the handful of parameters that matter, scored by a perceptual
+   distance (multi-resolution log-mel spectrograms, the loudness curve and the long-term spectrum, with level
+   normalised away). Variants race under successive halving within a time budget, rendering in parallel.
+4. Return the best few as ordinary patches, each with two macros (Brightness, Length) centred on the fit.
+
+Layouts: subtractive (VA through a filter with an envelope), wavetable (a table built from the recording's own
+harmonics, swept by an envelope), fm (2 operators with an index envelope), physical (plucked / struck strings and
+modal bars, bells, plates) and noise (filtered noise, for unpitched sounds). Each can add a noise layer.
+"""
+from __future__ import annotations
+
+import math
+import multiprocessing
+import os
+import time
+from concurrent.futures import ProcessPoolExecutor
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from fractions import Fraction
+from pathlib import Path
+
+import numpy as np
+from scipy import signal
+
+from . import engine
+from .schema import Note, Patch
+
+SR = engine.SR
+MAX_NOTE_S = 4.0
+"""Longest stretch of a note that is matched (a long tail adds render time and little information)."""
+PREROLL_S = 0.005
+LAYOUTS = ("subtractive", "wavetable", "fm", "physical", "noise")
+HOP = 480  # 10 ms analysis frames at 48 kHz
+
+
+# ---------------------------------------------------------------- loading and slicing
+
+def load_audio(path) -> np.ndarray:
+    """Any file the sample importer reads, as stereo float64 at the engine's rate."""
+    from .samples import _decode_any
+    w = _decode_any(Path(path))
+    x = np.asarray(w.data, dtype=np.float64)
+    if x.shape[0] == 1:
+        x = np.vstack([x, x])
+    if int(round(w.sr)) != SR:
+        fr = Fraction(SR, int(round(w.sr))).limit_denominator(1000)
+        x = signal.resample_poly(x, fr.numerator, fr.denominator, axis=1)
+    return x
+
+
+def _db(p, floor=-200.0):
+    return np.maximum(10 * np.log10(np.maximum(p, 1e-30)), floor)
+
+
+def _frames_db(mono: np.ndarray, hop: int = HOP) -> np.ndarray:
+    n = len(mono) // hop
+    if n == 0:
+        return np.array([-200.0])
+    return _db(np.mean(mono[:n * hop].reshape(n, hop) ** 2, axis=1))
+
+
+def onsets(mono: np.ndarray) -> list[int]:
+    """Note starts (samples): spectral flux peaks above an adaptive threshold, at least 80 ms apart, plus the
+    first sound."""
+    nfft, hop = 1024, 256
+    if len(mono) < nfft:
+        return [0]
+    _, _, Z = signal.stft(mono, SR, nperseg=nfft, noverlap=nfft - hop, boundary=None, padded=False)
+    L = np.log1p(1000 * np.abs(Z))
+    flux = np.maximum(np.diff(L, axis=1), 0).sum(axis=0)
+    flux = np.concatenate([[0.0], flux])
+    lvl = _db(np.mean(np.abs(Z) ** 2, axis=0))
+    med = signal.medfilt(flux, 2 * int(0.25 * SR / hop) + 1)
+    mad = np.median(np.abs(flux - np.median(flux))) + 1e-9
+    thr = med + 3 * mad + 0.05 * flux.max()
+    loud = lvl > lvl.max() - 45
+    peaks, _ = signal.find_peaks(np.where(loud, flux, 0), height=thr, distance=max(1, int(0.08 * SR / hop)))
+    out = [int(p * hop) for p in peaks]
+    first = int(np.argmax(np.abs(mono) > 0.02 * np.abs(mono).max())) if np.abs(mono).max() > 0 else 0
+    if not out or out[0] - first > int(0.05 * SR):
+        out.insert(0, first)
+    return sorted(set(out))
+
+
+def _periodicity(x: np.ndarray) -> float:
+    """0..1: how strongly the segment repeats at one period (normalised autocorrelation peak, 40-2000 Hz)."""
+    if len(x) < 2048:
+        return 0.0
+    x = x - x.mean()
+    n = len(x)
+    f = np.fft.rfft(x, 2 * n)
+    ac = np.fft.irfft(np.abs(f) ** 2)[:n]
+    if ac[0] <= 0:
+        return 0.0
+    ac = ac / ac[0]
+    lo, hi = int(SR / 2000), min(int(SR / 40), n - 1)
+    return float(max(0.0, ac[lo:hi].max())) if hi > lo else 0.0
+
+
+def find_notes(x: np.ndarray) -> list[dict]:
+    """The notes in a recording: [{"start", "end" (samples), "peak_db", "clarity", "score"}], in time order."""
+    mono = x.mean(axis=0)
+    starts = onsets(mono)
+    lv = _frames_db(mono)
+    top = lv.max()
+    out = []
+    for i, s in enumerate(starts):
+        nxt = starts[i + 1] if i + 1 < len(starts) else len(mono)
+        f0, f1 = s // HOP, max(s // HOP + 1, nxt // HOP)
+        seg = lv[f0:f1]
+        if not len(seg):
+            continue
+        pk = seg.max()
+        if pk < top - 35:
+            continue
+        above = np.nonzero(seg > pk - 50)[0]
+        end = min(nxt, s + int((above[-1] + 1) * HOP))
+        if end - s < int(0.06 * SR):
+            continue
+        a = s + int(0.03 * SR)
+        clarity = _periodicity(mono[a:a + int(0.12 * SR)])
+        dur = (end - s) / SR
+        out.append({"start": s, "end": end, "peak_db": round(float(pk - top), 1), "clarity": round(clarity, 3),
+                    "score": clarity * min(dur, 2.0) * 10 ** ((pk - top) / 40)})
+    return out
+
+
+def pick_note(x: np.ndarray, at_s: float | None = None) -> tuple[np.ndarray, dict, list[dict]]:
+    """The note to match: the one sounding at at_s, else the clearest. Returns (audio from just before its onset,
+    at most MAX_NOTE_S, the note, all notes)."""
+    ns = find_notes(x)
+    if not ns:
+        raise ValueError("no note found in the recording (too quiet or too short)")
+    if at_s is not None:
+        t = int(at_s * SR)
+        inside = [n for n in ns if n["start"] <= t < n["end"]]
+        nt = inside[0] if inside else min(ns, key=lambda n: abs(n["start"] - t))
+    else:
+        nt = max(ns, key=lambda n: n["score"])
+    s = max(0, nt["start"] - int(PREROLL_S * SR))
+    e = min(nt["end"], s + int(MAX_NOTE_S * SR))
+    return x[:, s:e], nt, ns
+
+
+# ---------------------------------------------------------------- analysis
+
+def _f0(mono: np.ndarray) -> float | None:
+    """Harmonic product spectrum with an octave check (as samples.estimate_root); None when there's no clear pitch."""
+    if len(mono) < int(0.06 * SR):
+        return None
+    nfft = 1 << 18
+    sp = np.abs(np.fft.rfft(mono * np.hanning(len(mono)), nfft))
+    fr = np.fft.rfftfreq(nfft, 1 / SR)
+    lo, hi = np.searchsorted(fr, 25.0), np.searchsorted(fr, 4200.0)
+    hps = np.log(sp[lo:hi] + 1e-12).copy()
+    for h in (2, 3, 4):
+        idx = np.arange(lo, hi) * h
+        hps += np.log(np.where(idx < len(sp), sp[np.minimum(idx, len(sp) - 1)], 1e-12) + 1e-12)
+    k = lo + int(np.argmax(hps))
+    band = lambda c: sp[max(c - 3, 0):c + 4].max()  # noqa: E731
+    while 2 * k < hi and band(k) < 0.1 * band(2 * k):
+        k = 2 * k - 3 + int(np.argmax(sp[2 * k - 3:2 * k + 4]))
+    if sp[k] < 8 * np.median(sp[lo:hi]):
+        # no harmonic series (a bell, a bar): the lowest strong peak is the note heard
+        pk, _ = signal.find_peaks(sp[lo:hi], height=sp[lo:hi].max() * 0.1, distance=8)
+        if not len(pk) or sp[lo + pk[0]] < 8 * np.median(sp[lo:hi]):
+            return None
+        k = lo + int(pk[0])
+    # a strong, narrow peak below it is the note heard (a struck glass or bar: its partials aren't a series)
+    seg = sp[lo:k - max(3, k // 20)]
+    if len(seg) > 8:
+        floor = np.median(sp[lo:hi])
+        pk, _ = signal.find_peaks(seg, height=max(sp[k] * 0.1, 30 * floor), prominence=seg.max() * 0.5, distance=8)
+        pk = [q for q in pk if fr[lo + q] > 40]
+        if pk:
+            k = lo + int(pk[0])
+    y0, y1, y2 = np.log(sp[k - 1:k + 2] + 1e-12)
+    dk = 0.5 * (y0 - y2) / (y0 - 2 * y1 + y2) if y0 - 2 * y1 + y2 != 0 else 0.0
+    return float((k + dk) * SR / nfft)
+
+
+def _harmonics(mono: np.ndarray, f0: float, at: int, K: int) -> np.ndarray:
+    """Amplitudes of harmonics 1..K in a window of ~6 periods (at least 30 ms) starting at sample `at`."""
+    win = int(max(6 * SR / f0, 0.03 * SR))
+    seg = mono[at:at + win]
+    if len(seg) < win:
+        seg = np.pad(seg, (0, win - len(seg)))
+    w = np.hanning(win)
+    t = np.arange(win) / SR
+    out = np.zeros(K)
+    for k in range(1, K + 1):
+        if k * f0 > 0.45 * SR:
+            break
+        out[k - 1] = abs(np.dot(seg * w, np.exp(-2j * np.pi * k * f0 * t))) * 2 / w.sum()
+    return out
+
+
+@dataclass
+class Analysis:
+    pitched: bool
+    f0: float
+    midi: int
+    cents: float
+    dur_s: float
+    held_s: float            # how long to hold the key in a render
+    attack_s: float
+    decaying: bool
+    decay_s: float           # time to fall 40 dB from the peak (decaying sounds)
+    sustain: float           # linear, relative to the peak (sustained sounds)
+    release_s: float
+    harmonic_slope: float    # dB per octave of harmonic number
+    odd_even_db: float       # even harmonics below odd ones
+    inharmonic: float        # 0..1: energy in strong peaks off the harmonic series
+    noise: float             # 0..1: energy outside strong peaks
+    centroid_hz: float       # body of the sound
+    centroid_drop_oct: float # attack brighter than the body by this much
+    vibrato_cents: float
+    vibrato_hz: float
+    width: float             # side / mid energy
+    early_db: float          # a fast first decay stage drops this far before the long one (0 = one stage)
+    early_s: float           # and lasts this long (to -40 dB of its own)
+    stiffness_B: float
+    frames: list = field(default_factory=list)  # wavetable frames: harmonic amplitudes over time
+    peaks: list = field(default_factory=list)   # strongest spectral peaks as ratios to f0
+
+    def summary(self) -> dict:
+        d = {k: (round(v, 4) if isinstance(v, float) else v) for k, v in self.__dict__.items()
+             if k not in ("frames", "peaks")}
+        d["peaks"] = [round(p, 3) for p in self.peaks[:8]]
+        return d
+
+
+def analyze_note(x: np.ndarray) -> Analysis:
+    mono = x.mean(axis=0)
+    n = len(mono)
+    lv = _frames_db(mono)
+    pk_i = int(np.argmax(lv))
+    pk = lv[pk_i]
+    rel = lv - pk
+    t = (np.arange(len(lv)) + 0.5) * HOP / SR
+    start_i = int(np.argmax(rel > -30))
+    attack = max(0.0005, t[pk_i] - t[start_i])
+    above = np.nonzero(rel > -50)[0]
+    end_i = int(above[-1]) if len(above) else len(lv) - 1
+    dur = n / SR
+    # sustained or decaying: the level through the middle of the sound against its peak
+    body = rel[pk_i:end_i + 1]
+    drop40 = np.nonzero(body < -40)[0]
+    slope = np.polyfit(t[pk_i:end_i + 1], body, 1)[0] if len(body) > 4 else 0.0
+    # the middle half of the part above -30 dB (a release tail after a held note doesn't count as decay)
+    loud = np.nonzero(body > -30)[0]
+    span = body[:loud[-1] + 1] if len(loud) else body
+    mid = span[len(span) // 4: max(len(span) // 4 + 2, 3 * len(span) // 4)]
+    mid_t = np.arange(len(mid)) * HOP / SR
+    mid_slope = np.polyfit(mid_t, mid, 1)[0] if len(mid) > 3 else slope
+    decaying = bool(mid_slope < -8 or np.median(mid) < -20 or (mid[0] - mid[-1]) > 4)
+    early_db, early_s = 0.0, 0.1
+    if decaying:
+        decay_s = (drop40[0] * HOP / SR) if len(drop40) else max(0.05, 40.0 / max(-slope, 1.0))
+        # two stages (a piano: a fast drop, then a long ring): the later decay as a line in dB, back to the peak
+        tail_part = np.arange(len(body) // 2, len(body))
+        tail_part = tail_part[body[tail_part] > -50]
+        if len(tail_part) > 8 and len(body) * HOP / SR > 0.5:
+            sl, ic = np.polyfit(tail_part * HOP / SR, body[tail_part], 1)
+            if sl < -0.5 and ic < -4:
+                early_db = float(max(ic, -40.0))
+                decay_s = float(min(40.0 / -sl, 30.0))
+                above_line = np.nonzero(body - (ic + sl * np.arange(len(body)) * HOP / SR) < 3)[0]
+                early_s = float(max(0.02, (above_line[0] if len(above_line) else 10) * HOP / SR * 2))
+        sustain = 0.0
+        held = dur
+        release = 0.3
+    else:
+        sus_db = float(np.median(mid))
+        sustain = float(10 ** (sus_db / 20))
+        after_pk = np.nonzero(body < sus_db + 1.5)[0]
+        decay_s = max(0.01, (after_pk[0] * HOP / SR) if len(after_pk) else 0.1)
+        last = np.nonzero(body >= sus_db - 2)[0]
+        off_i = pk_i + (int(last[-1]) if len(last) else len(body) - 1)
+        tail = np.nonzero(rel[off_i:] < sus_db - 40)[0]
+        release = max(0.01, (tail[0] * HOP / SR) if len(tail) else (end_i - off_i) * HOP / SR)
+        held = max(0.05, (off_i + 1 - start_i) * HOP / SR)
+    # steady window for pitch and spectrum
+    a = min(int((t[pk_i] + 0.03) * SR), max(0, n - int(0.1 * SR)))
+    steady = mono[a:a + int(min(0.6, max(0.1, dur - a / SR)) * SR)]
+    f0 = _f0(steady)
+    pitched = f0 is not None and _periodicity(steady[:int(0.12 * SR)]) > 0.35
+    if not pitched:
+        f0 = 261.63
+    midi_f = 69 + 12 * math.log2(f0 / 440)
+    midi = int(round(midi_f))
+    cents = (midi_f - midi) * 100
+    # long-term spectrum of the steady part: harmonicity, peaks, noise
+    nfft = 1 << 16
+    seg = steady * np.hanning(len(steady))
+    P = np.abs(np.fft.rfft(seg, nfft)) ** 2
+    fr = np.fft.rfftfreq(nfft, 1 / SR)
+    m = fr > 0.5 * f0
+    smooth = signal.medfilt(np.log(P + 1e-30), 63)
+    strong = (np.log(P + 1e-30) > smooth + math.log(10 ** 2)) & m  # 20 dB over the local floor
+    pk_idx, _ = signal.find_peaks(np.where(strong, P, 0))
+    tot = P[m].sum() + 1e-30
+    in_peaks = sum(P[max(i - 3, 0):i + 4].sum() for i in pk_idx)
+    ratio = fr[pk_idx] / f0
+    # off the series: further from k f0 than a stiff string's stretch allows
+    tol = np.maximum(np.maximum(0.03, 0.012 * np.round(ratio)), 3 * SR / nfft / f0) if len(pk_idx) else 0.0
+    near = np.abs(ratio - np.round(ratio)) < tol if len(pk_idx) else np.array([], bool)
+    off_harm = sum(P[max(i - 3, 0):i + 4].sum() for i, ok in zip(pk_idx, near) if not ok)
+    inharm = float(off_harm / max(in_peaks, 1e-30)) if len(pk_idx) else 0.0
+    if len(pk_idx):
+        # also by count: a strong fundamental shouldn't hide that the next partials are off the series
+        top = np.argsort(P[pk_idx])[::-1][:6]
+        top = [i for i in top if P[pk_idx[i]] > P[pk_idx].max() * 1e-4]
+        inharm = max(inharm, float(np.mean([not near[i] for i in top])))
+    noise = float(max(0.0, 1 - in_peaks / tot))
+    order = np.argsort(P[pk_idx])[::-1] if len(pk_idx) else []
+    peaks = [float(ratio[i]) for i in order[:16]]
+    # harmonic shape
+    K = 64
+    H = _harmonics(mono, f0, a, K) if pitched else np.zeros(K)
+    hk = H[:16]
+    ok = hk > hk.max() * 1e-3 if hk.max() > 0 else np.zeros(16, bool)
+    ks = np.arange(1, 17)
+    hslope = float(np.polyfit(np.log2(ks[ok]), 20 * np.log10(hk[ok]), 1)[0]) if ok.sum() >= 3 else -6.0
+    odd = (H[0:16:2] ** 2).sum()
+    even = (H[1:16:2] ** 2).sum()
+    odd_even = float(10 * math.log10((odd + 1e-30) / (even + 1e-30)))
+    # brightness over time (spectral centroid)
+    def centroid(s):
+        if len(s) < 256:
+            return float(f0)
+        sp = np.abs(np.fft.rfft(s * np.hanning(len(s)))) ** 2
+        f = np.fft.rfftfreq(len(s), 1 / SR)
+        return float((sp * f).sum() / (sp.sum() + 1e-30))
+    c_att = centroid(mono[start_i * HOP:start_i * HOP + int(0.05 * SR)])
+    c_body = centroid(steady)
+    drop = math.log2(max(c_att, 1.0) / max(c_body, 1.0))
+    # vibrato: pitch track by autocorrelation in 40 ms windows
+    vib_c, vib_hz = 0.0, 0.0
+    if pitched and len(steady) > int(0.4 * SR):
+        w = int(0.04 * SR)
+        hop = int(0.01 * SR)
+        lag0 = SR / f0
+        track = []
+        for s in range(0, len(steady) - w - int(lag0 * 1.2), hop):
+            q = steady[s:s + w + int(lag0 * 1.2) + 2]
+            lags = np.arange(int(lag0 * 0.94), int(lag0 * 1.06) + 2)
+            c = np.array([np.dot(q[:w], q[L:L + w]) for L in lags])
+            j = int(np.argmax(c))
+            if 0 < j < len(c) - 1:
+                d = 0.5 * (c[j - 1] - c[j + 1]) / (c[j - 1] - 2 * c[j] + c[j + 1] + 1e-30)
+            else:
+                d = 0.0
+            track.append(1200 * math.log2(lag0 / (lags[j] + d)))
+        tr = np.array(track) - np.median(track)
+        if len(tr) > 16:
+            tr = signal.detrend(tr)
+            spec = np.abs(np.fft.rfft(tr * np.hanning(len(tr)), 1024))
+            ff = np.fft.rfftfreq(1024, hop / SR)
+            band = (ff > 3) & (ff < 9)
+            if band.any():
+                vib_hz = float(ff[band][np.argmax(spec[band])])
+                vib_c = float(np.std(tr) * math.sqrt(2))
+                if vib_c < 8:
+                    vib_c, vib_hz = 0.0, 0.0
+    # wavetable frames: harmonics at moments from the attack to the end, each normalised
+    frames = []
+    if pitched:
+        moments = [0.0, 0.03, 0.08, 0.15, 0.3, 0.6, 1.2, 2.4]
+        s0 = start_i * HOP
+        for mt in moments:
+            at = s0 + int(mt * SR)
+            if at > n - int(0.03 * SR) and frames:
+                break
+            h = _harmonics(mono, f0, min(at, max(0, n - int(0.03 * SR))), K)
+            if h.max() > 0:
+                frames.append((h / h.max()).round(4).tolist())
+    side = ((x[0] - x[1]) ** 2).mean()
+    midE = ((x[0] + x[1]) ** 2).mean() + 1e-30
+    B = 0.0
+    if pitched and inharm > 0.02 and len(peaks) >= 3:
+        # stiffness: the upper partials' stretch over k f0 (f_k = k f0 sqrt(1 + B k^2))
+        hs = [p for p in peaks if 1.5 < p < 20]
+        if hs:
+            k = np.round(hs)
+            k = np.where(k < 1, 1, k)
+            Bs = [((p / kk) ** 2 - 1) / kk ** 2 for p, kk in zip(hs, k) if p > kk]
+            B = float(np.median(Bs)) if Bs else 0.0
+    return Analysis(pitched=pitched, f0=float(f0), midi=midi, cents=float(cents), dur_s=dur, held_s=float(held),
+                    attack_s=float(attack), decaying=decaying, decay_s=float(decay_s), sustain=float(sustain),
+                    release_s=float(release), harmonic_slope=hslope, odd_even_db=odd_even, inharmonic=inharm,
+                    noise=noise, centroid_hz=c_body, centroid_drop_oct=float(drop), vibrato_cents=vib_c,
+                    vibrato_hz=vib_hz, width=float(side / midE), early_db=early_db, early_s=early_s,
+                    stiffness_B=B, frames=frames, peaks=peaks)
+
+
+# ---------------------------------------------------------------- the distance
+
+def _mel_fb(nfft: int, n_mels: int) -> np.ndarray:
+    hz2mel = lambda f: 2595 * np.log10(1 + f / 700)  # noqa: E731
+    mel2hz = lambda m: 700 * (10 ** (m / 2595) - 1)  # noqa: E731
+    pts = mel2hz(np.linspace(hz2mel(30.0), hz2mel(16000.0), n_mels + 2))
+    f = np.fft.rfftfreq(nfft, 1 / SR)
+    fb = np.zeros((n_mels, len(f)))
+    for i in range(n_mels):
+        lo, c, hi = pts[i], pts[i + 1], pts[i + 2]
+        fb[i] = np.maximum(0, np.minimum((f - lo) / (c - lo), (hi - f) / (hi - c)))
+    return fb
+
+
+RES = ((2048, 512, 64), (512, 128, 40))
+_FB = {}
+
+
+def _mel_db(mono: np.ndarray, nfft: int, hop: int, n_mels: int) -> np.ndarray:
+    if (nfft, n_mels) not in _FB:
+        _FB[(nfft, n_mels)] = _mel_fb(nfft, n_mels)
+    _, _, Z = signal.stft(mono, SR, nperseg=nfft, noverlap=nfft - hop, boundary=None, padded=True)
+    return _db(_FB[(nfft, n_mels)] @ (np.abs(Z) ** 2))
+
+
+def _align(x: np.ndarray, L: int) -> np.ndarray:
+    """Mono, from just before its onset, L samples, at unit RMS."""
+    mono = x.mean(axis=0) if x.ndim == 2 else x
+    a = np.abs(mono)
+    on = int(np.argmax(a > 0.05 * a.max())) if a.max() > 0 else 0
+    s = max(0, on - int(PREROLL_S * SR))
+    y = mono[s:s + L]
+    if len(y) < L:
+        y = np.pad(y, (0, L - len(y)))
+    r = math.sqrt(np.mean(y ** 2))
+    return y / r if r > 0 else y
+
+
+@dataclass
+class Target:
+    L: int
+    mels: list
+    env: np.ndarray
+    lt: np.ndarray
+
+
+def prepare_target(x: np.ndarray) -> Target:
+    L = x.shape[1]
+    y = _align(x, L)
+    mels = [_mel_db(y, *r) for r in RES]
+    env = _frames_db(y)
+    lt = _db(np.mean(10 ** (mels[0] / 10), axis=1))
+    return Target(L, mels, env, lt)
+
+
+def distance(t: Target, audio: np.ndarray, parts: bool = False):
+    """How far a render is from the target (0 = identical; 1 ~ 6 dB off throughout); level doesn't count."""
+    y = _align(audio, t.L)
+    if not np.any(y):
+        return (99.0, {}) if parts else 99.0
+    spec = 0.0
+    mels = []
+    for (nfft, hop, nm), tm in zip(RES, t.mels):
+        m = _mel_db(y, nfft, hop, nm)
+        mels.append(m)
+        top = tm.max()
+        a, b = np.maximum(tm, top - 80), np.maximum(m, top - 80)
+        w = np.maximum(tm.max(axis=0) - (top - 80), 0)[None, :] + 1.0  # louder frames count more
+        spec += float((np.abs(a - b) * w).sum() / (w.sum() * a.shape[0])) / 6.0
+    spec /= len(RES)
+    env = _frames_db(y)
+    ok = (t.env > t.env.max() - 60) | (env > env.max() - 60)
+    e = float(np.mean(np.abs(np.maximum(t.env, -60) - np.maximum(env, -60))[ok])) / 6.0 if ok.any() else 0.0
+    lt = _db(np.mean(10 ** (mels[0] / 10), axis=1))
+    top = t.lt.max()
+    lterm = float(np.mean(np.abs(np.maximum(t.lt, top - 60) - np.maximum(lt, top - 60)))) / 6.0
+    total = spec + 0.5 * e + 0.5 * lterm
+    return (total, {"spectrum": round(spec, 3), "envelope": round(e, 3), "timbre": round(lterm, 3)}) if parts else total
+
+
+# ---------------------------------------------------------------- layouts
+
+@dataclass
+class P:
+    name: str
+    lo: float
+    hi: float
+    init: float
+    log: bool = False
+
+    def to_u(self, v: float) -> float:
+        v = min(max(v, self.lo), self.hi)
+        if self.log:
+            return math.log(v / self.lo) / math.log(self.hi / self.lo)
+        return (v - self.lo) / (self.hi - self.lo)
+
+    def from_u(self, u: float) -> float:
+        u = min(max(u, 0.0), 1.0)
+        if self.log:
+            return self.lo * (self.hi / self.lo) ** u
+        return self.lo + u * (self.hi - self.lo)
+
+
+def _amp_params(a: Analysis) -> list[P]:
+    ps = [P("attack", 0.0005, 2.0, a.attack_s, True),
+          P("decay", 0.01, 30.0, a.decay_s, True),
+          P("sustain", 0.0, 1.0, a.sustain),
+          P("release", 0.01, 6.0, a.release_s, True),
+          P("noise_db", -60.0, -6.0, -50.0 + 40 * min(a.noise, 1.0)),
+          P("noise_decay", 0.005, 4.0, 0.05, True)]
+    if a.decaying:  # a second, faster stage on the oscillator's own envelope
+        ps += [P("early_db", -40.0, 0.0, a.early_db), P("early_decay", 0.01, 4.0, a.early_s, True)]
+    return ps
+
+
+def _early(v: dict, osc: dict) -> dict:
+    """The main oscillator with the fast first decay stage (its own envelope, on top of the amp envelope)."""
+    if v.get("early_db", 0.0) < -0.5:
+        osc["amp_env"] = {"attack_s": 0.0005, "decay_s": v["early_decay"],
+                          "sustain": round(10 ** (v["early_db"] / 20), 5), "release_s": v["release"]}
+    return osc
+
+
+def _amp(v: dict) -> dict:
+    return {"attack_s": v["attack"], "decay_s": v["decay"], "sustain": v["sustain"], "release_s": v["release"]}
+
+
+def _noise_osc(v: dict) -> dict:
+    return {"type": "noise", "color": "white", "level_db": v["noise_db"],
+            "amp_env": {"attack_s": 0.001, "decay_s": v["noise_decay"], "sustain": 0.0, "release_s": 0.05}}
+
+
+def _tune(a: Analysis) -> dict:
+    return {"cents": round(max(-100.0, min(100.0, a.cents)), 2)} if a.pitched else {}
+
+
+def _vibrato(a: Analysis, patch: dict) -> None:
+    if a.vibrato_cents > 0:
+        patch.setdefault("lfos", []).append({"shape": "sine", "rate_hz": round(a.vibrato_hz, 2), "retrigger": True,
+                                             "fade_in_s": 0.2})
+        patch.setdefault("modulation", []).append({"source": f"lfo{len(patch['lfos'])}", "target": "pitch",
+                                                   "amount": round(a.vibrato_cents / 100, 3)})
+
+
+def _subtractive(a: Analysis, wave: str):
+    params = _amp_params(a) + [
+        P("cutoff", 40.0, 18000.0, min(18000.0, max(60.0, a.centroid_hz * 1.6)), True),
+        P("resonance", 0.0, 0.9, 0.15),
+        P("fenv", 0.0, 6.0, min(6.0, max(0.0, a.centroid_drop_oct * 1.5))),
+        P("fdecay", 0.01, 6.0, max(0.02, min(6.0, a.decay_s * 0.5)), True),
+        P("fsustain", 0.0, 1.0, 0.3),
+        P("detune", 0.0, 30.0, 6.0 if a.width > 0.05 and not a.decaying else 0.0)]
+
+    def build(v):
+        osc = {"type": "va", "wave": wave, "level_db": -6.0, **_tune(a)}
+        if v["detune"] > 1.0:
+            osc["unison"] = {"voices": 2, "detune_cents": round(v["detune"], 2), "spread": min(1.0, 2 * a.width)}
+        p = {"oscillators": [_early(v, osc), _noise_osc(v)],
+             "filters": [{"type": "lowpass", "slope_db": 24, "cutoff_hz": v["cutoff"], "resonance": v["resonance"]}],
+             "envelopes": {"amp": _amp(v), "env1": {"attack_s": max(0.0005, v["attack"]), "decay_s": v["fdecay"],
+                                                     "sustain": v["fsustain"], "release_s": v["release"]}},
+             "modulation": [{"source": "env1", "target": "filter1.cutoff", "amount": v["fenv"]}]}
+        _vibrato(a, p)
+        return p
+    return params, build
+
+
+def _wavetable(a: Analysis, _variant: str):
+    params = _amp_params(a) + [
+        P("sweep", 0.01, 6.0, max(0.05, min(6.0, a.decay_s * 0.6)), True),
+        P("cutoff", 200.0, 20000.0, 20000.0, True),
+        P("detune", 0.0, 30.0, 6.0 if a.width > 0.05 and not a.decaying else 0.0)]
+    frames = a.frames or [[1.0]]
+
+    def build(v):
+        osc = {"type": "wavetable", "table": "fit", "position": 1.0, "level_db": -6.0, **_tune(a)}
+        if v["detune"] > 1.0:
+            osc["unison"] = {"voices": 2, "detune_cents": round(v["detune"], 2), "spread": min(1.0, 2 * a.width)}
+        p = {"wavetables": [{"name": "fit", "harmonics": frames}],
+             "oscillators": [_early(v, osc), _noise_osc(v)],
+             "filters": [{"type": "lowpass", "slope_db": 12, "cutoff_hz": v["cutoff"], "resonance": 0.0}],
+             "envelopes": {"amp": _amp(v), "env1": {"attack_s": 0.0005, "decay_s": v["sweep"], "sustain": 0.0,
+                                                     "release_s": v["release"]}},
+             "modulation": [{"source": "env1", "target": "osc1.position", "amount": -1.0}]}
+        _vibrato(a, p)
+        return p
+    return params, build
+
+
+def _fm(a: Analysis, ratio: str):
+    params = _amp_params(a) + [
+        P("index", 0.0, 12.0, 1.0),
+        P("ienv", 0.0, 12.0, 3.0 if a.centroid_drop_oct > 0.3 else 0.5),
+        P("idecay", 0.005, 6.0, max(0.02, min(6.0, a.decay_s * 0.4)), True),
+        P("feedback", 0.0, 0.7, 0.05)]
+
+    def build(v):
+        p = {"oscillators": [_early(v, {"type": "fm", "carrier_ratio": 1.0, "mod_ratio": float(ratio),
+                                        "index": v["index"], "feedback": v["feedback"], "level_db": -6.0,
+                                        **_tune(a)}), _noise_osc(v)],
+             "envelopes": {"amp": _amp(v), "env1": {"attack_s": 0.0005, "decay_s": v["idecay"], "sustain": 0.0,
+                                                     "release_s": v["release"]}},
+             "modulation": [{"source": "env1", "target": "osc1.index", "amount": v["ienv"]}]}
+        _vibrato(a, p)
+        return p
+    return params, build
+
+
+def _physical(a: Analysis, variant: str):
+    model, exciter, material = variant.split(":")
+    ring = a.decay_s * 1.5 if a.decaying else 4.0
+    params = [P("ring", 0.05, 25.0, max(0.05, min(25.0, ring)), True),
+              P("brightness", 0.0, 1.0, 0.6),
+              P("position", 0.02, 0.5, 0.15),
+              P("hardness", 0.0, 1.0, 0.6),
+              P("stiffness", 0.0, 1.0, min(1.0, math.sqrt(max(a.stiffness_B, 0.0) / 0.0016))),
+              P("release", 0.01, 6.0, max(0.05, a.release_s), True),
+              P("noise_db", -60.0, -6.0, -50.0 + 40 * min(a.noise, 1.0)),
+              P("noise_decay", 0.005, 4.0, 0.05, True)]
+
+    def build(v):
+        osc = {"type": "physical", "model": model, "exciter": exciter, "decay_s": v["ring"],
+               "brightness": v["brightness"], "position": v["position"], "hardness": v["hardness"],
+               "body": "none", "level_db": -6.0, **_tune(a)}
+        if model == "string":
+            osc["stiffness"] = v["stiffness"]
+        else:
+            osc["material"] = material
+        p = {"oscillators": [osc, _noise_osc(v)],
+             "envelopes": {"amp": {"attack_s": 0.0005, "decay_s": 1.0, "sustain": 1.0, "release_s": v["release"]}}}
+        return p
+    return params, build
+
+
+def _noise(a: Analysis, variant: str):
+    ftype, color = variant.split(":")
+    params = [P("attack", 0.0005, 2.0, a.attack_s, True),
+              P("decay", 0.01, 15.0, a.decay_s, True),
+              P("sustain", 0.0, 1.0, a.sustain),
+              P("release", 0.01, 6.0, a.release_s, True),
+              P("cutoff", 40.0, 18000.0, min(18000.0, max(60.0, a.centroid_hz)), True),
+              P("resonance", 0.0, 0.95, 0.3),
+              P("fenv", -4.0, 6.0, max(-4.0, min(6.0, a.centroid_drop_oct))),
+              P("fdecay", 0.005, 6.0, max(0.01, min(6.0, a.decay_s * 0.5)), True)]
+
+    def build(v):
+        return {"oscillators": [{"type": "noise", "color": color, "level_db": -6.0}],
+                "filters": [{"type": ftype, "slope_db": 12, "cutoff_hz": v["cutoff"], "resonance": v["resonance"]}],
+                "envelopes": {"amp": _amp(v), "env1": {"attack_s": 0.0005, "decay_s": v["fdecay"], "sustain": 0.0,
+                                                        "release_s": v["release"]}},
+                "modulation": [{"source": "env1", "target": "filter1.cutoff", "amount": v["fenv"]}]}
+    return params, build
+
+
+BUILDERS = {"subtractive": _subtractive, "wavetable": _wavetable, "fm": _fm, "physical": _physical, "noise": _noise}
+
+FM_RATIOS = (1.0, 2.0, 3.5, 1.41, 2.76)
+"""Ratios raced for inharmonic sounds, besides those the recording's partials suggest."""
+
+
+def variants(a: Analysis, allowed=LAYOUTS) -> list[tuple[str, str]]:
+    """The layout variants worth racing for this sound."""
+    out = []
+    if not a.pitched:
+        if "noise" in allowed:
+            out += [("noise", f"{t}:{c}") for t in ("lowpass", "bandpass", "highpass") for c in ("white", "pink")]
+        if "physical" in allowed:
+            out += [("physical", f"modal:strike:{m}") for m in ("membrane", "plate", "bar")]
+        return out
+    inharm = a.inharmonic > 0.15
+    mostly_harmonic = a.inharmonic < 0.4  # harmonic layouts still race (the halving drops them if they lose)
+    if "subtractive" in allowed and mostly_harmonic:
+        waves = ["saw", "square"] if a.odd_even_db > 6 else ["saw"]
+        if a.harmonic_slope < -9:
+            waves.append("triangle")
+        if a.harmonic_slope < -18:
+            waves.append("sine")
+        out += [("subtractive", w) for w in waves]
+    if "wavetable" in allowed and mostly_harmonic:
+        out.append(("wavetable", "fit"))
+    if "fm" in allowed:
+        ratios = list(FM_RATIOS) if inharm else [1.0, 2.0, 3.0, 0.5]
+        if inharm:
+            # ratios the strongest off-harmonic peaks suggest (carrier +- n x modulator: spacing between peaks)
+            for p in a.peaks[:3]:
+                if p > 1.05 and abs(p - round(p)) > 0.03:
+                    ratios.append(round(p - 1, 3) if p > 2 else round(p, 3))
+        out += [("fm", str(r)) for r in dict.fromkeys(r for r in ratios if 0.125 <= r <= 32)]
+    if "physical" in allowed and (a.decaying or inharm):
+        if not inharm:
+            out += [("physical", "string:pluck:-"), ("physical", "string:strike:-"), ("physical", "string:hammer:-")]
+        else:
+            out += [("physical", f"modal:strike:{m}")
+                    for m in ("bell", "glass", "marimba", "vibraphone", "bar", "plate")]
+            out.append(("physical", "string:strike:-"))
+    if not out and "noise" in allowed:
+        out = [("noise", "bandpass:white")]
+    return out
+
+
+# ---------------------------------------------------------------- search
+
+_W: dict = {}
+SCAN = {"subtractive": ("cutoff", "fenv"), "wavetable": ("sweep", "cutoff"), "fm": ("index", "ienv"),
+        "physical": ("brightness", "ring"), "noise": ("cutoff", "fenv")}
+"""Per layout, the two parameters a coarse grid tries before the search (what most changes the tone)."""
+MIN_GENS = 10
+
+
+def _init_worker(target: Target, a: Analysis):
+    _one_blas_thread()
+    _W["t"], _W["a"] = target, a
+    _W["b"] = {}
+
+
+def _render(patch: dict, a: Analysis) -> np.ndarray:
+    """The Rust engine when it's built (several times faster, and it scales across cores where numpy runs out of
+    memory bandwidth), else the Python reference."""
+    from .studio import _render_fast
+    p = Patch.model_validate(patch)
+    return _render_fast(p, [Note(note=a.midi, dur=round(a.held_s, 4), vel=0.8)], 120.0, None)
+
+
+def _eval(job) -> float:
+    layout, var, u = job
+    a, t = _W["a"], _W["t"]
+    key = (layout, var)
+    if key not in _W["b"]:
+        _W["b"][key] = BUILDERS[layout](a, var)
+    params, build = _W["b"][key]
+    v = {p.name: p.from_u(x) for p, x in zip(params, u)}
+    try:
+        y = _render(build(v), a)
+    except Exception:  # a parameter set the schema refuses
+        return 99.0
+    pen = float(np.sum(np.maximum(0, np.abs(np.asarray(u) - 0.5) - 0.5) ** 2)) * 10  # outside the box
+    return distance(t, y) + pen
+
+
+class CMA:
+    """Minimal CMA-ES (Hansen's tutorial) on [0, 1]^d."""
+
+    def __init__(self, x0, sigma=0.2, seed=0, lam=None):
+        self.d = d = len(x0)
+        self.rng = np.random.default_rng(seed)
+        self.m = np.array(x0, dtype=float)
+        self.s = sigma
+        self.set_lam(lam or 4 + int(3 * math.log(d)))
+        self.pc = np.zeros(d)
+        self.ps = np.zeros(d)
+        self.C = np.eye(d)
+        self.chi = math.sqrt(d) * (1 - 1 / (4 * d) + 1 / (21 * d * d))
+        self.best = (math.inf, self.m.copy())
+        self.g = 0
+
+    def set_lam(self, lam: int) -> None:
+        """Population size (and the weights and rates that follow from it); the state carries over."""
+        d = self.d
+        self.lam = lam
+        self.mu = self.lam // 2
+        w = np.log(self.mu + 0.5) - np.log(np.arange(1, self.mu + 1))
+        self.w = w / w.sum()
+        self.mueff = 1 / np.sum(self.w ** 2)
+        self.cc = (4 + self.mueff / d) / (d + 4 + 2 * self.mueff / d)
+        self.cs = (self.mueff + 2) / (d + self.mueff + 5)
+        self.c1 = 2 / ((d + 1.3) ** 2 + self.mueff)
+        self.cmu = min(1 - self.c1, 2 * (self.mueff - 2 + 1 / self.mueff) / ((d + 2) ** 2 + self.mueff))
+        self.ds = 1 + 2 * max(0, math.sqrt((self.mueff - 1) / (d + 1)) - 1) + self.cs
+
+    def ask(self) -> np.ndarray:
+        self.ev, self.B = np.linalg.eigh(self.C)
+        self.D = np.sqrt(np.maximum(self.ev, 1e-20))
+        z = self.rng.standard_normal((self.lam, self.d))
+        self.y = z @ np.diag(self.D) @ self.B.T
+        return self.m + self.s * self.y
+
+    def tell(self, xs: np.ndarray, fs) -> None:
+        fs = np.asarray(fs)
+        idx = np.argsort(fs)
+        if fs[idx[0]] < self.best[0]:
+            self.best = (float(fs[idx[0]]), np.clip(xs[idx[0]], 0, 1).copy())
+        ys = self.y[idx[:self.mu]]
+        yw = self.w @ ys
+        self.m = self.m + self.s * yw
+        Cinvsqrt = self.B @ np.diag(1 / self.D) @ self.B.T
+        self.ps = (1 - self.cs) * self.ps + math.sqrt(self.cs * (2 - self.cs) * self.mueff) * (Cinvsqrt @ yw)
+        self.g += 1
+        hs = np.linalg.norm(self.ps) / math.sqrt(1 - (1 - self.cs) ** (2 * self.g)) / self.chi < 1.4 + 2 / (self.d + 1)
+        self.pc = (1 - self.cc) * self.pc + hs * math.sqrt(self.cc * (2 - self.cc) * self.mueff) * yw
+        self.C = ((1 - self.c1 - self.cmu) * self.C + self.c1 * (np.outer(self.pc, self.pc) +
+                  (1 - hs) * self.cc * (2 - self.cc) * self.C) + self.cmu * (ys.T * self.w) @ ys)
+        self.s *= math.exp((self.cs / self.ds) * (np.linalg.norm(self.ps) / self.chi - 1))
+        self.s = min(self.s, 0.5)
+
+
+def _workers() -> int:
+    return max(1, min(16, (os.cpu_count() or 2) - 2))
+
+
+def _one_blas_thread() -> None:
+    """Limit numpy's BLAS to one thread in this process: forked workers each inherit the parent's whole thread pool
+    and, sixteen at once, run ten times slower. (OpenBLAS reads its environment only at start, so call it.)"""
+    import ctypes
+    try:
+        maps = Path("/proc/self/maps").read_text().splitlines()
+    except OSError:
+        maps = []
+    libs = {ln.split()[-1] for ln in maps if "openblas" in ln.lower() and ln.split()[-1].startswith("/")}
+    for lib in libs:
+        try:
+            h = ctypes.CDLL(lib)
+        except OSError:
+            continue
+        for fn in ("scipy_openblas_set_num_threads64_", "openblas_set_num_threads64_", "openblas_set_num_threads",
+                   "scipy_openblas_set_num_threads"):
+            f = getattr(h, fn, None)
+            if f is not None:
+                f(1)
+                break
+
+
+@contextmanager
+def _main_hidden():
+    """New worker processes re-import the caller's main module unless it looks like an interactive session; the
+    workers only need this module, and a re-import fails from stdin or reruns a script without a main guard."""
+    import sys
+    m = sys.modules.get("__main__")
+    saved = {k: m.__dict__[k] for k in ("__file__", "__spec__") if m is not None and k in m.__dict__}
+    try:
+        for k in saved:
+            setattr(m, k, None) if k == "__spec__" else delattr(m, k)
+        yield
+    finally:
+        for k, v in saved.items():
+            setattr(m, k, v)
+
+
+def _pool(t: Target, a: Analysis) -> ProcessPoolExecutor:
+    """Workers from a fork server (forking the MCP server itself, with its threads, can deadlock); where there is
+    none, spawned. Use inside _main_hidden()."""
+    if "forkserver" in multiprocessing.get_all_start_methods():
+        ctx = multiprocessing.get_context("forkserver")
+        ctx.set_forkserver_preload(["mcpsynth.audiomatch", "mcpsynth.studio"])  # imported once, then forked
+    else:
+        ctx = multiprocessing.get_context("spawn")
+    ex = ProcessPoolExecutor(_workers(), mp_context=ctx, initializer=_init_worker, initargs=(t, a))
+    list(ex.map(_warm, range(_workers())))  # every worker up (and its first render done) before the clock runs
+    return ex
+
+
+def _warm(_i) -> None:
+    a = _W["a"]
+    lay, var = variants(a)[0] if variants(a) else ("noise", "bandpass:white")
+    params, build = BUILDERS[lay](a, var)
+    _render(build({p.name: p.init for p in params}), a)
+
+
+def search(x: np.ndarray, time_s: float = 120.0, layouts=LAYOUTS, seed: int = 0, keep: int = 3) -> dict:
+    """Match the note in x (stereo, from its onset). Returns {"analysis", "candidates": [{layout, variant,
+    distance, terms, values, patch}], "evaluations"}."""
+    a = analyze_note(x)
+    t = prepare_target(x)
+    vs = variants(a, tuple(layouts))
+    if not vs:
+        raise ValueError(f"none of the layouts {list(layouts)} fit this sound")
+    states = {}
+    with _main_hidden(), _pool(t, a) as ex:
+        t0 = time.time()
+        # a coarse grid over each variant's two main tone parameters puts CMA-ES in the right valley
+        jobs, owners = [], []
+        for lay, var in vs:
+            params, _ = BUILDERS[lay](a, var)
+            u0 = [p.to_u(p.init) for p in params]
+            idx = [i for i, p in enumerate(params) if p.name in SCAN[lay]]
+            jobs.append((lay, var, u0))
+            owners.append((lay, var))
+            for g in np.linspace(0.05, 0.95, 5):
+                for h in np.linspace(0.05, 0.95, 5) if len(idx) > 1 else [None]:
+                    u = list(u0)
+                    u[idx[0]] = float(g)
+                    if h is not None:
+                        u[idx[1]] = float(h)
+                    jobs.append((lay, var, u))
+                    owners.append((lay, var))
+        fs = list(ex.map(_eval, jobs, chunksize=max(1, len(jobs) // (4 * _workers()))))
+        evals = len(fs)
+        for i, k in enumerate(vs):
+            mine = [(f, j[2]) for f, j, o in zip(fs, jobs, owners) if o == k]
+            f, u = min(mine, key=lambda m: m[0])
+            states[k] = CMA(u, 0.15, seed + i)
+            states[k].best = (f, np.array(u))
+        alive = list(states)
+        rounds = 0
+        while True:
+            jobs, owners, asks = [], [], {}
+            for k in alive:
+                xs = states[k].ask()
+                asks[k] = xs
+                for xi in xs:
+                    jobs.append((k[0], k[1], np.clip(xi, -0.2, 1.2).tolist()))
+                    owners.append(k)
+            fs = list(ex.map(_eval, jobs, chunksize=max(1, len(jobs) // (4 * _workers()))))
+            evals += len(fs)
+            rounds += 1
+            for k in alive:
+                states[k].tell(asks[k], [f for f, o in zip(fs, owners) if o == k])
+            el = time.time() - t0
+            # successive halving: at 25%, 50% and 75% of the time the better half races on (each variant gets
+            # at least MIN_GENS generations first)
+            stage = int(4 * el / time_s)
+            want = max(1, math.ceil(len(vs) / 2 ** stage))
+            if len(alive) > want and rounds >= MIN_GENS * (1 + stage):
+                alive = sorted(alive, key=lambda k: states[k].best[0])[:want]
+                # fewer variants: bigger populations keep every worker busy
+                for k in alive:
+                    lam = max(4 + int(3 * math.log(states[k].d)), (2 * _workers()) // len(alive))
+                    if lam > states[k].lam:
+                        states[k].set_lam(lam)
+            if el >= time_s:
+                break
+    ranked = sorted(states, key=lambda k: states[k].best[0])
+    cands, seen = [], set()
+    for k in ranked:
+        if k[0] in seen:
+            continue
+        seen.add(k[0])
+        params, build = BUILDERS[k[0]](a, k[1])
+        v = {p.name: p.from_u(u) for p, u in zip(params, states[k].best[1])}
+        patch = build(v)
+        d, terms = distance(t, _render(patch, a), parts=True)
+        cands.append({"layout": k[0], "variant": k[1], "distance": round(d, 4), "terms": terms,
+                      "values": {n: round(x, 5) for n, x in v.items()}, "patch": patch})
+        if len(cands) == keep:
+            break
+    return {"analysis": a, "candidates": cands, "evaluations": evals, "rounds": rounds,
+            "variants": [f"{lay}/{var}" for lay, var in vs]}
+
+
+# ---------------------------------------------------------------- finishing
+
+def finish_patch(c: dict, a: Analysis, name: str) -> dict:
+    """The candidate as a preset: name, description, two macros centred on the fit, level matched."""
+    from .analysis import loudness_lufs
+    p = dict(c["patch"])
+    lay = c["layout"]
+    mods = list(p.get("modulation", []))
+    v = c["values"]
+    # Brightness: the layout's tone control, moved +-; at 0.5 the fitted value
+    if lay in ("subtractive", "noise", "wavetable"):
+        f = dict(p["filters"][0])
+        f["cutoff_hz"] = round(max(20.0, f["cutoff_hz"] / 2.0), 2)  # amount 2 octaves, centred
+        p["filters"] = [f]
+        mods.append({"source": "macro1", "target": "filter1.cutoff", "amount": 2.0})
+    elif lay == "fm":
+        o = dict(p["oscillators"][0])
+        amt = round(max(0.5, o["index"]), 3)
+        o["index"] = round(max(0.0, o["index"] - amt / 2), 3)
+        p["oscillators"] = [o] + p["oscillators"][1:]
+        mods.append({"source": "macro1", "target": "osc1.index", "amount": amt})
+    else:
+        o = dict(p["oscillators"][0])
+        b = o["brightness"]
+        amt = round(max(0.05, min(0.6, 2 * b, 2 * (1 - b))), 3)
+        o["brightness"] = round(b - amt / 2, 4)
+        p["oscillators"] = [o] + p["oscillators"][1:]
+        mods.append({"source": "macro1", "target": "osc1.brightness", "amount": amt})
+    # Length: decay and release (physical: the ring time), +-1 octave
+    if lay == "physical":
+        o = dict(p["oscillators"][0])
+        o["decay_s"] = round(max(0.02, o["decay_s"] / 2), 4)
+        p["oscillators"] = [o] + p["oscillators"][1:]
+        mods.append({"source": "macro2", "target": "osc1.decay", "amount": 2.0})
+        env = dict(p["envelopes"]["amp"])
+        env["release_s"] = round(max(0.001, env["release_s"] / 2), 4)
+    else:
+        env = dict(p["envelopes"]["amp"])
+        env["decay_s"] = round(max(0.001, env["decay_s"] / 2), 4)
+        env["release_s"] = round(max(0.001, env["release_s"] / 2), 4)
+        mods.append({"source": "macro2", "target": "amp_env.decay", "amount": 2.0})
+    mods.append({"source": "macro2", "target": "amp_env.release", "amount": 2.0})
+    p["envelopes"] = {**p["envelopes"], "amp": env}
+    p["modulation"] = mods
+    p["macros"] = [{"name": "Brightness", "value": 0.5}, {"name": "Length", "value": 0.5}]
+    p["name"] = name
+    p["description"] = (f"Matched from a recording ({lay} layout, {c['variant']}). Brightness and Length sit at "
+                        f"the fitted sound in the middle.")
+    p["tags"] = ["matched", lay]
+    p["master"] = {"level_db": -6.0, "velocity_sensitivity": 0.5}
+    y = np.asarray(_render(p, a))
+    lufs = loudness_lufs(y, SR)
+    if np.isfinite(lufs):  # -16 LUFS as the analysis suggests, keeping 1 dB of headroom
+        peak = 20 * math.log10(max(float(np.abs(y).max()), 1e-9))
+        p["master"]["level_db"] = round(max(-40.0, min(6.0, -6.0 + min(-16.0 - lufs, -1.0 - peak))), 1)
+    Patch.model_validate(p)
+    return p
+
+
+def match_file(path, at_s: float | None = None, time_s: float = 120.0, layouts=LAYOUTS, out_dir=None,
+               name: str | None = None, keep: int = 3) -> dict:
+    """The whole job: slice, analyse, search, finish; writes the target slice and each candidate as WAVs."""
+    from scipy.io import wavfile
+    bad = [lay for lay in layouts if lay not in LAYOUTS]
+    if bad:
+        raise ValueError(f"unknown layouts {bad}: use {list(LAYOUTS)}")
+    x = load_audio(path)
+    note, nt, ns = pick_note(x, at_s)
+    r = search(note, time_s=time_s, layouts=layouts, keep=keep)
+    a = r["analysis"]
+    out_dir = Path(out_dir) if out_dir else None
+    stem = Path(path).stem
+    nm = name or f"Matched {stem}"[:60]
+    res = {"note": {"start_s": round(nt["start"] / SR, 3), "end_s": round(nt["end"] / SR, 3),
+                    "notes_found": len(ns), "midi": a.midi},
+           "analysis": a.summary(), "variants_tried": r["variants"], "evaluations": r["evaluations"],
+           "candidates": []}
+    if out_dir:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        tw = out_dir / f"match-{stem}-target.wav"
+        peak = np.abs(note).max() or 1.0
+        wavfile.write(tw, SR, np.ascontiguousarray((note / peak * 0.7).T.astype(np.float32)))
+        res["target_wav"] = str(tw)
+    for i, c in enumerate(r["candidates"]):
+        p = finish_patch(c, a, f"{nm} ({c['layout']})" if i else nm)
+        row = {"layout": c["layout"], "variant": c["variant"], "distance": c["distance"], "terms": c["terms"],
+               "patch": p}
+        if out_dir:
+            y = np.asarray(_render(p, a))
+            w = out_dir / f"match-{stem}-{i + 1}-{c['layout']}.wav"
+            wavfile.write(w, SR, np.ascontiguousarray(y.T.astype(np.float32)))
+            row["wav"] = str(w)
+        res["candidates"].append(row)
+    return res

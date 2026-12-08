@@ -1,0 +1,95 @@
+"""Audio to patch: slicing, analysis, the distance, and a round trip (a patch's own render is matched back)."""
+import json
+
+import numpy as np
+from scipy.io import wavfile
+
+from mcpsynth import audiomatch as am
+from mcpsynth import engine
+from mcpsynth.schema import Note, Patch
+
+SR = engine.SR
+
+SAW = {"oscillators": [{"type": "va", "wave": "saw"}],
+       "filters": [{"type": "lowpass", "slope_db": 24, "cutoff_hz": 900, "resonance": 0.3}],
+       "envelopes": {"amp": {"attack_s": 0.005, "decay_s": 0.4, "sustain": 0.5, "release_s": 0.3},
+                     "env1": {"attack_s": 0.001, "decay_s": 0.25, "sustain": 0.1, "release_s": 0.3}},
+       "modulation": [{"source": "env1", "target": "filter1.cutoff", "amount": 3}]}
+PLUCK = {"oscillators": [{"type": "physical", "model": "string", "exciter": "pluck", "decay_s": 0.8}]}
+BELL = {"oscillators": [{"type": "fm", "mod_ratio": 3.5, "index": 3.0}],
+        "envelopes": {"amp": {"attack_s": 0.001, "decay_s": 1.5, "sustain": 0.0, "release_s": 1.0}}}
+
+
+def render(patch, notes):
+    return engine.render(Patch.model_validate(patch), [Note(**n) for n in notes])
+
+
+def pad(y, before=0.3, after=0.5):
+    return np.pad(y, ((0, 0), (int(before * SR), int(after * SR))))
+
+
+def test_a_phrase_is_sliced_into_its_notes_and_at_s_picks_one():
+    y = pad(render(PLUCK, [{"note": 60, "start": 0.0, "dur": 0.5}, {"note": 64, "start": 0.7, "dur": 0.5},
+                           {"note": 67, "start": 1.4, "dur": 0.5}]))
+    ns = am.find_notes(y)
+    starts = [n["start"] / SR for n in ns]
+    assert len(ns) == 3, starts
+    assert np.allclose(starts, [0.3, 1.0, 1.7], atol=0.03)
+    note, nt, _ = am.pick_note(y, at_s=1.2)
+    assert abs(nt["start"] / SR - 1.0) < 0.03
+    assert am.analyze_note(note).midi == 64
+
+
+def test_analysis_reads_pitch_envelope_and_inharmonicity():
+    a = am.analyze_note(pad(render(SAW, [{"note": 57, "dur": 1.0}]), 0.01))
+    assert a.pitched and a.midi == 57 and abs(a.cents) < 5
+    assert not a.decaying and abs(a.sustain - 0.5) < 0.1 and abs(a.held_s - 1.0) < 0.06
+    assert a.inharmonic < 0.05 and len(a.frames) >= 4
+    b = am.analyze_note(pad(render(BELL, [{"note": 69, "dur": 2.0}]), 0.01))
+    assert b.decaying and b.inharmonic > 0.15
+    layouts = {lay for lay, _ in am.variants(b)}
+    assert "fm" in layouts and "subtractive" not in layouts  # a harmonic layout can't make a bell
+    n = am.analyze_note(pad(render({"oscillators": [{"type": "noise"}], "filters": [{"type": "bandpass",
+                                    "cutoff_hz": 2000}]}, [{"note": 60, "dur": 0.5}]), 0.01))
+    assert not n.pitched and {lay for lay, _ in am.variants(n)} <= {"noise", "physical"}
+
+
+def test_distance_ignores_level_and_grows_with_the_difference():
+    x = render(SAW, [{"note": 57, "dur": 1.0}])
+    t = am.prepare_target(x)
+    assert am.distance(t, x) < 0.01
+    assert am.distance(t, 0.1 * x) < 0.01
+    darker = json.loads(json.dumps(SAW))
+    darker["filters"][0]["cutoff_hz"] = 450
+    d1 = am.distance(t, render(darker, [{"note": 57, "dur": 1.0}]))
+    darker["filters"][0]["cutoff_hz"] = 200
+    d2 = am.distance(t, render(darker, [{"note": 57, "dur": 1.0}]))
+    assert 0.1 < d1 < d2
+
+
+def test_cma_finds_a_quadratic_minimum():
+    es = am.CMA([0.2] * 5, 0.2, seed=1)
+    goal = np.array([0.7, 0.3, 0.5, 0.9, 0.1])
+    for _ in range(80):
+        xs = es.ask()
+        es.tell(xs, [float(np.sum((x - goal) ** 2)) for x in xs])
+    assert np.allclose(es.best[1], goal, atol=0.02)
+
+
+def test_round_trip_recovers_a_subtractive_patch(tmp_path):
+    x = pad(render(SAW, [{"note": 57, "dur": 1.0}]))
+    path = tmp_path / "saw.wav"
+    wavfile.write(path, SR, x.T.astype(np.float32))
+    r = am.match_file(path, time_s=20, layouts=("subtractive", "fm"), out_dir=tmp_path, name="Test")
+    assert r["note"]["midi"] == 57
+    best = r["candidates"][0]
+    assert best["layout"] == "subtractive" and best["distance"] < 0.35, [(c["layout"], c["distance"]) for c in
+                                                                        r["candidates"]]
+    p = Patch.model_validate(best["patch"])
+    assert [m.name for m in p.macros] == ["Brightness", "Length"] and p.name == "Test"
+    for c in r["candidates"]:
+        assert (tmp_path / c["wav"].split("/")[-1]).exists()
+    assert (tmp_path / "match-saw-target.wav").exists()
+    # the macros at 0.5 give back the fitted sound
+    t = am.prepare_target(am.pick_note(am.load_audio(path))[0])
+    assert am.distance(t, am._render(best["patch"], am.analyze_note(am.pick_note(am.load_audio(path))[0]))) < 0.4

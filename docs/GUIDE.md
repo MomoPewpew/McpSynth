@@ -29,6 +29,34 @@ the **spectrogram image** returned by `render`, the **analysis numbers**, and **
      velocity opens it further for accents."
    Skip the parameter dump: say what a value does ("a long attack so it swells in"), not just its number.
 
+### Matching a recording (`match_audio`)
+
+When the user wants "this sound" from an audio file, run `match_audio(path)` rather than guessing. It takes about
+`time_s` seconds (default 120, every CPU core), so say so first.
+- **Input:** one note, or a phrase. In a phrase it matches the clearest note; pass `at_s` to choose the note
+  sounding at that time.
+- **What it does:** it analyses the note (pitch, harmonics over time, inharmonicity, noise, envelope) to pick
+  layouts and a starting point. Then it searches each layout's few main parameters against a perceptual distance
+  (log-mel spectrograms, the loudness curve and the long-term spectrum; level doesn't count).
+- **Layouts:**
+  - `subtractive`: VA through an enveloped lowpass.
+  - `wavetable`: a table made from the recording's own harmonics at moments from the attack on, swept by an
+    envelope. Often the closest for harmonic sounds.
+  - `fm`: two operators with an index envelope, ratios suggested by the partials.
+  - `physical`: strings, and modal bars, bells and plates.
+  - `noise`: filtered noise, for unpitched sounds.
+- **What you get back:** the best candidate per layout, closest first. Each has:
+  - its `distance`: under ~0.3 is near-identical (a synth matching its own render), 0.5-0.7 a good match for a
+    real instrument, around 1 the same family, over ~1.5 a different sound;
+  - its `terms`: spectrum, envelope, timbre. The largest one says what's off;
+  - a WAV, plus a finished patch with Brightness and Length macros (the fit sits at 0.5).
+- **Then:** `play` the `target_wav` and the candidates to the user and let them choose. Refine the choice by hand:
+  effects, velocity, key tracking (only one note was matched), space. The result is a starting point.
+- **Limits:**
+  - One note is matched, so the result can't capture what changes across the keyboard.
+  - Reverb in the recording is heard as a long tail.
+  - Very complex sources (a full mix, several voices at once) don't match well.
+
 ### Working with the plugin in the user's DAW
 
 The user runs McpSynth plugin instances in their DAW, each with a name shown in its header ("synth 13").

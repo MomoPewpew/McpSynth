@@ -224,9 +224,29 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
       tar, 7z via 7-Zip), imports and checks the id; share_preset refuses samples that wouldn't travel. Verified on
       the real Marble Machine (zip) and Glasses of Water (7z) packs: same ids as the local imports.
 
+26. **Audio to patch (done):** `match_audio` (mcpsynth/audiomatch.py).
+    - **Slicing:** onsets come from spectral flux, and each note runs to the next onset or -50 dB. The pick is the
+      clearest note (periodicity x length x level) or the one at `at_s`, at most 4 s long.
+    - **Analysis:** pitch by HPS, falling back to the lowest strong peak for struck glass and bars. Also read:
+      harmonic frames over time (these become the wavetable), inharmonicity by energy and by count with a stiffness
+      allowance, noise share, envelope (two-stage decays included), vibrato and width.
+    - **Distance:** onset-aligned, RMS-normalised log-mel at 2048/512 and 512/128, plus the 10 ms loudness curve
+      and the long-term mel spectrum.
+    - **Search:** a coarse 5x5 grid over each variant's two main tone parameters, then numpy CMA-ES per variant.
+      Successive halving runs at 25/50/75% of `time_s` (at least 10 generations first), and survivors get larger
+      populations. Forked workers run with one BLAS thread each.
+    - **Output:** the best per layout, with Brightness and Length macros centred on the fit, leveled to -16 LUFS,
+      plus WAVs.
+    - **Tests:** a subtractive patch's own render is matched back (distance < 0.35 in 20 s), along with slicing,
+      analysis and the distance.
+
 ## Next (todo)
 
 - **Test by ear (user):** granular from samples and granular from live audio input are covered by automated
   tests but haven't been tried in a DAW yet: play them, check routing, freeze and the knobs, then tune.
-- **Audio to patch (experimental):** the user points the agent at an audio file; the agent builds a patch that
-  sounds like it.
+- **Test by ear (user): match_audio** on your own recordings. Are the candidates in the right family, and is the
+  ranking what your ear says?
+- **Audio to patch, later:** fit several notes at once (key tracking of brightness and decay); two-layer layouts
+  (e.g. a physical body plus a noise transient); reverb in the recording estimated and added as an effect. On
+  the Salamander piano (best 0.92) the gap is energy between and below the partials (hammer and soundboard,
+  ~20 dB more at 3.5-7 kHz) that no harmonic layout makes: probably the missing piano "fullness" too.

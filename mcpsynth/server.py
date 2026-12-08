@@ -144,6 +144,30 @@ def analyze_wav(path: str, include_image: bool = True) -> list:
 
 
 @mcp.tool(structured_output=False)
+def match_audio(path: str, at_s: Optional[float] = None, time_s: float = 120.0,
+                layouts: Optional[list[str]] = None, name: Optional[str] = None) -> str:
+    """Make patches that sound like a recorded note (any audio file import_sample reads). Finds the notes in the
+    file and matches the clearest (or the one sounding at at_s seconds: use it for phrases), analyses it (pitch,
+    harmonics over time, inharmonicity, noise, envelope) to choose layouts and a starting point, then searches each
+    layout's parameters for time_s seconds (all CPU cores; tell the user it takes that long). layouts: any of
+    subtractive, wavetable (a table built from the recording's own harmonics), fm, physical, noise (default all
+    that fit). Returns the best candidate per layout, closest first, each a finished patch with Brightness and
+    Length macros (fit at 0.5), its distance (0 = identical; real instruments: ~0.5 good, ~1 same family) and a
+    WAV; plus target_wav, the matched slice. Play the target and the candidates to the user and let THEM pick;
+    then refine the pick by hand (effects, velocity, space) as usual. One note is matched: across the keyboard
+    the layout's key tracking is assumed, so check other notes."""
+    from . import audiomatch
+    try:
+        r = audiomatch.match_file(path, at_s=at_s, time_s=max(5.0, min(float(time_s), 900.0)),
+                                  layouts=tuple(layouts or audiomatch.LAYOUTS), out_dir=studio.RENDERS, name=name)
+    except FileNotFoundError:
+        return json.dumps({"ok": False, "errors": [f"no such file: {path}"]})
+    except ValueError as e:  # nothing to match, unreadable audio, layouts that don't fit
+        return _errors(e)
+    return json.dumps({"ok": True, **r}, indent=1)
+
+
+@mcp.tool(structured_output=False)
 def import_wavetable(path: str, name: str, frame_size: int = 2048, max_frames: int = 8) -> str:
     """Turn a WAV into a wavetable for a patch: returns {"name", "data"} to put in the patch's "wavetables" list;
     oscillators then use it with table: "<name>" (wavetable or granular; position morphs through its frames).

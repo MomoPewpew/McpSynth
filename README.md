@@ -163,6 +163,7 @@ Copy any of them into `~/.mcpsynth/library/` to see them in the plugin.
 | `validate_patch` | Checks a patch; errors name the field and the allowed range. |
 | `render`, `render_batch` | Render to WAV and return the analysis plus a spectrogram (a contact sheet for batches). |
 | `analyze_wav` | Analyzes any audio file, such as a reference sound you want matched. |
+| `match_audio` | Builds patches that sound like a recorded note (or a note picked from a phrase): analysis picks the layouts, a 2-minute search refines them, and you choose by ear. |
 | `import_wavetable`, `import_sample`, `import_sfz` | Bring your own wavetables, samples and SFZ instruments in. |
 | `fetch_samples` | Rebuild a sampler preset's instrument from its recipe (the pack's own download) on a new computer. |
 | `play`, `stop` | Play renders on your speakers. |
