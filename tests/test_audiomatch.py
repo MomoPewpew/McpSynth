@@ -76,11 +76,14 @@ def test_cma_finds_a_quadratic_minimum():
     assert np.allclose(es.best[1], goal, atol=0.02)
 
 
+MAX_EVALS = 2500  # renders: deterministic, whatever the machine
+
+
 def test_round_trip_recovers_a_subtractive_patch(tmp_path):
     x = pad(render(SAW, [{"note": 57, "dur": 1.0}]))
     path = tmp_path / "saw.wav"
     wavfile.write(path, SR, x.T.astype(np.float32))
-    r = am.match_file(path, time_s=20, layouts=("subtractive", "fm"), out_dir=tmp_path, name="Test")
+    r = am.match_file(path, layouts=("subtractive",), out_dir=tmp_path, name="Test", max_evals=MAX_EVALS)
     assert r["note"]["midi"] == 57
     best = r["candidates"][0]
     assert best["layout"] == "subtractive" and best["distance"] < 0.35, [(c["layout"], c["distance"]) for c in

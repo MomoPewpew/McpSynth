@@ -856,7 +856,8 @@ def _warm(_i) -> None:
     _render(build({p.name: p.init for p in params}), a)
 
 
-def search(x: np.ndarray, time_s: float = 120.0, layouts=LAYOUTS, seed: int = 0, keep: int = 3) -> dict:
+def search(x: np.ndarray, time_s: float = 120.0, layouts=LAYOUTS, seed: int = 0, keep: int = 3,
+           max_evals: int | None = None) -> dict:
     """Match the note in x (stereo, from its onset). Returns {"analysis", "candidates": [{layout, variant,
     distance, terms, values, patch}], "evaluations"}."""
     a = analyze_note(x)
@@ -906,6 +907,8 @@ def search(x: np.ndarray, time_s: float = 120.0, layouts=LAYOUTS, seed: int = 0,
             for k in alive:
                 states[k].tell(asks[k], [f for f, o in zip(fs, owners) if o == k])
             el = time.time() - t0
+            if max_evals:  # a budget in renders instead of seconds: the same result on any machine
+                el = time_s * evals / max_evals
             # successive halving: at 25%, 50% and 75% of the time the better half races on (each variant gets
             # at least MIN_GENS generations first)
             stage = int(4 * el / time_s)
@@ -997,7 +1000,7 @@ def finish_patch(c: dict, a: Analysis, name: str) -> dict:
 
 
 def match_file(path, at_s: float | None = None, time_s: float = 120.0, layouts=LAYOUTS, out_dir=None,
-               name: str | None = None, keep: int = 3) -> dict:
+               name: str | None = None, keep: int = 3, max_evals: int | None = None) -> dict:
     """The whole job: slice, analyse, search, finish; writes the target slice and each candidate as WAVs."""
     from scipy.io import wavfile
     bad = [lay for lay in layouts if lay not in LAYOUTS]
@@ -1005,7 +1008,7 @@ def match_file(path, at_s: float | None = None, time_s: float = 120.0, layouts=L
         raise ValueError(f"unknown layouts {bad}: use {list(LAYOUTS)}")
     x = load_audio(path)
     note, nt, ns = pick_note(x, at_s)
-    r = search(note, time_s=time_s, layouts=layouts, keep=keep)
+    r = search(note, time_s=time_s, layouts=layouts, keep=keep, max_evals=max_evals)
     a = r["analysis"]
     out_dir = Path(out_dir) if out_dir else None
     stem = Path(path).stem
