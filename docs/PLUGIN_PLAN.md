@@ -246,12 +246,12 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
 
 - **Test by ear (user):** granular from samples and granular from live audio input are covered by automated
   tests but haven't been tried in a DAW yet: play them, check routing, freeze and the knobs, then tune.
-- **Test by ear (user): match_audio** on your own recordings. Are the candidates in the right family, and is the
-  ranking what your ear says?
-- **Test by ear (user): the first matched presets.** In the library folder `matched/`: Matched Marble Machine
-  (wavetable, 0.50), Matched Glass (modal bar, 0.55), Matched Salamander Piano (FM, 0.92). Play them in the plugin
-  against the originals in `sampled/`, and try the Brightness and Length knobs. Every candidate and the target
-  slice are in `renders/matched/`, to check whether the ranking matches your ear.
+- **Test by ear (user): match_audio** on recordings of your own. On marble, glass and piano the right family
+  won. The ranking matched your ear for marble and glass but not for the piano (see "Audio to patch, later").
+- **Test in the DAW (user): the matched presets.** They were compared by ear against the recordings outside the
+  DAW (2026-12-08) and tuned. Matched Marble Machine and Matched Glass keep their Brightness and Length knobs;
+  Matched Salamander Piano is now the physical Grand re-tuned, with Hammer and Space knobs. Still to do: play
+  them in the plugin across the keyboard and at different velocities, and try the knobs.
 - **Granular from another preset:** a granular source that is another McpSynth preset, rendered inside the
   engine, so one patch can grain another (today: render it and import_sample the WAV, or route one instance into
   another's Sidechain with live_input). Build only if the workarounds fall short in use.
