@@ -31,6 +31,9 @@ DECAY_WIN = 1.5
 """Seconds after the onset the decay measure looks at (renders and recordings alike)."""
 BANDS = np.geomspace(100.0, 16000.0, 17)
 """Edges of the 16 bands the timbre measure compares (first 0.2 s of each hit)."""
+BAND_SLACK_DB = 2.0
+"""How far (dB) the middle 80% of the patch's notes may span past the recorded hits' range in a band before the
+timbre ranges shrink."""
 TIMBRE_FLOOR = 40.0
 """dB under the strongest band below which the timbre measure ignores a band."""
 UNIFORM_STD = 1 / math.sqrt(3)
@@ -295,6 +298,25 @@ def fit(patch: dict, recorded: list[np.ndarray], key: int, vel: float = 0.8, che
                 g = min(max(want / have, 1 / 3), 3.0)
                 r["amount"] = round(float(np.clip(r["amount"] * g, -caps[r["target"]], caps[r["target"]])), 3)
         # (routes are the same dicts as in out["modulation"]: scaled in place)
+        # no band may vary more than in the recording: a patch missing some of the recorded bands would otherwise
+        # reach the timbre score by over-driving the bands it has (one partial swinging past the fundamental)
+        RB = np.array([hit_features(x, bands=True)[1] for x in recorded])
+        rec_span = RB.max(0) - RB.min(0)  # a few recorded hits span about the middle 80% of the instrument's
+        # every route that changes the balance across the spectrum (not overall level, pitch, decay or attack)
+        timbre_routes = [r for r in routes if r["target"] not in ("amp.level", "pitch")
+                         and not r["target"].endswith((".decay", ".attack"))]
+        for _ in range(4):
+            if not timbre_routes:
+                break
+            PB = np.array([hit_features(y, bands=True)[1] for y in _render_hits(out, key, hold_s, gap_s, check_notes,
+                                                                                vel)])
+            span = np.percentile(PB, 90, axis=0) - np.percentile(PB, 10, axis=0)
+            over = float(np.max((span - BAND_SLACK_DB) / np.maximum(rec_span, 3.0)))
+            if over <= 1.0:
+                break
+            report.setdefault("band_limited", []).append(round(over, 2))
+            for r in timbre_routes:
+                r["amount"] = round(r["amount"] / over, 3)
         report["patch_spread"] = _named(spread(out), usable)
     return {"patch": out, "routes": routes, "report": report}
 

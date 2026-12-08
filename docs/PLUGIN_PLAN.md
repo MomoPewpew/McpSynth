@@ -262,7 +262,11 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     (one target per feature left timbre without any), loudest layer ±6 dB / quiet layers ±12, 40-note checks,
     demos from the median-spread seed of 16 (seed 0's draws ramped quiet to loud in every demo: the user heard
     it as "stacking"). Matched Glass reworked: layer 2 (2340 Hz) -12 dB, the 14 kHz ting replaced by a 4253 Hz
-    partial; timbre reached 6.9 of 10.2 dB; user: closer in tone, "much better".
+    partial; timbre reached 6.9 of 10.2 dB; user: closer in tone, "much better". Then the user heard it out of
+    tune at a steady pitch: partials were 21/-12.5/20 cents off (retuned) and the sine partials faded 3-4x slower
+    than the recorded ones (level and decay fitted per partial from 80 ms frames); a per-band range limit (middle
+    80% of notes within the recorded hits' span + 2 dB) shrinks spectral ranges. Timbre 7.3 of 10.2; user: "the
+    best so far". Pitch drops out rightly: the recording varies 0.35 cents.
 
 29. **Key tracking from recordings (done):** target `oscN.stiffness` (physical strings, read at key-down; Rust
     O_STIFF), and MCP tool `match_key_tracking` (mcpsynth/keytrack.py): level, brightness, decay and log2 B per
@@ -286,8 +290,10 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
   Matched Salamander Piano is now the physical Grand re-tuned, with Hammer and Space knobs. Since v0.22.0 Matched
   Glass varies per hit (round robins) and the piano has fitted key tracking. Still to do: play them in the plugin
   across the keyboard and at different velocities, and try the knobs; also Piano Cloud (granular source, v0.21.0).
-- **Round robins, later:** fitting a patch's average sound along with its spread (here a layer was 12 dB too
-  loud and a partial missing, found by hand from the per-hit partial table); pitch dropped out of the glass fit.
+- **Round robins, later:** fitting a patch's average sound along with its spread. On the glass all of it was
+  done by hand from per-partial tables: a layer 12 dB too loud, a missing partial, partials 12-21 cents off,
+  and sine partials fading 3-4x too slowly. A tool could track the recording's partials (frequency, level,
+  decay) and tune and fade the patch's layers to them before fitting the ranges.
 - **Audio to patch, later:** (several notes at once: done as match_key_tracking); two-layer layouts
   (e.g. a physical body plus a noise transient); reverb in the recording estimated and added as an effect. On
   the Salamander piano (best 0.92) the gap is energy between and below the partials (hammer and soundboard,
