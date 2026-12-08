@@ -164,6 +164,7 @@ Copy any of them into `~/.mcpsynth/library/` to see them in the plugin.
 | `render`, `render_batch` | Render to WAV and return the analysis plus a spectrogram (a contact sheet for batches). |
 | `analyze_wav` | Analyzes any audio file, such as a reference sound you want matched. |
 | `match_audio` | Builds patches that sound like a recorded note (or a note picked from a phrase): analysis picks the layouts, a 2-minute search refines them, and you choose by ear. |
+| `match_key_tracking` | Makes a patch change across the keyboard like a multisampled instrument: key routes for level, brightness, decay and inharmonicity. |
 | `match_round_robins` | Makes a patch vary from note to note the way recorded round robins of one note do: per-note random ranges on the parameters that matter. |
 | `import_wavetable`, `import_sample`, `import_sfz` | Bring your own wavetables, samples and SFZ instruments in. |
 | `fetch_samples` | Rebuild a sampler preset's instrument from its recipe (the pack's own download) on a new computer. |

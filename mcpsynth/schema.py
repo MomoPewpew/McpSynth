@@ -159,7 +159,7 @@ class PhysicalOsc(OscBase):
     breath_noise: float = Field(0.2, ge=0, le=1, description="tube only: air noise in the breath.")
     strings: int = Field(1, ge=1, le=3, description="hammer only: strings per key (a piano has 3 in the treble, 2 in the tenor, 1 in the bass). They beat and decay in two stages: a fast drop, then a long aftersound. Costs one string each.")
     string_detune_cents: float = Field(1.0, ge=0, le=10, description="hammer only: spread of the key's strings (1-2 = a tuned piano, 5+ = honky-tonk).")
-    stiffness: float = Field(0.0, ge=0, le=1, description="string only (pluck, strike, bow): a stiff string's overtones run sharp, as on a piano (0.5 = a piano's stretch; 1 = metallic). Higher notes are stiffer.")
+    stiffness: float = Field(0.0, ge=0, le=1, description="string only (pluck, strike, bow): a stiff string's overtones run sharp, as on a piano (0.5 = a piano's stretch; 1 = metallic). Higher notes are stiffer. Modulatable (read at key-down).")
     material: Literal[MATERIALS] = Field("marimba", description="modal only: which modes ring.")
     decay_s: float = Field(2.0, ge=0.02, le=30, description="Ring time (60 dB) of the fundamental (not tubes: they sound while blown). Modulatable (oscN.decay, time octaves).")
     brightness: float = Field(0.6, ge=0, le=1, description="How long the high partials ring relative to the fundamental: 0 = dull (nylon, felt), 1 = bright (steel, glass). Tubes: the bore's (reed, jet) or bell's (lips) tone. Modulatable.")
@@ -347,6 +347,7 @@ TARGET_UNITS = {
     "oscN.density": "granular: grains per second, octaves (+1 = twice as many)",
     "oscN.grain": "granular: grain length, octaves (+1 = twice as long)",
     "oscN.freeze": "granular live_input: freeze units (0..1; frozen at 0.5 and above); macros and mod_wheel only",
+    "oscN.stiffness": "physical string: stiffness units (0..1), read at key-down (key -> stiffness = a stretch that grows up the keyboard faster or slower than the built-in curve)",
     "oscN.hardness": "physical: hardness units (0..1): pluck/strike/bow read it at key-down (velocity = a harder hammer); friction: bow pressure; tubes: breath pressure",
     "oscN.index": "FM index, fm only",
     "oscN.feedback": "FM feedback (0..1), fm only",
@@ -800,7 +801,7 @@ class Patch(Strict):
                 allowed |= {"position", "density", "grain"} | ({"freeze"} if osc.live_input else set())
                 allowed.discard("detune")
             if osc.type == "physical":
-                allowed |= {"position", "brightness", "decay", "hardness"}
+                allowed |= {"position", "brightness", "decay", "hardness", "stiffness"}
             if osc.type == "fm":
                 allowed |= {"index", "feedback"}
             if getattr(osc, "fm_from", None):

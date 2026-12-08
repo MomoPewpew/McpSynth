@@ -202,6 +202,32 @@ def match_round_robins(patch: dict[str, Any], key: int, instrument: Optional[str
 
 
 @mcp.tool(structured_output=False)
+def match_key_tracking(patch: dict[str, Any], instrument: str, vel: float = 0.8, every: int = 2) -> str:
+    """Key tracking from a multisampled instrument: make a patch change from low keys to high ones the way the
+    instrument does (level, brightness, decay, and a stiff string's inharmonicity). The instrument (a sampler in the
+    store) and the patch are measured at the same keys (each sample at its own root, in the velocity layer holding
+    `vel`; every n-th sampled key); the per-octave trend of their difference (a median of pairwise slopes, so a few
+    odd keys like a piano's wound bass don't flatten it) becomes `key` routes, amounts per octave from C4, on the
+    parameters that move those measures (found by nudging the patch). A target the patch already tracks has its
+    route adjusted. Returns the patch, the routes (with `was` for adjusted ones), the slopes (wanted, achieved) and a
+    per-key table, plus two WAVs of an octave run (instrument, patch) to play to the user. Straight lines per octave
+    only: tell the user when a measure bends (per_key shows it). Needs a free macro slot (it measures with one)."""
+    from . import keytrack
+    try:
+        p = studio.parse_patch(patch)
+    except studio.PatchError as e:
+        return json.dumps({"ok": False, "errors": e.errors})
+    try:
+        notes = keytrack.instrument_notes(instrument, vel, step=max(1, int(every)))
+        r = keytrack.fit(patch if isinstance(patch, dict) else p.model_dump(mode="json", exclude_none=True), notes,
+                         vel=vel)
+        r.update(keytrack.demo_wavs(notes, r["patch"], studio.RENDERS, studio.slugify(p.name), vel=vel))
+    except ValueError as e:
+        return _errors(e)
+    return json.dumps({"ok": True, **r}, indent=1)
+
+
+@mcp.tool(structured_output=False)
 def import_wavetable(path: str, name: str, frame_size: int = 2048, max_frames: int = 8) -> str:
     """Turn a WAV into a wavetable for a patch: returns {"name", "data"} to put in the patch's "wavetables" list;
     oscillators then use it with table: "<name>" (wavetable or granular; position morphs through its frames).

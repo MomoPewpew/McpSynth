@@ -803,7 +803,8 @@ def render_voice(patch: Patch, plan: VoicePlan, vi: int, global_lfos: list, bpm:
             brm = np.broadcast_to(np.clip(osc.brightness + mods.get(f"{key}.brightness", n), 0, 1), (n,))
             dmul = np.broadcast_to(2.0 ** np.clip(mods.get(f"{key}.decay", n), -8, 8), (n,))
             hdm = np.broadcast_to(np.clip(osc.hardness + mods.get(f"{key}.hardness", n), 0, 1), (n,))
-            wave = physical_wave(osc, freq, segs, plan.note_ord, patch.seed, oi, posm, brm, dmul, hdm)
+            stm = np.broadcast_to(np.clip(osc.stiffness + mods.get(f"{key}.stiffness", n), 0, 1), (n,))
+            wave = physical_wave(osc, freq, segs, plan.note_ord, patch.seed, oi, posm, brm, dmul, hdm, stm)
             if osc.ring_with:
                 ra = np.clip(osc.ring_amount + mods.get(f"{key}.ring", n), 0, 1)
                 wave = wave * (1 - ra + ra * raw[osc.ring_with - 1])
@@ -1486,7 +1487,8 @@ STRING_WEIGHT = (1.0, 0.89, 0.65)
 instead of cancelling (three equal strings 1.5 cents apart go silent every few seconds)."""
 
 
-def hammer_string(osc: PhysicalOsc, fq: list, br: list, dm: list, ps: list, segs: list, hd: list) -> np.ndarray:
+def hammer_string(osc: PhysicalOsc, fq: list, br: list, dm: list, ps: list, segs: list, hd: list,
+                  seg_st: dict | None = None) -> np.ndarray:
     """Hammered stiff strings: each of the key's `strings` (detuned by string_detune_cents) is split at the hammer.
     Each key-down launches one felt hammer at all of them; each pushes it back by K/strings x compression^HAMMER_P
     until it bounces off. Level is normalized by the hammer speed (velocity sets the level elsewhere); hardness =
@@ -1516,14 +1518,20 @@ def hammer_string(osc: PhysicalOsc, fq: list, br: list, dm: list, ps: list, segs
     cpl = BRIDGE_COUPLING if S > 1 else 0.0
     bco = board_coeffs(BOARD_RING) if BOARD_GAIN else []
     by1, by2 = [0.0] * len(bco), [0.0] * len(bco)
+    if seg_st is None:
+        seg_st = {s0: osc.stiffness for s0 in starts}
+    st = sst = None  # stiffness set at the last key-down, and the one sa was solved for
     for i in range(n):
+        if i in seg_st and seg_st[i] != st:
+            st = seg_st[i]
+            key = None  # re-solve at the next grid point
         k = (fq[i], br[i], dm[i], ps[i]) if i % PHYS_GRID == 0 else key
         if k != key:
             key = k
             q = _round(192 * math.log2(fq[i] / 440))
-            if q != sq:
-                sq = q
-                sa = stiff_coeff(440 * 2 ** (q / 192), osc.stiffness)
+            if q != sq or st != sst:
+                sq, sst = q, st
+                sa = stiff_coeff(440 * 2 ** (q / 192), st)
             for j in range(S):
                 f = fq[i] * rat[j]
                 extra = STIFF_M * _ap1_delay(sa, TAU * f / SR) if sa else 0.0
@@ -1805,17 +1813,21 @@ def _exciter(osc: PhysicalOsc, n: int, segs: list, ords, seed: int, oi: int, fre
 
 
 def physical_wave(osc: PhysicalOsc, freq, segs: list, ords, seed: int, oi: int, pos, bright, dmul,
-                  hard=None) -> np.ndarray:
+                  hard=None, stiff=None) -> np.ndarray:
     """One physical-model oscillator for one voice (Rust: engine.rs `Phys`). Per sample, as the plugin runs it.
-    hard: hardness per sample (modulatable): the exciters read it at key-down; friction and tubes follow it."""
+    hard: hardness per sample (modulatable): the exciters read it at key-down; friction and tubes follow it.
+    stiff: stiffness per sample (modulatable), read at each key-down."""
     n = len(freq)
     if hard is None:
         hard = np.full(n, osc.hardness)
+    if stiff is None:
+        stiff = np.full(n, osc.stiffness)
+    seg_st = {s0: float(stiff[s0]) for s0, _ in segs if s0 < n}  # the stiffness each key-down sets
     fq, br, dm, ps, hd = (np.asarray(v, dtype=np.float64).tolist() for v in (freq, bright, dmul, pos, hard))
     if osc.exciter == "friction":
         return body_filter(osc, friction_string(osc, fq, br, dm, ps, segs, ords, seed, oi, hd))
     if osc.exciter == "hammer":
-        return body_filter(osc, hammer_string(osc, fq, br, dm, ps, segs, hd))
+        return body_filter(osc, hammer_string(osc, fq, br, dm, ps, segs, hd, seg_st))
     if osc.model == "tube":
         return body_filter(osc, tube_wave(osc, fq, br, ps, segs, ords, seed, oi, hd))
     exc = _exciter(osc, n, segs, ords, seed, oi, freq, pos, hd).tolist()
@@ -1828,14 +1840,18 @@ def physical_wave(osc: PhysicalOsc, freq, segs: list, ords, seed: int, oi: int, 
         sy = [0.0] * STIFF_M
         key = None
         sq = None  # the stiffness coefficient is solved on a 1/16-semitone grid (vibrato doesn't re-solve it)
+        st = sst = None  # stiffness set at the last key-down, and the one sa was solved for
         for i in range(n):
+            if i in seg_st and seg_st[i] != st:
+                st = seg_st[i]
+                key = None  # re-solve at the next grid point
             k = (fq[i], br[i], dm[i]) if i % PHYS_GRID == 0 else key
             if k != key:
                 key = k
                 q = _round(192 * math.log2(fq[i] / 440))
-                if q != sq:
-                    sq = q
-                    sa = stiff_coeff(440 * 2 ** (q / 192), osc.stiffness)
+                if q != sq or st != sst:
+                    sq, sst = q, st
+                    sa = stiff_coeff(440 * 2 ** (q / 192), st)
                 extra = STIFF_M * _ap1_delay(sa, TAU * fq[i] / SR) if sa else 0.0
                 N, c, b, p = string_coeffs(fq[i], osc.decay_s * dm[i], br[i], extra)
             x0 = buf[(i - N) & mask] if i >= N else 0.0

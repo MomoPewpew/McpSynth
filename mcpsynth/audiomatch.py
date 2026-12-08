@@ -208,25 +208,29 @@ def _harmonics(mono: np.ndarray, f0: float, at: int, K: int, B: float = 0.0) -> 
 
 def _stretch(mono: np.ndarray, f0: float, at: int) -> float:
     """B of f_k = k f0 sqrt(1 + B k^2), from the upper partials' peaks in ~0.5 s after the strike (0 when they
-    sit on the series)."""
+    sit on the series). Partials are followed upward: each is looked for where the B so far puts it, so a very
+    stiff string (a piano's top octave) is read as well as a nearly harmonic one."""
     seg = mono[at:at + int(0.5 * SR)]
     if len(seg) < int(0.2 * SR):
         return 0.0
     n = 1 << int(math.ceil(math.log2(len(seg) * 4)))
     S = np.abs(np.fft.rfft(seg * np.hanning(len(seg)), n))
     f = np.fft.rfftfreq(n, 1 / SR)
-    Bs, ws = [], []
-    for k in range(5, 40):
-        if k * f0 * 1.1 > 0.45 * SR:
+    floor = S.max() * 10 ** (-60 / 20)
+    Bs = []
+    for k in range(5, 60):
+        B0 = float(np.median(Bs)) if len(Bs) >= 2 else 0.0
+        fp = k * f0 * math.sqrt(1 + B0 * k * k)
+        lo, hi = (k * f0 * 0.995, k * f0 * 1.12) if len(Bs) < 2 else (fp * 0.985, fp * 1.015)
+        if hi > 0.45 * SR:
             break
-        m = (f > k * f0 * 0.995) & (f < k * f0 * 1.08) & (f < (k + 0.5) * f0)
+        m = (f > lo) & (f < hi)
         if not m.any():
             continue
-        i = np.argmax(np.where(m, S, 0))
-        if S[i] < S.max() * 10 ** (-60 / 20) or not (S[i - 1] < S[i] > S[i + 1]):
+        i = int(np.argmax(np.where(m, S, 0)))
+        if S[i] < floor or not (S[i - 1] < S[i] > S[i + 1]):
             continue
         Bs.append(((f[i] / (k * f0)) ** 2 - 1) / k ** 2)
-        ws.append(S[i])
     if len(Bs) < 3:
         return 0.0
     Bs = np.array(Bs)

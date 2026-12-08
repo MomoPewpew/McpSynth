@@ -162,7 +162,8 @@ const O_HARD: usize = 12;
 const O_DENS: usize = 13;
 const O_GRAIN: usize = 14;
 const O_FREEZE: usize = 15;
-const OSC_T: usize = 16;
+const O_STIFF: usize = 16;
+const OSC_T: usize = 17;
 const T_FILTER: usize = T_OSC + MAX_OSCS * OSC_T; // + filter * FILT_T + (0 cutoff | 1 resonance | 2 drive)
 const FILT_T: usize = 5; // cutoff, resonance, drive, vowel, fm
 /// envelope times: + envelope (0 amp, 1 env1, 2 env2) * 3 + (0 attack | 1 decay | 2 release)
@@ -1018,9 +1019,12 @@ struct PhysState {
     nn: u64,
     bursts: [Burst; 2],
     tb: TubeState,
-    /// stiff string: allpass coefficient and the stages' input/output
+    /// stiff string: allpass coefficient and the stages' input/output; the stiffness the last key-down set, and the
+    /// one `sa` was solved for
     sa: f64,
     sq: i64,
+    stf: f64,
+    sstf: f64,
     sx: [f64; STIFF_M],
     sy: [f64; STIFF_M],
     hs: [HString; 3],
@@ -1050,6 +1054,8 @@ impl Default for PhysState {
             tb: TubeState::default(),
             sa: 0.0,
             sq: i64::MIN,
+            stf: f64::NAN,
+            sstf: f64::NAN,
             hs: [HString::default(); 3],
             hm: HammerState::default(),
             by1: [0.0; BOARD_N],
@@ -1353,6 +1359,7 @@ fn parse_target(t: &str) -> Option<usize> {
             "density" => O_DENS,
             "grain" => O_GRAIN,
             "freeze" => O_FREEZE,
+            "stiffness" => O_STIFF,
             _ => return None,
         };
         return Some(T_OSC + (i - 1) * OSC_T + k);
@@ -3704,6 +3711,14 @@ impl Synth {
                             let pos = (ps.position + tg[to + O_POS]).clamp(0.0, 1.0);
                             let hd = (ps.hardness + tg[to + O_HARD]).clamp(0.0, 1.0);
                             let st = &mut v.phys[oi];
+                            if v.t == v.seg_on {
+                                // stiffness is read at key-down (Python: physical_wave seg_st)
+                                let sf = (ps.stiffness + tg[to + O_STIFF]).clamp(0.0, 1.0);
+                                if sf != st.stf {
+                                    st.stf = sf;
+                                    st.key[0] = f64::NAN; // re-solve at the next grid point
+                                }
+                            }
                             let friction = ps.exciter == Exciter::Friction;
                             let hammer = ps.exciter == Exciter::Hammer;
                             let blown = matches!(ps.exciter, Exciter::Reed | Exciter::Jet | Exciter::Lips);
@@ -3851,9 +3866,10 @@ impl Synth {
                                 if i % PHYS_GRID == 0 && st.key != [f0, br, dm, pos] {
                                     st.key = [f0, br, dm, pos];
                                     let q = (192.0 * (f0 / 440.0).log2() + 0.5).floor() as i64;
-                                    if q != st.sq {
+                                    if q != st.sq || st.stf != st.sstf {
                                         st.sq = q;
-                                        st.sa = stiff_coeff(440.0 * 2f64.powf(q as f64 / 192.0), ps.stiffness, sr, ps.hk.stiff);
+                                        st.sstf = st.stf;
+                                        st.sa = stiff_coeff(440.0 * 2f64.powf(q as f64 / 192.0), st.stf, sr, ps.hk.stiff);
                                     }
                                     let beta = pos.clamp(0.02, 0.5);
                                     for j in 0..ns {
@@ -3988,10 +4004,11 @@ impl Synth {
                                 if v.t % PHYS_GRID == 0 && (st.key[0] != f0 || st.key[1] != br || st.key[2] != dm) {
                                     st.key = [f0, br, dm, 0.0];
                                     let q = (192.0 * (f0 / 440.0).log2() + 0.5).floor() as i64;
-                                    if q != st.sq {
+                                    if q != st.sq || st.stf != st.sstf {
                                         // solved on a 1/16-semitone grid: vibrato doesn't re-solve it
                                         st.sq = q;
-                                        st.sa = stiff_coeff(440.0 * 2f64.powf(q as f64 / 192.0), ps.stiffness, sr, STIFF_CURVE);
+                                        st.sstf = st.stf;
+                                        st.sa = stiff_coeff(440.0 * 2f64.powf(q as f64 / 192.0), st.stf, sr, STIFF_CURVE);
                                     }
                                     let extra = if st.sa != 0.0 { STIFF_M as f64 * ap1_delay(st.sa, TAU * f0 / sr) } else { 0.0 };
                                     (st.n, st.c, st.b, st.p) = string_coeffs(f0, ps.decay_s * dm, br, extra, sr);

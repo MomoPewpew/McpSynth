@@ -75,6 +75,17 @@ velocity layer: hits at different strengths count as variation. Example: Glasses
 Glass: ±4.9 dB level with ±0.6 octave of ring time on one source, a quieter second source on level (the user
 heard the hits vary like the recording's with an earlier version of the fit).
 
+### Key tracking from a multisampled instrument (`match_key_tracking`)
+
+`match_key_tracking(patch, instrument)` measures a sampler instrument from the store at its sampled keys (each at
+its own root, one velocity layer) and the patch at the same keys: level, brightness, decay and a stiff string's
+inharmonicity. The per-octave trend of their difference becomes `key` routes on the parameters that move those
+measures (an existing key route is adjusted, `was` shows the old amount). Lines only: per_key in the report shows
+where a measure bends (a piano's wound bass is stretched like its treble, a V the line can't follow; the median of
+pairwise slopes keeps it from flattening the trend). Play `instrument_wav` and `patch_wav` (an octave run).
+Ear-tested: Salamander → Matched Salamander Piano (user: better than without): key → stiffness +0.08, decay
+-0.81, level -0.59 dB per octave.
+
 ### Working with the plugin in the user's DAW
 
 The user runs McpSynth plugin instances in their DAW, each with a name shown in its header ("synth 13").
@@ -411,6 +422,7 @@ Targets and the unit of `amount`:
 | `oscN.position` | 0..1 (wavetable; physical: pluck/strike point, bow point, reed stiffness, jet length, buzz) |
 | `oscN.brightness` | 0..1 (physical) |
 | `oscN.hardness` | 0..1 (physical: exciter hardness at key-down; bow or breath pressure) |
+| `oscN.stiffness` | 0..1 (physical string: read at key-down; `key → stiffness` steepens or flattens the stretch up the keyboard) |
 | `oscN.decay` | time octaves, +1 = rings twice as long (physical) |
 | `oscN.density` | octaves, +1 = twice the grains per second (granular) |
 | `oscN.grain` | octaves, +1 = grains twice as long (granular) |

@@ -256,6 +256,12 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     bounded least squares per direction; one correction from a 16-note check. Not yet: spectral detail per hit
     (partial levels), attack timing.
 
+29. **Key tracking from recordings (done):** target `oscN.stiffness` (physical strings, read at key-down; Rust
+    O_STIFF), and MCP tool `match_key_tracking` (mcpsynth/keytrack.py): level, brightness, decay and log2 B per
+    sampled key, Theil-Sen slopes of instrument minus patch, nudged-render Jacobian averaged over the keys,
+    bounded least squares, existing key routes adjusted, one correction. _stretch now follows partials upward
+    (reads B up to ~0.005). Not yet: curves (the piano's V-shaped stretch, wound bass), B above the top octaves.
+
 ## Next (todo)
 
 - **Test by ear (user):** granular from samples and granular from live audio input are covered by automated
