@@ -263,3 +263,9 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
   (e.g. a physical body plus a noise transient); reverb in the recording estimated and added as an effect. On
   the Salamander piano (best 0.92) the gap is energy between and below the partials (hammer and soundboard,
   ~20 dB more at 3.5-7 kHz) that no harmonic layout makes: probably the missing piano "fullness" too.
+  By-ear session 2026-12-08: the distance disagrees with the ear on pianos. The hand-fitted Grand Piano scored
+  1.77, worse than every matched candidate, yet sounded the most like a piano. A wavetable can't stretch partials,
+  so even with the right levels it sounds buzzy and saw-like. The matcher's own hammer search reached only 1.34.
+  What worked by ear, all on the Grand: hardness 0.6 with brightness 0.8 (the bell-like strike), hammer position
+  away from a partial's node (0.145 notched the 4th), and an early amp drop (decay 0.8 s, sustain 0.6). Ideas: a
+  per-partial decay term in the distance, and starting the physical search from the library Grand.
