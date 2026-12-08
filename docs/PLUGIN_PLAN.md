@@ -252,6 +252,9 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
   (wavetable, 0.50), Matched Glass (modal bar, 0.55), Matched Salamander Piano (FM, 0.92). Play them in the plugin
   against the originals in `sampled/`, and try the Brightness and Length knobs. Every candidate and the target
   slice are in `renders/matched/`, to check whether the ranking matches your ear.
+- **Granular from another preset:** a granular source that is another McpSynth preset, rendered inside the
+  engine, so one patch can grain another (today: render it and import_sample the WAV, or route one instance into
+  another's Sidechain with live_input). Build only if the workarounds fall short in use.
 - **Audio to patch, later:** fit several notes at once (key tracking of brightness and decay); two-layer layouts
   (e.g. a physical body plus a noise transient); reverb in the recording estimated and added as an effect. On
   the Salamander piano (best 0.92) the gap is energy between and below the partials (hammer and soundboard,
