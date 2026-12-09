@@ -84,21 +84,36 @@ def macro_reach(patch: dict) -> list[str]:
     return out
 
 
-def levels(patch: dict) -> list[str]:
-    """Clipping at the loudest playing (a full-velocity chord, and 16 repeated full-velocity notes so random ranges
-    reach their extremes), and patches far too quiet at a mid velocity."""
-    out = []
+def _peak(patch: dict) -> float:
     chord = [{"note": k, "start": 0.0, "dur": 1.5, "vel": 1.0} for k in (48, 55, 60, 64, 67)]
     reps = [{"note": 60, "start": 0.4 * i, "dur": 0.35, "vel": 1.0} for i in range(16)]
-    peak = max(float(np.abs(_render(patch, chord, 3.0)).max()), float(np.abs(_render(patch, reps, 7.0)).max()))
-    if peak > PEAK_MAX:
-        db = 20 * math.log10(peak / 0.9)
-        out.append(f"clips: peaks at {peak:.2f} ({20 * math.log10(peak):+.1f} dBFS) on a full-velocity chord or "
-                   f"repeated notes; lower master.level_db by about {db:.1f} dB (loudness-matched previews hide this)")
+    return max(float(np.abs(_render(patch, chord, 3.0)).max()), float(np.abs(_render(patch, reps, 7.0)).max()))
+
+
+def levels(patch: dict) -> list[str]:
+    """Clipping at the loudest playing (a full-velocity chord, and 16 repeated full-velocity notes so random ranges
+    reach their extremes), with the macros where they're saved, all at 0 and all at 1; and patches far too quiet at
+    a mid velocity (saved macros)."""
+    out = []
+    peak = _peak(patch)
+    worst, where = peak, ""
+    if patch.get("macros"):
+        for v in (0.0, 1.0):
+            p = json.loads(json.dumps(patch))
+            for mc in p["macros"]:
+                mc["value"] = v
+            pk = _peak(p)
+            if pk > worst:
+                worst, where = pk, f" with every macro at {v:g}"
+    if worst > PEAK_MAX:
+        db = 20 * math.log10(worst / 0.9)
+        out.append(f"clips: peaks at {worst:.2f} ({20 * math.log10(worst):+.1f} dBFS) on a full-velocity chord or "
+                   f"repeated notes{where}; lower master.level_db by about {db:.1f} dB (loudness-matched previews "
+                   "hide this)")
     from .analysis import loudness_lufs
     lufs = loudness_lufs(_render(patch, [{"note": 60, "start": 0.0, "dur": 1.5, "vel": 0.8}], 2.5), SR)
-    room = 20 * math.log10(0.9 / max(peak, 1e-9))
-    if lufs < QUIET_LUFS and peak <= PEAK_MAX and room >= 3.0:
+    room = 20 * math.log10(0.9 / max(worst, 1e-9))
+    if lufs < QUIET_LUFS and worst <= PEAK_MAX and room >= 3.0:
         out.append(f"quiet: a C4 at velocity 0.8 is {lufs:.0f} LUFS; master.level_db can rise by up to {room:.1f} dB "
                    "before the loudest playing clips")
     return out

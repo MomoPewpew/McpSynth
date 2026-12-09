@@ -305,13 +305,12 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     harmonics fit had saturated hardness, and Matched Glass peaked at 4x full scale behind loudness-matched demos).
     macro_reach: each macro at 0 vs 1 on a C4 at velocity 0.7 (strike, body, tail windows x 12 bands) must move
     some band 1.5 dB; velocity 0.3 is tried to tell a saturated target. levels: peak of a full-velocity chord and
-    16 repeated hits (random ranges reach their extremes) under 0.98, and a C4 at 0.8 above -32 LUFS when there's
+    16 repeated hits (random ranges reach their extremes) under 0.98 with the macros as saved, all at 0 and all at
+    1 (caught Piano Cloud at Drift 0, Marble Machine even as saved), and a C4 at 0.8 above -32 LUFS when there's
     3 dB of headroom. Warnings in send_to_instance, save_preset and the four match_* tools.
 
 ## Next (todo)
 
-- **Checks, later:** levels are checked at the macros' saved values only; maxed knobs can still clip (Matched
-  Glass did, +1.4 dBFS, fixed by hand).
 - **Partials, later:** layers that make several partials (a modal bar, a saw) follow only their strongest in
   match_partials (match_harmonics fits such layers' settings instead).
 - **Audio to patch, later:** (several notes at once: done as match_key_tracking; two-layer layouts tried on the

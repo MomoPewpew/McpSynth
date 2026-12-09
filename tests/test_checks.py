@@ -48,3 +48,11 @@ def test_live_input_macros_not_judged_offline():
 
 def test_never_raises():
     assert checks.check({"name": "t", "oscillators": [{"type": "nonsense"}]})[0].startswith("checks could not run")
+
+
+def test_clipping_at_maxed_macro_flagged():
+    p = _saw(modulation=[{"source": "macro1", "target": "filter1.cutoff", "amount": 2.0},
+                         {"source": "macro1", "target": "amp.level", "amount": 30.0}],
+             macros=[{"name": "Tone", "value": 0.0}])
+    w = checks.levels(p)
+    assert len(w) == 1 and "every macro at 1" in w[0]
