@@ -54,3 +54,10 @@ def test_name_resolution(data):
     data("a4", "synth 1")
     with pytest.raises(ValueError, match="2 instances"):
         instances.find_instance("synth 1")
+
+
+def test_closed_daw_picks_the_instance_heard_from_last(data):
+    data("b1", "synth 1", age=3600)
+    data("b2", "synth 1", age=120)
+    data("b3", "synth 1", age=7200)
+    assert instances.find_instance("synth 1").name == "b2"

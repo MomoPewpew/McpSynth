@@ -82,6 +82,10 @@ def find_instance(name: str) -> Path:
     if not pick:
         names = sorted({i.get("name") for _, i in _all_instances() if now - i.get("heartbeat_unix", 0) < ALIVE_SECS})
         raise ValueError(f"no plugin instance named '{name}'. Running instances: {names or 'none (is the DAW open?)'}")
+    if not alive and len(pick) > 1:
+        # none running (DAW closed): the old registrations of one name are usually the same instance seen over
+        # several sessions; take the one heard from last
+        pick = [max(pick, key=lambda t: t[1].get("heartbeat_unix", 0))]
     if len(pick) > 1:
         raise ValueError(f"{len(pick)} instances are named '{name}'; ask the user to rename one in the plugin header")
     return pick[0][0]
