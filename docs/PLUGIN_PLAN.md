@@ -327,10 +327,26 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     above a lowpassed source can't be told). The sampled recordings (glass, marble: mono and cut to silence; Salamander:
     close-miked) are dry; a door slam in a stairwell (stereo, ~2.8 s) fitted to 2.85 s, mix 0.73, and the user
     judged it the same space. Rooms keep their lows correlated; this reverb doesn't (0.4 vs 0.9 at 125 Hz).
+    Piano fullness (by ear, 2026-12-09, C4 at velocity 0.6): measured against the Salamander, the patch was mono
+    (coherence ~1.0 vs 0.1-0.45 above 1 kHz), its tail fell 12-17 dB/s vs 6-9, and its strike had 5-10 dB less
+    noise between the partials under 1.5 kHz. Uncapped match_reverb gave a 10.7 s hall ("2 in a big hall"); string
+    decay_s 8.5 -> 18 matched the mids' fall and was preferred; then a capped fit (decay <= 0.8 s, mix <= 0.4,
+    predelay <= 20 ms: 0.43 s, damped at 1.4 kHz, mix 0.49 with the Space default folded in) was "great; the
+    first time the fullness is returning". Limits max_decay_s / max_mix / max_predelay_ms added to match_reverb.
 
 ## Next (todo)
 
-- **Piano fullness, later:** (several notes at once: done as match_key_tracking; two-layer layouts tried on the
+- **Piano fullness, rest:** string decay and a short stereo space done (36). Still measured: the strike's
+  knock (5-10 dB more noise between the partials under 1.5 kHz in the first 30 ms; a broadband noise layer
+  sounded like a hi-hat before), the space's width is still short of the recording's (coherence 0.83-0.93 vs
+  0.36-0.46 above 1 kHz: a second, panned string copy struck elsewhere could give spaced-mic width), and only
+  C4 was tried: check the decay and space across the keyboard. Across the keyboard (C2-C6 run): only C2 was off,
+  "like a very slow flanger": the 3 strings' detune beating (2.35 cents; the 4th-5th partials wobble 3.9-4.2 dB
+  around their decay vs 0.3-1.8 in the Salamander). Detune 0.8 fixed C2 but made C4 duller (preferred 2.35), so a
+  per-key detune is wanted (string_detune_cents isn't modulatable; real bass notes have 1-2 strings, the
+  Salamander's C2 beats less). C2's fundamental is 31 dB too strong vs its 2nd partial (a key-tracked highpass,
+  110 Hz at C2, fixed the numbers but wasn't what the ear minded); its 8th partial (C5) rings audibly in the
+  recording too. Older notes: (several notes at once: done as match_key_tracking; two-layer layouts tried on the
   piano and dropped, see 32; reverb: done as match_reverb, see 36). On
   the Salamander piano (best 0.92) the gap is energy between and below the partials (hammer and soundboard,
   ~20 dB more at 3.5-7 kHz) that no harmonic layout makes: probably the missing piano "fullness" too.

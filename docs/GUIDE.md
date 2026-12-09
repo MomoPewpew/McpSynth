@@ -80,6 +80,10 @@ recording's room: how each octave band's tail falls over time, and how uncorrela
 room's diffuse sound; this keeps a source's own long decay from being read as room). Match the source first with
 the other tools, then the room. A mono recording is judged by its tail alone (the notes say so); a dry one gets
 no reverb. Play the three WAVs (recording, dry, fitted) and let the user judge the space, not the source.
+For a close-miked instrument (a sampled piano): if the dry patch's bands fall much faster than the recording's
+(`fall_db_s`), lengthen the source's own decay first; then fit a short stereo space with `max_decay_s=0.8,
+max_mix=0.4, max_predelay_ms=20`. Uncapped, the reverb becomes a hall covering a too short decay; the width two
+spaced mics hear comes from a short space (this brought the Salamander piano's fullness back, by ear).
 
 ### Partials from recordings (`match_partials`)
 

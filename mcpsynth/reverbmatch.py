@@ -30,6 +30,8 @@ COH_DB = 12.0
 PARAMS = (("decay_s", 0.2, 15.0, True), ("mix", 0.0, 1.0, False), ("damping_hz", 1000.0, 20000.0, True),
           ("predelay_ms", 0.0, 120.0, False), ("size", 0.0, 1.0, False))
 DRAWS = 40
+DEMO_S = 5.0
+"""Demo WAVs are cut to this many seconds from the onset (faded out at the end)."""
 EVALS = 200
 
 
@@ -112,28 +114,44 @@ def render(patch: dict, key: int, vel: float, hold_s: float, seconds: float) -> 
     return y[:, :int(seconds * SR)]
 
 
-def _apply(p: dict, i: int, u) -> dict:
+def _params(max_decay_s: float | None = None, max_mix: float | None = None,
+            max_predelay_ms: float | None = None) -> tuple:
+    """PARAMS with their upper ends lowered where asked."""
+    tops = {"decay_s": (max_decay_s, 0.25, 15.0), "mix": (max_mix, 0.05, 1.0),
+            "predelay_ms": (max_predelay_ms, 1.0, 120.0)}
+    out = []
+    for k, lo, hi, lg in PARAMS:
+        t = tops.get(k, (None,))[0]
+        out.append((k, lo, float(np.clip(t, tops[k][1], tops[k][2])) if t is not None else hi, lg))
+    return tuple(out)
+
+
+def _apply(p: dict, i: int, u, params=PARAMS) -> dict:
     q = json.loads(json.dumps(p))
-    for (k, lo, hi, lg), x in zip(PARAMS, u):
+    for (k, lo, hi, lg), x in zip(params, u):
         x = float(np.clip(x, 0.0, 1.0))
         q["fx"][i][k] = round(lo * (hi / lo) ** x if lg else lo + x * (hi - lo), 4)
     return q
 
 
-def _to_u(p: dict, i: int) -> np.ndarray:
+def _to_u(p: dict, i: int, params=PARAMS) -> np.ndarray:
     u = []
-    for k, lo, hi, lg in PARAMS:
+    for k, lo, hi, lg in params:
         v = float(np.clip(p["fx"][i].get(k, lo), lo, hi))
         u.append(math.log(v / lo) / math.log(hi / lo) if lg else (v - lo) / (hi - lo))
     return np.array(u)
 
 
 def fit(patch: dict, recorded: np.ndarray, key: int = 60, vel: float = 1.0, hold_s: float = 0.5,
-        seed: int = 0) -> dict:
+        seed: int = 0, max_decay_s: float | None = None, max_mix: float | None = None,
+        max_predelay_ms: float | None = None) -> dict:
     """Fit a reverb so `patch` played at `key` matches the recording (stereo, engine rate) in its room. Returns the
     patch (its first reverb set, or one added; macros routed to that reverb's mix keep their routes), the reverb's
     settings, the distance dry / before / after, and per band the tail's fall (dB/s) and the channels' coherence for
-    the recording, the patch dry and the patch fitted."""
+    the recording, the patch dry and the patch fitted. max_decay_s / max_mix / max_predelay_ms cap the search: on
+    the Salamander piano, uncapped, the reverb stood in for a string that died too fast (10.7 s: "a big hall"),
+    and capped at 0.8 s alone it went fully wet, dark and 110 ms late; with mix <= 0.4 and predelay <= 20 ms it
+    found the short stereo space that brought the piano's fullness back."""
     rec = np.asarray(recorded, float)
     if rec.ndim == 1:
         rec = np.vstack([rec, rec])
@@ -141,6 +159,9 @@ def fit(patch: dict, recorded: np.ndarray, key: int = 60, vel: float = 1.0, hold
     R = measure(rec)
     mono = bool(np.nanmin(R[1][R[0] > -RANGE_DB]) > 0.98) if (R[0] > -RANGE_DB).any() else True
     base, i = _slot(patch)
+    params = _params(max_decay_s, max_mix, max_predelay_ms)
+    for k, lo, hi, _ in params:  # the starting reverb within the limits
+        base["fx"][i][k] = float(np.clip(base["fx"][i].get(k, lo), lo, hi))
     secs = seconds + 0.1
 
     def score_p(p):
@@ -148,26 +169,26 @@ def fit(patch: dict, recorded: np.ndarray, key: int = 60, vel: float = 1.0, hold
 
     dry = _dry(base)
     s_dry = score_p(dry)
-    u0 = _to_u(base, i)
+    u0 = _to_u(base, i, params)
     s0 = score_p(base)
     seen = []
 
     def f(u):
         if (np.asarray(u) < -0.02).any() or (np.asarray(u) > 1.02).any():
             return 1e3
-        s = score_p(_apply(base, i, u))
+        s = score_p(_apply(base, i, u, params))
         seen.append((s, np.clip(u, 0, 1)))
         return s
 
     rng = np.random.default_rng(seed)
-    draws = [u0] + list(rng.uniform(0, 1, (DRAWS, len(PARAMS))))
+    draws = [u0] + list(rng.uniform(0, 1, (DRAWS, len(params))))
     ds = [f(u) for u in draws]
     starts = [draws[int(j)] for j in np.argsort(ds)[:2]]
     for st in starts:
-        simplex = np.clip(st + 0.1 * np.vstack([np.zeros(len(PARAMS)), np.eye(len(PARAMS))]), 0, 1)
+        simplex = np.clip(st + 0.1 * np.vstack([np.zeros(len(params)), np.eye(len(params))]), 0, 1)
         minimize(f, st, method="Nelder-Mead", options={"maxfev": EVALS, "initial_simplex": simplex})
     s_best, u_best = min(seen, key=lambda t: t[0])
-    out = _apply(base, i, u_best) if s_best < min(s0, s_dry) else (base if s0 <= s_dry else dry)
+    out = _apply(base, i, u_best, params) if s_best < min(s0, s_dry) else (base if s0 <= s_dry else dry)
     s_after = min(s_best, s0, s_dry)
 
     def summary(M):
@@ -194,7 +215,7 @@ def fit(patch: dict, recorded: np.ndarray, key: int = 60, vel: float = 1.0, hold
     if rv is None or rv.get("mix", 0) < 0.03 or s_dry - s_after < 0.3:
         notes.append("the recording sounds dry: no reverb improved the match")
     return {"patch": out, "report": {
-        "reverb": {k: rv[k] for k, *_ in PARAMS} if rv else None, "fx_index": i + 1,
+        "reverb": {k: rv[k] for k, *_ in params} if rv else None, "fx_index": i + 1,
         "distance": {"dry": round(s_dry, 2), "before": round(s0, 2), "after": round(s_after, 2)},
         "bands": bands, "notes": notes,
         "distance_is": "mean |dB| over octave bands x time of the levels, plus 12 dB per unit of coherence"}}
@@ -213,9 +234,17 @@ def demo_wavs(recorded: np.ndarray, patch: dict, fitted: dict, key: int, vel: fl
     rec = np.asarray(recorded, float)
     if rec.ndim == 1:
         rec = np.vstack([rec, rec])
-    secs = rec.shape[1] / SR + 0.5
+    on = _onset(rec)
+    secs = min(rec.shape[1] - on, int(DEMO_S * SR)) / SR
+    rec = rec[:, on:on + int(secs * SR)]
     ys = {"recording": rec, "dry": render(_dry(_slot(patch)[0]), key, vel, hold_s, secs),
           "fitted": render(fitted, key, vel, hold_s, secs)}
+    n = int(secs * SR)
+    fade = np.linspace(1.0, 0.0, int(0.3 * SR))
+    for k, y in ys.items():  # one length for all (a long recording would hold the others back), faded out
+        y = np.pad(y, ((0, 0), (0, max(0, n - y.shape[1]))))[:, :n].copy()
+        y[:, -len(fade):] *= fade
+        ys[k] = y
     ys = {k: y * 10 ** ((-20 - loudness_lufs(y, SR)) / 20) for k, y in ys.items()}
     pk = max(float(np.abs(y).max()) for y in ys.values())
     g = 0.98 / pk if pk > 0.98 else 1.0  # one gain for all: they stay at matched loudness

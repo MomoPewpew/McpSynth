@@ -320,7 +320,9 @@ def match_harmonics(patch: dict[str, Any], instrument: Optional[str] = None, key
 
 @mcp.tool(structured_output=False)
 def match_reverb(patch: dict[str, Any], path: Optional[str] = None, instrument: Optional[str] = None,
-                 key: int = 60, vel: float = 1.0, hold_s: float = 0.5, name: str = "reverb") -> str:
+                 key: int = 60, vel: float = 1.0, hold_s: float = 0.5, name: str = "reverb",
+                 max_decay_s: Optional[float] = None, max_mix: Optional[float] = None,
+                 max_predelay_ms: Optional[float] = None) -> str:
     """Fit a reverb so the patch sounds like it's in the recording's room. The recording: a WAV (`path`, one note or
     hit with its tail; the first few seconds are used) or a sampler instrument in the store (its zone at
     `key`/`vel`). Two cues are matched: how each octave band's level falls over time (length and damping of the
@@ -330,8 +332,12 @@ def match_reverb(patch: dict[str, Any], path: Optional[str] = None, instrument: 
     predelay_ms, size (~30 s). Match the source first (the other match_* tools): the reverb fits what's left.
     Returns the patch, the reverb settings, the distance (dry, before, after), per band the tail's fall (dB/s) and
     coherence (recording, dry, fitted), notes (a mono recording: judged by the tail alone; a dry one: no reverb
-    helped), and WAVs (recording, dry, fitted, at matched loudness) to play. Ear-tested on a door slam in a
-    stairwell. Rooms keep their lows more correlated than this reverb does."""
+    helped), and WAVs (recording, dry, fitted, at matched loudness, 5 s) to play. Ear-tested on a door slam in a
+    stairwell. Rooms keep their lows more correlated than this reverb does.
+    For a close-miked instrument (a sampled piano), first match its decay (compare each band's fall_db_s dry vs
+    recording: if dry falls much faster, lengthen the source's decay, not the reverb), then fit a short stereo
+    space with max_decay_s 0.8, max_mix 0.4, max_predelay_ms 20: uncapped it turns into a hall that covers a too
+    short decay, and the width of spaced mics comes from a short space (the Salamander's fullness came back so)."""
     from . import reverbmatch, roundrobin
     try:
         p = studio.parse_patch(patch)
@@ -364,7 +370,8 @@ def match_reverb(patch: dict[str, Any], path: Optional[str] = None, instrument: 
                 return json.dumps({"ok": False, "errors": [f"no zone of {instrument} plays key {key} at {vel}"]})
             rec = hits[0]
         pd = patch if isinstance(patch, dict) else p.model_dump(mode="json", exclude_none=True)
-        r = reverbmatch.fit(pd, rec, int(key), vel, hold_s)
+        r = reverbmatch.fit(pd, rec, int(key), vel, hold_s, max_decay_s=max_decay_s, max_mix=max_mix,
+                            max_predelay_ms=max_predelay_ms)
         r.update(reverbmatch.demo_wavs(rec, pd, r["patch"], int(key), vel, hold_s, studio.RENDERS,
                                        studio.slugify(name)))
         _checked(r)

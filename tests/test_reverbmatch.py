@@ -22,3 +22,12 @@ def test_a_known_reverb_comes_back():
 def test_a_dry_recording_gets_no_reverb():
     r = rm.fit(DOOR, rm.render(DOOR, 48, 1.0, 0.5, 3.5), 48, 1.0, 0.5)
     assert any("dry" in n for n in r["report"]["notes"])
+
+
+def test_limits_hold():
+    truth = {**DOOR, "fx": [{"type": "reverb", "decay_s": 3.0, "size": 0.8, "predelay_ms": 40, "mix": 0.7}]}
+    r = rm.fit(DOOR, rm.render(truth, 48, 1.0, 0.5, 3.5), 48, 1.0, 0.5, max_decay_s=0.8, max_mix=0.4,
+               max_predelay_ms=20)
+    rv = r["report"]["reverb"]
+    if rv:
+        assert rv["decay_s"] <= 0.8 + 1e-6 and rv["mix"] <= 0.4 + 1e-6 and rv["predelay_ms"] <= 20 + 1e-6
