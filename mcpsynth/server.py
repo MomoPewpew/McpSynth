@@ -219,7 +219,7 @@ def match_round_robins(patch: dict[str, Any], key: int, instrument: Optional[str
 @mcp.tool(structured_output=False)
 def match_partials(patch: dict[str, Any], key: int, instrument: Optional[str] = None,
                    paths: Optional[list[str]] = None, vel: float = 1.0, add_missing: bool = True,
-                   name: str = "partials") -> str:
+                   name: str = "partials", shape: bool = True) -> str:
     """Tune, level and fade a patch's layers to the partials of recorded hits of one note (from a sampler
     instrument in the store at `key`/`vel`, or WAV files in `paths`). The recording's strongest partials (up to 8,
     within 45 dB of the strongest) are tracked over time: frequency, level re the strongest, fade in dB/s. The
@@ -232,8 +232,12 @@ def match_partials(patch: dict[str, Any], key: int, instrument: Optional[str] = 
     before, after), the changes per layer, extra_partials (loud patch partials the recording doesn't have) and
     notes, plus two WAVs of 8 repeated hits (recording, patch) to play. Run it before match_round_robins: an
     inharmonic partial that is off in pitch, or rings longer than the recording's, sounds out of tune. Per-note
-    random routes stay in the patch (they're left out while measuring). A layer making several partials follows
-    its strongest."""
+    random routes stay in the patch (they're left out while measuring). A layer making several of the recorded
+    partials (a physical string or bar, FM, a wavetable) then has its own settings searched (shape=true: hardness,
+    brightness, position, decay, body_mix, a string's stiffness; fm index; wavetable position) so its partials'
+    levels over time, their tuning and the energy above them match together (~1 min per such layer); the report's
+    `shaped` gives the score before/after and the settings moved. For a piano across the keyboard,
+    match_harmonics fits at several keys."""
     from . import partials, roundrobin
     try:
         p = studio.parse_patch(patch)
@@ -246,7 +250,7 @@ def match_partials(patch: dict[str, Any], key: int, instrument: Optional[str] = 
         if not hits:
             return json.dumps({"ok": False, "errors": ["found no hits"]})
         r = partials.fit(patch if isinstance(patch, dict) else p.model_dump(mode="json", exclude_none=True), hits,
-                         int(key), add_missing=add_missing)
+                         int(key), add_missing=add_missing, shape=shape)
         r.update(roundrobin.demo_wavs(hits, r["patch"], int(key), studio.RENDERS, studio.slugify(name)))
         _checked(r)
     except FileNotFoundError as e:

@@ -27,6 +27,19 @@ MATCH_CENTS = 60.0
 TRACK_CENTS = 25.0
 HOLD_S = 1.5
 GAP_S = 3.0
+SHAPE_EVALS = 300
+"""Renders per layer when a layer making several recorded partials has its settings searched (shape): ~7 s for a
+physical string; on a known string 300 recovered the settings exactly, 60 got halfway."""
+SHAPE_CLIP_DB = 30.0
+SHAPE_DRAWS = 40
+"""Random settings tried first: the best one, if it beats the layer's own, starts a second local search (the
+better end wins). On the Salamander C4 the search from the layer's own settings alone got stuck (7.2 -> 6.8); on a
+known string only it came back exactly."""
+CENTS_PER_DB = 10.0
+ABOVE_WEIGHT = 3
+"""The energy above the tracked partials counts as this many partials in the shape score: at 1 the Salamander search
+still brightened the string until it buzzed; 3 and 7 sounded the same by ear, and the best."""
+"""In the shape score, this many cents off count as much as 1 dB."""
 
 
 def _onset(m: np.ndarray) -> int:
@@ -113,6 +126,26 @@ def track(hits: list[np.ndarray], freqs: np.ndarray, rel: bool = True) -> tuple[
     if rel:
         L -= np.nanmax(L[0])
     return np.nanmedian(np.array(F), axis=0), L
+
+
+def above(hits: list[np.ndarray], fmax: float, fref: float, frames: int = 5) -> np.ndarray:
+    """Energy above the highest tracked partial (fmax, up to 16 kHz) at the first FRAMES, in dB re the peak at fref
+    (median over hits): the partials and noise the tracked ones leave out, e.g. the buzz of too bright a string."""
+    out = []
+    for h in hits:
+        m = h.mean(0)
+        on = _onset(m)
+        row = np.full(frames, np.nan)
+        for i, t in enumerate(FRAMES[:frames]):
+            s = m[on + int(t * SR):on + int(t * SR) + int(FRAME_S * SR)]
+            if len(s) < int(FRAME_S * SR):
+                break
+            S, f = _spec(s)
+            hi = S[(f > fmax * 1.08) & (f < 16000)].sum()
+            ref = S[(f > fref * 2 ** (-TRACK_CENTS / 1200)) & (f < fref * 2 ** (TRACK_CENTS / 1200))].max()
+            row[i] = 10 * math.log10(float(hi) + 1e-30) - 10 * math.log10(float(ref) + 1e-30)
+        out.append(row)
+    return np.nanmedian(np.array(out), axis=0)
 
 
 def decay_rate(levels: np.ndarray) -> float:
@@ -210,8 +243,48 @@ def _new_sine(freq: float, key: int, level_db: float, decay_s: float) -> dict:
             "amp_env": {"attack_s": 0.0005, "decay_s": round(decay_s, 4), "sustain": 0.0, "release_s": 0.1}}
 
 
+def _shape_params(patch: dict, i: int) -> list:
+    """The layer's own settings that shape its partials against each other (no filters or amp envelope: those are
+    shared by every layer)."""
+    from . import harmonics
+    o = patch["oscillators"][i]
+    out = [c for c in harmonics.candidates(json.loads(json.dumps(patch)), i + 1) if c[0][0] == "oscillators"]
+    if o.get("type") == "physical" and o.get("model") == "string":
+        out.append((("oscillators", i, "stiffness"), 0.0, 1.0, False))
+    return out
+
+
+def _shape_score(rfreq, RL, pf, PL, js, r_above=None, p_above=None) -> float:
+    """How far a layer's partials (recorded partials js, the patch's at the same index) are from the recording's:
+    levels over time re the layer's strongest partial (dB, clipped) plus cents off / CENTS_PER_DB; a partial the
+    patch lacks costs SHAPE_CLIP_DB. With r_above/p_above (`above`), the energy above the tracked partials counts
+    as one more partial: without it a search can brighten a string until it buzzes (heard on the Salamander)."""
+    jr = max(js, key=lambda j: RL[0, j])
+    if not np.isfinite(pf[jr]) or not np.isfinite(PL[0, jr]):
+        return SHAPE_CLIP_DB
+    errs = []
+    for j in js:
+        if j == jr:
+            continue
+        if not np.isfinite(pf[j]):
+            errs.append(SHAPE_CLIP_DB)
+            continue
+        r = RL[:, j] - RL[0, jr]
+        q = PL[:, j] - PL[0, jr]
+        use = np.isfinite(r) & np.isfinite(q) & (RL[:, j] > -FLOOR_DB)
+        lv = float(np.mean(np.abs(np.clip(r[use] - q[use], -SHAPE_CLIP_DB, SHAPE_CLIP_DB)))) if use.any() else 0.0
+        cents = abs(1200 * math.log2(pf[j] / rfreq[j])) - abs(1200 * math.log2(pf[jr] / rfreq[jr]))
+        errs.append(lv + abs(cents) / CENTS_PER_DB)
+    if r_above is not None and p_above is not None:
+        use = np.isfinite(r_above) & np.isfinite(p_above)
+        if use.any():
+            errs += [float(np.mean(np.abs(np.clip(r_above[use] - p_above[use], -SHAPE_CLIP_DB, SHAPE_CLIP_DB))))] * \
+                ABOVE_WEIGHT
+    return float(np.mean(errs)) if errs else 0.0
+
+
 def fit(patch: dict, recorded: list[np.ndarray], key: int, vel: float = 0.8, add_missing: bool = True,
-        passes: int = 4) -> dict:
+        passes: int = 4, shape: bool = True) -> dict:
     """Tune, level and fade `patch`'s layers to the partials of the recorded hits of `key`. Returns the patch, the
     partial table (recorded, before, after), the changes and anything it couldn't do."""
     rf = find_partials(recorded)
@@ -271,39 +344,107 @@ def fit(patch: dict, recorded: list[np.ndarray], key: int, vel: float = 0.8, add
     elif missing:
         notes += [f"the patch has no partial at {rfreq[j]:.0f} Hz ({RL[0, j]:.0f} dB)" for j in missing]
     changes: dict[int, dict] = {}
-    for _ in range(passes):
+
+    def run_passes(n):
+        own = []
+        for _ in range(n):
+            pfreq, PL = measure(out)
+            m = pair(pfreq)
+            own[:] = _owners(out, key, vel, pfreq)
+            ref_j = int(np.nanargmax(RL[0]))
+            done_layers = set()
+            # strongest recorded partials first: a layer that makes several partials follows its strongest
+            for j in sorted(m, key=lambda j: -RL[0, j]):
+                k = m[j]
+                i = own[k]
+                if i is None or i in done_layers:
+                    continue
+                done_layers.add(i)
+                o = out["oscillators"][i]
+                ch = changes.setdefault(i, {})
+                off = 1200 * math.log2(pfreq[k] / rfreq[j])
+                if abs(off) > 0.3:
+                    c = o.get("cents", 0.0) - off
+                    semi = o.get("semitones", 0.0) + round(c / 100)
+                    o["semitones"], o["cents"] = semi, round(c - 100 * round(c / 100), 2)
+                    ch["cents"] = round(ch.get("cents", 0.0) - off, 1)
+                # level: the strongest partial is the reference (its layer keeps its level)
+                if j != ref_j and np.isfinite(PL[0, k]):
+                    d = RL[0, j] - PL[0, k]
+                    if abs(d) > 0.3:
+                        o["level_db"] = round(float(np.clip(o.get("level_db", -6.0) + d, -60, 6)), 2)
+                        ch["level_db"] = round(float(ch.get("level_db", 0.0) + d), 1)
+                pd = decay_rate(PL[:, k])
+                if np.isfinite(pd) and np.isfinite(rdec[j]) and pd > 0 and rdec[j] > 0 and abs(math.log(pd / rdec[j])) > 0.05:
+                    if _set_decay(o, pd / rdec[j]):
+                        ch["decay_x"] = round(float(ch.get("decay_x", 1.0) * pd / rdec[j]), 3)
+                    elif "decay" not in ch:
+                        ch["decay"] = "no decay to set (the layer sustains): give it an amp_env with sustain 0"
+        return own
+
+    own = run_passes(passes) if passes > 0 else []
+    shaped = {}
+    if shape:
+        from .harmonics import _from_u, _get, _to_u
+        from scipy.optimize import minimize
         pfreq, PL = measure(out)
         m = pair(pfreq)
-        own = _owners(out, key, vel, pfreq)
-        ref_j = int(np.nanargmax(RL[0]))
-        done_layers = set()
-        # strongest recorded partials first: a layer that makes several partials follows its strongest
-        for j in sorted(m, key=lambda j: -RL[0, j]):
-            k = m[j]
-            i = own[k]
-            if i is None or i in done_layers:
+        if not own:
+            own = _owners(out, key, vel, pfreq)
+        by_layer: dict[int, list[int]] = {}
+        for j, k in m.items():
+            if own[k] is not None:
+                by_layer.setdefault(own[k], []).append(j)
+        for i, js in sorted(by_layer.items()):
+            params = _shape_params(out, i)
+            if len(js) < 2 or not params:
                 continue
-            done_layers.add(i)
-            o = out["oscillators"][i]
-            ch = changes.setdefault(i, {})
-            off = 1200 * math.log2(pfreq[k] / rfreq[j])
-            if abs(off) > 0.3:
-                c = o.get("cents", 0.0) - off
-                semi = o.get("semitones", 0.0) + round(c / 100)
-                o["semitones"], o["cents"] = semi, round(c - 100 * round(c / 100), 2)
-                ch["cents"] = round(ch.get("cents", 0.0) - off, 1)
-            # level: the strongest partial is the reference (its layer keeps its level)
-            if j != ref_j and np.isfinite(PL[0, k]):
-                d = RL[0, j] - PL[0, k]
-                if abs(d) > 0.3:
-                    o["level_db"] = round(float(np.clip(o.get("level_db", -6.0) + d, -60, 6)), 2)
-                    ch["level_db"] = round(float(ch.get("level_db", 0.0) + d), 1)
-            pd = decay_rate(PL[:, k])
-            if np.isfinite(pd) and np.isfinite(rdec[j]) and pd > 0 and rdec[j] > 0 and abs(math.log(pd / rdec[j])) > 0.05:
-                if _set_decay(o, pd / rdec[j]):
-                    ch["decay_x"] = round(float(ch.get("decay_x", 1.0) * pd / rdec[j]), 3)
-                elif "decay" not in ch:
-                    ch["decay"] = "no decay to set (the layer sustains): give it an amp_env with sustain 0"
+            base = json.loads(json.dumps(out))
+            jr = max(js, key=lambda j: RL[0, j])
+            r_above = above(recorded, float(rfreq.max()), float(rfreq[jr]))
+
+            def score(u, base=base, params=params, js=js, jr=jr, r_above=r_above):
+                if (np.asarray(u) < -0.02).any() or (np.asarray(u) > 1.02).any():
+                    return 1e3
+                q = _from_u(base, params, u)
+                hs = _hits(q, key, vel, 1)
+                near = peaks_near(hs, rfreq)
+                ok = np.isfinite(near)
+                QL = np.full((len(FRAMES), len(near)), np.nan)
+                if ok.any():
+                    QL[:, ok] = track(hs, near[ok], rel=False)[1]
+                p_above = above(hs, float(rfreq.max()), float(near[jr])) if np.isfinite(near[jr]) else None
+                return _shape_score(rfreq, RL, near, QL, js, r_above, p_above)
+
+            u0 = _to_u(base, params)
+            s0 = score(u0)
+            starts = [u0]
+            rng = np.random.default_rng(0)
+            draws = rng.uniform(0, 1, (SHAPE_DRAWS, len(params)))
+            if len(draws):
+                ds = [score(u) for u in draws]
+                if min(ds) < s0:
+                    starts.append(draws[int(np.argmin(ds))])
+            best_u, best_s = u0, s0
+            for st in starts:  # from the layer's own settings, and from the best draw if it beat them
+                simplex = np.clip(st + 0.1 * np.vstack([np.zeros(len(params)), np.eye(len(params))]), 0, 1)
+                r = minimize(score, st, method="Nelder-Mead",
+                             options={"maxfev": SHAPE_EVALS, "initial_simplex": simplex})
+                if r.fun < best_s:
+                    best_u, best_s = r.x, float(r.fun)
+            if best_s < s0 - 0.2:
+                new = _from_u(base, params, best_u)
+                out["oscillators"][i] = new["oscillators"][i]
+                shaped[i] = {"partials": len(js), "score_db": [round(s0, 2), round(float(best_s), 2)],
+                             "params": params, "before": base}
+        if shaped:
+            run_passes(2)
+        for i, sh in shaped.items():  # settings as they end up (the last passes may move decay and tuning again)
+            sh["settings"] = {pth[-1]: [_get(sh["before"], pth), _get(out, pth)] for pth, *_ in sh.pop("params")
+                              if _get(sh["before"], pth) != _get(out, pth)}
+            del sh["before"]
+        shaped = {f"osc{i + 1}": sh for i, sh in shaped.items()}
+
     pfreq, PL = measure(out)
     m = pair(pfreq)
     table = []
@@ -326,6 +467,8 @@ def fit(patch: dict, recorded: list[np.ndarray], key: int, vel: float = 0.8, add
              for k in range(len(pfreq)) if k not in m.values() and PL[0, k] > -30]
     rep = {"partials": table,
            "changes": {f"osc{i + 1}": c for i, c in sorted(changes.items()) if c}}
+    if shaped:
+        rep["shaped"] = shaped
     if extra:
         rep["extra_partials"] = extra
         notes.append("the patch has partials the recording doesn't (extra_partials): lower or retune their layers")

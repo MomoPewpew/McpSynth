@@ -309,10 +309,18 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     1 (caught Piano Cloud at Drift 0, Marble Machine even as saved), and a C4 at 0.8 above -32 LUFS when there's
     3 dB of headroom. Warnings in send_to_instance, save_preset and the four match_* tools.
 
+35. **Shaped layers in match_partials (done):** a layer owning 2+ recorded partials gets its own settings searched
+    after the passes (harmonics.candidates without filters/amp envelope, plus a string's stiffness): 40 random
+    draws then Nelder-Mead (300 renders per start; ~55 s on the piano), scored on its partials' levels over time re its strongest (clipped 30 dB)
+    plus cents/10, plus the energy above the highest tracked partial (counted as 3 partials), then 2 more passes.
+    The local search runs from the layer's own settings and, if a draw beat them, from the best draw; the better
+    end wins (from a draw alone, a known string ended in another minimum; from its own settings it comes back
+    exactly). Salamander C4 by ear: the shape got closer but buzzed (brightness pushed to 1.0; the score didn't
+    see partials 9+); with the energy-above term brightness stayed ~0.4, and the final fit (hammer position 0.19,
+    more body) was judged the best of recording-matched versions, over the current Matched Salamander Piano.
+
 ## Next (todo)
 
-- **Partials, later:** layers that make several partials (a modal bar, a saw) follow only their strongest in
-  match_partials (match_harmonics fits such layers' settings instead).
 - **Audio to patch, later:** (several notes at once: done as match_key_tracking; two-layer layouts tried on the
   piano and dropped, see 32); reverb in the recording estimated and added as an effect. On
   the Salamander piano (best 0.92) the gap is energy between and below the partials (hammer and soundboard,

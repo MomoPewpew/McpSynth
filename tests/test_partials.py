@@ -45,3 +45,20 @@ def test_a_near_silent_layer_makes_room_for_a_missing_partial():
     assert any("replaced osc3" in n for n in rep["notes"]), rep
     assert not any(m["target"].startswith("osc3.") for m in r["patch"]["modulation"])
     assert all(row["after"] is not None for row in rep["partials"]), rep
+
+
+def test_a_layer_making_several_partials_has_its_settings_fitted():
+    def string(h, b, pos):
+        return {"name": "s", "oscillators": [{"type": "physical", "model": "string", "exciter": "hammer",
+                                              "hardness": h, "brightness": b, "position": pos, "decay_s": 8.0,
+                                              "strings": 1, "stiffness": 0.3}],
+                "envelopes": {"amp": {"attack_s": 0.001, "decay_s": 1.0, "sustain": 1.0, "release_s": 0.3}}}
+    rec = pt._hits(string(0.85, 0.8, 0.11), 60, 0.8, 3)
+    flat = pt.fit(string(0.3, 0.4, 0.14), rec, 60, shape=False)
+    r = pt.fit(string(0.3, 0.4, 0.14), rec, 60)
+
+    def err(res):
+        rows = [x for x in res["report"]["partials"] if x["after"]]
+        return sum(abs(x["after"]["level_db"] - x["level_db"]) for x in rows) / len(rows)
+    assert "osc1" in r["report"]["shaped"]
+    assert err(r) < 1.0 < err(flat)
