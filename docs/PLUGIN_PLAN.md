@@ -319,10 +319,19 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     see partials 9+); with the energy-above term brightness stayed ~0.4, and the final fit (hammer position 0.19,
     more body) was judged the best of recording-matched versions, over the current Matched Salamander Piano.
 
+36. **Reverb from recordings (done):** mcpsynth/reverbmatch.py, tool match_reverb. Octave bands 125 Hz-8 kHz read
+    at 13 times to 3.4 s (80 ms cells): level re the loudest cell and the channels' coherence; cells under -50 dB
+    left out (floor, fades). Distance: |dB| clipped 20 plus 12 dB per unit of coherence. The patch's first reverb
+    (or one added) searched over decay_s, mix, damping_hz, predelay_ms, size: 40 draws, Nelder-Mead from the best
+    two (~30 s). A known reverb comes back in decay, mix and size (predelay under the cell length and damping
+    above a lowpassed source can't be told). The sampled recordings (glass, marble: mono and cut to silence; Salamander:
+    close-miked) are dry; a door slam in a stairwell (stereo, ~2.8 s) fitted to 2.85 s, mix 0.73, and the user
+    judged it the same space. Rooms keep their lows correlated; this reverb doesn't (0.4 vs 0.9 at 125 Hz).
+
 ## Next (todo)
 
-- **Audio to patch, later:** (several notes at once: done as match_key_tracking; two-layer layouts tried on the
-  piano and dropped, see 32); reverb in the recording estimated and added as an effect. On
+- **Piano fullness, later:** (several notes at once: done as match_key_tracking; two-layer layouts tried on the
+  piano and dropped, see 32; reverb: done as match_reverb, see 36). On
   the Salamander piano (best 0.92) the gap is energy between and below the partials (hammer and soundboard,
   ~20 dB more at 3.5-7 kHz) that no harmonic layout makes: probably the missing piano "fullness" too.
   By-ear session 2026-12-08: the distance disagrees with the ear on pianos. The hand-fitted Grand Piano scored

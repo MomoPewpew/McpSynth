@@ -73,6 +73,14 @@ worse. What it can't copy: a real instrument's note-to-note differences in harmo
 the piano). A noise "knock" layer for the piano was tried and failed by ear (unfiltered: a hi-hat; lowpassed at
 the measured level: inaudible).
 
+### Reverb from recordings (`match_reverb`)
+
+`match_reverb(patch, path=...)` (or `instrument=..., key=...`) fits a reverb so the patch sounds like it's in the
+recording's room: how each octave band's tail falls over time, and how uncorrelated the two channels become (the
+room's diffuse sound; this keeps a source's own long decay from being read as room). Match the source first with
+the other tools, then the room. A mono recording is judged by its tail alone (the notes say so); a dry one gets
+no reverb. Play the three WAVs (recording, dry, fitted) and let the user judge the space, not the source.
+
 ### Partials from recordings (`match_partials`)
 
 `match_partials(patch, key, instrument=...)` (or `paths=[...]`) makes a patch's partials match a recorded note's:

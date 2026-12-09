@@ -319,6 +319,63 @@ def match_harmonics(patch: dict[str, Any], instrument: Optional[str] = None, key
 
 
 @mcp.tool(structured_output=False)
+def match_reverb(patch: dict[str, Any], path: Optional[str] = None, instrument: Optional[str] = None,
+                 key: int = 60, vel: float = 1.0, hold_s: float = 0.5, name: str = "reverb") -> str:
+    """Fit a reverb so the patch sounds like it's in the recording's room. The recording: a WAV (`path`, one note or
+    hit with its tail; the first few seconds are used) or a sampler instrument in the store (its zone at
+    `key`/`vel`). Two cues are matched: how each octave band's level falls over time (length and damping of the
+    tail), and how unlike each other the two channels become (a room's diffuse sound is uncorrelated; a dry close
+    source is not), which keeps a source's own long decay from being taken for room. The patch is played at `key`
+    for hold_s seconds, dry and with its first reverb (or one added) searched: decay_s, mix, damping_hz,
+    predelay_ms, size (~30 s). Match the source first (the other match_* tools): the reverb fits what's left.
+    Returns the patch, the reverb settings, the distance (dry, before, after), per band the tail's fall (dB/s) and
+    coherence (recording, dry, fitted), notes (a mono recording: judged by the tail alone; a dry one: no reverb
+    helped), and WAVs (recording, dry, fitted, at matched loudness) to play. Ear-tested on a door slam in a
+    stairwell. Rooms keep their lows more correlated than this reverb does."""
+    from . import reverbmatch, roundrobin
+    try:
+        p = studio.parse_patch(patch)
+    except studio.PatchError as e:
+        return json.dumps({"ok": False, "errors": e.errors})
+    if (instrument is None) == (path is None):
+        return json.dumps({"ok": False, "errors": ["give either path or instrument (with key)"]})
+    try:
+        if path:
+            from scipy.io import wavfile
+            from scipy.signal import resample_poly
+            import math
+
+            import numpy as np
+            import warnings
+            with warnings.catch_warnings():  # metadata chunks some editors write: harmless
+                warnings.simplefilter("ignore", wavfile.WavFileWarning)
+                sr, raw = wavfile.read(path)
+            y = raw.astype(np.float64)
+            if np.issubdtype(raw.dtype, np.integer):
+                y /= float(2 ** (8 * raw.dtype.itemsize - 1))
+            y = y.T if y.ndim == 2 else np.vstack([y, y])
+            if sr != reverbmatch.SR:
+                g = math.gcd(int(sr), reverbmatch.SR)
+                y = resample_poly(y, reverbmatch.SR // g, int(sr) // g, axis=1)
+            rec = y[:2]
+        else:
+            hits = roundrobin.instrument_hits(instrument, int(key), vel)
+            if not hits:
+                return json.dumps({"ok": False, "errors": [f"no zone of {instrument} plays key {key} at {vel}"]})
+            rec = hits[0]
+        pd = patch if isinstance(patch, dict) else p.model_dump(mode="json", exclude_none=True)
+        r = reverbmatch.fit(pd, rec, int(key), vel, hold_s)
+        r.update(reverbmatch.demo_wavs(rec, pd, r["patch"], int(key), vel, hold_s, studio.RENDERS,
+                                       studio.slugify(name)))
+        _checked(r)
+    except FileNotFoundError as e:
+        return json.dumps({"ok": False, "errors": [f"no such file: {e.filename}"]})
+    except ValueError as e:
+        return _errors(e)
+    return json.dumps({"ok": True, **r}, indent=1)
+
+
+@mcp.tool(structured_output=False)
 def match_key_tracking(patch: dict[str, Any], instrument: str, vel: float = 0.8, every: int = 1,
                        shape: str = "curve") -> str:
     """Key tracking from a multisampled instrument: make a patch change from low keys to high ones the way the
