@@ -338,8 +338,9 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
 
 - **Piano fullness, rest:** string decay and a short stereo space done (36). Still measured: the strike's
   knock (5-10 dB more noise between the partials under 1.5 kHz in the first 30 ms; a broadband noise layer
-  sounded like a hi-hat before), the space's width is still short of the recording's (coherence 0.83-0.93 vs
-  0.36-0.46 above 1 kHz: a second, panned string copy struck elsewhere could give spaced-mic width), and only
+  sounded like a hi-hat before), the space's width: done (2026-12-10) with a twin string (osc2 = osc1 with
+  its routes, hammer at 0.12, the two panned hard L/R, -3 dB each): coherence above 1 kHz 0.45/0.51/0.43 vs the
+  Salamander's 0.38/0.44/0.41, lows still shared; preferred over pan 0.8 and across C2-C6 (twice the CPU), and only
   C4 was tried: check the decay and space across the keyboard. Across the keyboard (C2-C6 run): only C2 was off,
   "like a very slow flanger": the 3 strings' detune beating (2.35 cents; the 4th-5th partials wobble 3.9-4.2 dB
   around their decay vs 0.3-1.8 in the Salamander). Detune 0.8 fixed C2 but made C4 duller (preferred 2.35), so a
