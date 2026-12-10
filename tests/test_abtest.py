@@ -33,7 +33,7 @@ def _post(url, body):
 def test_round_serves_page_and_reads_tiers(renders):
     ex = [_wav(renders / f"e{i}.wav", a) for i, a in enumerate((0.05, 0.3, 0.6))]
     ref = _wav(renders / "rec.wav", 0.2, 330.0, ch=1)
-    r = abtest.open_round([ex[0], {"path": ex[1], "label": "qq-bright"}, ex[2]], [ref], "closest?", blind=True,
+    r = abtest.open_round([ex[0], {"path": ex[1], "label": "qq-bright"}, ex[2]], [ref], "closest?",
                           open_browser=False, seed=1)
     rd = studio.RENDERS / "ab" / r["round"]
     meta = json.loads((rd / "round.json").read_text())

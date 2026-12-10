@@ -19,8 +19,10 @@ the **spectrogram image** returned by `render`, the **analysis numbers**, and **
 7. For a set of N sounds: use `render_batch` and compare them on the contact sheet. Then `save_preset`
    into one folder per request, with a `description` that says what the sound is for.
 8. Offer to `play` the results to the user (pass several paths to play them in sequence; `stop` ends playback)
-   With more than ~3 candidates, use `ab_test` instead: a page where the user ranks them in tiers by ear (blind,
-   loudness-matched, the original playable when matching), then `ab_results` for the tiers and their comment.
+   Whenever the user compares candidates (to zero in on a sound, matched or imagined; before vs after a change),
+   use `ab_test` instead: a page where they rank them in tiers by ear, then `ab_results`. It is always blind
+   (shuffled letters, loudness-matched, the original playable when matching); keep it blind in what you say:
+   don't name which letter is new, saved or your pick until they've sent. Knowing biases the ear.
    and ask which directions to pursue.
 9. **Tell the user, briefly, how you got the sound** (at most 3 sentences per reply, not per preset). Name the
    one or two decisions that matter, in plain synth terms, so they learn what the knobs do:
@@ -39,7 +41,9 @@ When the user wants "this sound" from an audio file, run `match_audio(path)` rat
   sounding at that time.
 - **What it does:** it analyses the note (pitch, harmonics over time, inharmonicity, noise, envelope) to pick
   layouts and a starting point. Then it searches each layout's few main parameters against a perceptual distance
-  (log-mel spectrograms, the loudness curve and the long-term spectrum; level doesn't count).
+  (log-mel spectrograms, the loudness curve and the long-term spectrum; level doesn't count). Pitched notes add
+  the partials' stretch (a piano's upper partials run sharp; without it the ear hears buzzy, saw-like), and
+  decaying notes each partial's decay rate.
 - **Layouts:**
   - `subtractive`: VA through an enveloped lowpass.
   - `wavetable`: a table made from the recording's own harmonics at moments from the attack on, swept by an
@@ -53,7 +57,8 @@ When the user wants "this sound" from an audio file, run `match_audio(path)` rat
 - **What you get back:** the best candidate per layout, closest first. Each has:
   - its `distance`: under ~0.3 is near-identical (a synth matching its own render), 0.5-0.7 a good match for a
     real instrument, around 1 the same family, over ~1.5 a different sound;
-  - its `terms`: spectrum, envelope, timbre. The largest one says what's off;
+  - its `terms`: spectrum, envelope, timbre, stretch (pitched), decay (decaying notes). The largest says what's
+    off: a large stretch on a piano means unstretched partials (wavetable, FM, subtractive can't stretch);
   - a WAV, plus a finished patch with Brightness and Length macros (the fit sits at 0.5).
 - **Then:** `play` the `target_wav` and the candidates to the user and let them choose. Refine the choice by hand:
   effects, velocity, key tracking (only one note was matched), space. The result is a starting point.

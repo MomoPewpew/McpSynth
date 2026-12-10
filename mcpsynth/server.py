@@ -34,7 +34,8 @@ mcp = MCPServer(
         "Agent-programmable synthesizer. Call synth_guide first in a session: it holds the patch format, "
         "units, sound-design recipes and how to read the analysis. Patches are JSON; render them to get a WAV, "
         "a spectrogram image and analysis numbers, then iterate. You cannot hear: use the spectrogram, the "
-        "analysis, and the user's ears (play) together. After you make or change sounds, tell the user in at most "
+        "analysis, and the user's ears together: ab_test (a blind tier list) whenever they compare candidates, play for "
+        "a single sound. After you make or change sounds, tell the user in at most "
         "3 sentences how you got the result, in plain synth terms (e.g. 'For the spacey feel I stacked detuned "
         "saws under a slow filter sweep and a 9 s reverb'), so they learn what the parameters do."
     ),
@@ -493,8 +494,9 @@ def fetch_samples(patch: dict[str, Any]) -> str:
 
 @mcp.tool(structured_output=False)
 def play(paths: list[str], gap_s: float = 0.6) -> str:
-    """Play one or more WAVs on the user's speakers, one after another (never overlapping), so THEY can judge.
-    Starting a new playback stops the current one. Tell the user the order, then ask for their opinion."""
+    """Play one or more WAVs on the user's speakers, one after another (never overlapping). For a single sound or a
+    quick listen; when the user compares candidates to choose between them, use ab_test (blind) instead.
+    Starting a new playback stops the current one."""
     try:
         return studio.play(paths, gap_s=gap_s)
     except (RuntimeError, FileNotFoundError) as e:
@@ -503,24 +505,27 @@ def play(paths: list[str], gap_s: float = 0.6) -> str:
 
 @mcp.tool(structured_output=False)
 def ab_test(examples: list[Any], references: Optional[list[Any]] = None, question: str = "",
-            tiers: Optional[list[str]] = None, blind: bool = True) -> str:
+            tiers: Optional[list[str]] = None) -> str:
     """Let the user rank sounds by ear on a local web page: a tier list (default S A B C D, best first) they fill
-    by dragging cards, playing each with a click. Use it instead of play when there are more than ~3 candidates,
-    e.g. a dozen variations of a patch (render_batch first, then pass the WAVs).
-    examples: 2-40 WAV paths, or {"path": ..., "label": ...} (the label is yours to tell them apart; the page shows
-    shuffled letters when blind). references: WAVs the user compares against, playable on the page (the recording
+    by dragging cards, playing each with a click. Use it whenever the user judges candidates to zero in on a sound
+    (matching a recording or their own idea, before vs after a change, variations): not play.
+    It is always blind: the page shuffles the examples and shows letters only. Keep it blind in what you say too:
+    before they send, don't tell them which letter is which or which one is new, the saved one or your favourite;
+    say only what varies across the set ("8 piano C4s with different hammer settings").
+    examples: 2-40 WAV paths (render_batch first), or {"path": ..., "label": ...} (the label is for you). references: WAVs the user compares against, playable on the page (the recording
     when matching; leave out for their own creative vision). question: what to judge, e.g. "Which is closest to
     the recording's attack?". All files are copied at matched loudness. Opens the page in the browser; then call
     ab_results with the round id to get the tiers."""
     from . import abtest
 
     try:
-        r = abtest.open_round(examples, references, question, tiers, blind)
+        r = abtest.open_round(examples, references, question, tiers)
     except (ValueError, FileNotFoundError) as e:
         return _errors(e)
     note = "opened in the browser" if r["opened"] else "open this link in a browser"
     return json.dumps({"ok": True, **r, "next": f"Tell the user the page is up ({note}: {r['url']}) and to press "
-                       "'Send to the agent' when done, then call ab_results with this round."}, indent=1)
+                       "'Send to the agent' when done, then call ab_results with this round. Don't reveal which example is which "
+                       "until they've sent."}, indent=1)
 
 
 @mcp.tool(structured_output=False)

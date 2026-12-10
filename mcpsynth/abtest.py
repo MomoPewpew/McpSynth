@@ -117,9 +117,10 @@ def _item(x, i: int, kind: str) -> dict:
 
 
 def open_round(examples: list, references: list | None = None, question: str = "", tiers: list[str] | None = None,
-               blind: bool = True, open_browser: bool = True, seed: int | None = None) -> dict:
+               open_browser: bool = True, seed: int | None = None) -> dict:
     """Make a round: examples (WAV paths or {path, label}) ranked against the question, references playable on the
-    page. blind: the page shows shuffled letters instead of labels."""
+    page. Always blind: the page shows the examples in a shuffled order as letters, never their labels or file
+    names (the user asked for this: knowing which one is the engine change biases them toward it)."""
     ex = [_item(x, i, "example") for i, x in enumerate(examples or [])]
     refs = [_item(x, i, "reference") for i, x in enumerate(references or [])]
     if not 2 <= len(ex) <= MAX_EXAMPLES:
@@ -131,19 +132,18 @@ def open_round(examples: list, references: list | None = None, question: str = "
     rd = root() / rid
     rd.mkdir(parents=True)
     order = list(range(len(ex)))
-    if blind:
-        random.Random(seed).shuffle(order)
+    random.Random(seed).shuffle(order)
     shown, jobs = [], []
     for pos, i in enumerate(order):
         sid = LETTERS[pos]
-        shown.append({"id": sid, "file": f"ex-{sid}.wav", "label": sid if blind else ex[i]["label"], "index": i})
+        shown.append({"id": sid, "file": f"ex-{sid}.wav", "label": sid, "index": i})
         jobs.append((ex[i]["path"], rd / f"ex-{sid}.wav"))
     rshown = []
     for j, r in enumerate(refs):
         rshown.append({"id": f"ref{j + 1}", "file": f"ref-{j + 1}.wav", "label": r["label"]})
         jobs.append((r["path"], rd / f"ref-{j + 1}.wav"))
     _matched(jobs)
-    meta = {"round": rid, "question": question, "tiers": tiers, "blind": blind, "created": time.time(),
+    meta = {"round": rid, "question": question, "tiers": tiers, "blind": True, "created": time.time(),
             "examples": [{**s, **ex[s["index"]]} for s in shown], "references": rshown}
     (rd / "round.json").write_text(json.dumps(meta, indent=1))
     page = {"round": rid, "question": question, "tiers": tiers,

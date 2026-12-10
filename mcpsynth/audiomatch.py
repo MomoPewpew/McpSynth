@@ -533,21 +533,91 @@ def _align(x: np.ndarray, L: int) -> np.ndarray:
     return y / r if r > 0 else y
 
 
+TRACK_K = 12
+"""Partials followed for the stretch and decay terms."""
+TRACK_S = (0.03, 2.5, 0.05)
+"""When they're read (start, end, step in s); the decay is fitted from 0.1 s on, partials within 70 dB of the top."""
+STRETCH_DEADBAND = 5.0
+"""Cents of the 12th partial's stretch that don't count (the estimate's noise between renders of one string)."""
+STRETCH_CENTS = 20.0
+"""Cents of stretch mismatch per unit of distance. The mel bands are too wide up top to see a piano's stretched
+partials (the 12th sits ~40 cents sharp); the ear hears them missing as buzzy, saw-like (by-ear session 2026-12-08:
+the hand-fitted Grand, stretch matched, beat every unstretched candidate that scored better)."""
+DECAY_DB_S = 10.0
+"""dB/s of per-partial decay mismatch per unit (the mean over partials, each clipped at 30): in one A/B round a dull
+hammer whose upper partials died 2x too fast was ranked last by ear but scored best without this."""
+
+
 @dataclass
 class Target:
     L: int
     mels: list
     env: np.ndarray
     lt: np.ndarray
+    f0: float | None = None
+    stretch_c: float = 0.0
+    slopes: np.ndarray | None = None
 
 
-def prepare_target(x: np.ndarray) -> Target:
+def _track_times(L: int) -> np.ndarray:
+    t0, t1, dt = TRACK_S
+    return np.arange(t0, min(t1, L / SR - 0.1), dt)
+
+
+def _harmonic_track(y: np.ndarray, f0: float, on: int, ts: np.ndarray, B: float) -> np.ndarray:
+    """_harmonics for partials 1..TRACK_K at each time in ts, at once: (len(ts), TRACK_K)."""
+    win = int(max(6 * SR / f0, 0.03 * SR))
+    starts = on + (ts * SR).astype(int)
+    y = np.pad(y, (0, max(0, int(starts[-1]) + win - len(y))))
+    w = np.hanning(win)
+    segs = np.lib.stride_tricks.sliding_window_view(y, win)[starts] * w
+    k = np.arange(1, TRACK_K + 1)
+    fk = k * f0 * np.sqrt(1 + B * k * k)
+    step = 0.25 * SR / win
+    f = (fk[:, None] + step * np.arange(-2, 3)[None, :]).ravel()
+    t = np.arange(win) / SR
+    E = np.exp(-2j * np.pi * f[:, None] * t[None, :])
+    A = np.abs(segs @ E.T).reshape(len(ts), TRACK_K, 5).max(axis=2) * 2 / w.sum()
+    A[:, fk > 0.45 * SR] = 0.0
+    return A
+
+
+def _partials_stretch(y: np.ndarray, f0: float) -> float:
+    return 1200 * math.log2(math.sqrt(1 + _stretch(y, f0, int(PREROLL_S * SR)) * TRACK_K ** 2))
+
+
+def _partials(y: np.ndarray, f0: float) -> tuple[float, np.ndarray | None]:
+    """The 12th partial's stretch in cents, and each tracked partial's decay in dB/s (None when the note is too
+    short); NaN for a partial that's too quiet to read."""
+    on = int(PREROLL_S * SR)
+    B = _stretch(y, f0, on)
+    cents = 1200 * math.log2(math.sqrt(1 + B * TRACK_K ** 2))  # as _partials_stretch
+    ts = _track_times(len(y))
+    if len(ts) < 10:
+        return cents, None
+    D = 20 * np.log10(_harmonic_track(y, f0, on, ts, B) + 1e-9)
+    top = D.max()
+    slopes = np.full(TRACK_K, np.nan)
+    for k in range(TRACK_K):
+        ok = (D[:, k] > top - 70) & (ts > 0.1)
+        if ok.sum() > 5:
+            slopes[k] = np.polyfit(ts[ok], D[ok, k], 1)[0]
+    return cents, slopes
+
+
+def prepare_target(x: np.ndarray, decaying: bool = False) -> Target:
+    """decaying (a struck or plucked note, analyze_note's call): count each partial's decay rate too (in a held
+    note the fit would read the release)."""
     L = x.shape[1]
     y = _align(x, L)
     mels = [_mel_db(y, *r) for r in RES]
     env = _frames_db(y)
     lt = _db(np.mean(10 ** (mels[0] / 10), axis=1))
-    return Target(L, mels, env, lt)
+    f0 = _f0(y[:min(L, SR)])
+    stretch_c, slopes = _partials(y, f0) if f0 else (0.0, None)
+    if not decaying:
+        slopes = None
+    return Target(L, mels, env, lt, f0, stretch_c, slopes)
 
 
 def distance(t: Target, audio: np.ndarray, parts: bool = False):
@@ -572,7 +642,19 @@ def distance(t: Target, audio: np.ndarray, parts: bool = False):
     top = t.lt.max()
     lterm = float(np.mean(np.abs(np.maximum(t.lt, top - 60) - np.maximum(lt, top - 60)))) / 6.0
     total = spec + 0.5 * e + 0.5 * lterm
-    return (total, {"spectrum": round(spec, 3), "envelope": round(e, 3), "timbre": round(lterm, 3)}) if parts else total
+    out = {"spectrum": round(spec, 3), "envelope": round(e, 3), "timbre": round(lterm, 3)}
+    if t.f0:
+        cents, slopes = _partials(y, t.f0) if t.slopes is not None else (_partials_stretch(y, t.f0), None)
+        st = max(0.0, abs(cents - t.stretch_c) - STRETCH_DEADBAND) / STRETCH_CENTS
+        total += st
+        out["stretch"] = round(st, 3)
+        if t.slopes is not None and slopes is not None:
+            ok = ~np.isnan(t.slopes)
+            diff = np.where(np.isnan(slopes[ok]), 30.0, np.minimum(np.abs(slopes[ok] - t.slopes[ok]), 30.0))
+            dc = float(np.mean(diff)) / DECAY_DB_S if ok.any() else 0.0
+            total += 0.5 * dc
+            out["decay"] = round(dc, 3)
+    return (total, out) if parts else total
 
 
 # ---------------------------------------------------------------- layouts
@@ -719,17 +801,29 @@ def _fm(a: Analysis, ratio: str):
     return params, build
 
 
+PIANO_START = {"ring": 19.8, "brightness": 0.8, "position": 0.145, "hardness": 0.6, "body_mix": 0.97,
+               "detune": 2.35, "drop": 0.6, "drop_s": 0.8}
+"""Where a hammered string's search starts: the hand-fitted Grand Piano (by ear the closest to the recorded grand,
+2026-12-08, while the search from generic settings found only 1-string, bodiless, short-ringing strings). Its
+drop (amp sustain 0.6 after 0.8 s) was the early fall that worked by ear."""
+
+
 def _physical(a: Analysis, variant: str):
     model, exciter, material = variant.split(":")
     ring = a.decay_s * 1.5 if a.decaying else 4.0
-    params = [P("ring", 0.05, 25.0, max(0.05, min(25.0, ring)), True),
-              P("brightness", 0.0, 1.0, 0.6),
-              P("position", 0.02, 0.5, 0.15),
-              P("hardness", 0.0, 1.0, 0.6),
+    piano = exciter == "hammer"
+    st = PIANO_START if piano else {}
+    params = [P("ring", 0.05, 25.0, st.get("ring", max(0.05, min(25.0, ring))), True),
+              P("brightness", 0.0, 1.0, st.get("brightness", 0.6)),
+              P("position", 0.02, 0.5, st.get("position", 0.15)),
+              P("hardness", 0.0, 1.0, st.get("hardness", 0.6)),
               P("stiffness", 0.0, 1.0, min(1.0, math.sqrt(max(a.stiffness_B, 0.0) / 0.0016))),
               P("release", 0.01, 6.0, max(0.05, a.release_s), True),
               P("noise_db", -60.0, -6.0, -50.0 + 40 * min(a.noise, 1.0)),
               P("noise_decay", 0.005, 4.0, 0.05, True)]
+    if piano:  # the piano's structure: 3 detuned strings on a soundboard, an early fall in level
+        params += [P("body_mix", 0.0, 1.0, st["body_mix"]), P("detune", 0.0, 6.0, st["detune"]),
+                   P("drop", 0.2, 1.0, st["drop"]), P("drop_s", 0.05, 4.0, st["drop_s"], True)]
 
     def build(v):
         osc = {"type": "physical", "model": model, "exciter": exciter, "decay_s": v["ring"],
@@ -739,8 +833,12 @@ def _physical(a: Analysis, variant: str):
             osc["stiffness"] = v["stiffness"]
         else:
             osc["material"] = material
-        p = {"oscillators": [osc, _noise_osc(v)],
-             "envelopes": {"amp": {"attack_s": 0.0005, "decay_s": 1.0, "sustain": 1.0, "release_s": v["release"]}}}
+        amp = {"attack_s": 0.0005, "decay_s": 1.0, "sustain": 1.0, "release_s": v["release"]}
+        if piano:
+            osc.update(strings=3, string_detune_cents=round(v["detune"], 3), body="soundboard",
+                       body_mix=round(v["body_mix"], 4))
+            amp.update(decay_s=v["drop_s"], sustain=round(v["drop"], 4))
+        p = {"oscillators": [osc, _noise_osc(v)], "envelopes": {"amp": amp}}
         return _tremolo(a, p)
     return params, build
 
@@ -976,7 +1074,7 @@ def search(x: np.ndarray, time_s: float = 120.0, layouts=LAYOUTS, seed: int = 0,
     """Match the note in x (stereo, from its onset). Returns {"analysis", "candidates": [{layout, variant,
     distance, terms, values, patch}], "evaluations"}."""
     a = analyze_note(x)
-    t = prepare_target(x)
+    t = prepare_target(x, a.decaying)
     vs = variants(a, tuple(layouts))
     if not vs:
         raise ValueError(f"none of the layouts {list(layouts)} fit this sound")

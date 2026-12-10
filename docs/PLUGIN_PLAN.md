@@ -357,12 +357,19 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     the letters back to labels and paths, waiting up to wait_s. First round (8 piano C4s vs the Salamander): only
     the Hammer knob separated (0.75 saved > 1 > 0.4); thump 0-1 and the twin in mono all tied on a single note.
 
+39. **Audio matching that agrees with the ear on pianos (done):** two terms in audiomatch.distance, both from
+    ear-ranked sets the old distance got wrong. Stretch (pitched notes): the 12th partial's stretch in cents vs the
+    target's, 5 c deadband, 20 c per unit; the mel bands are too wide up top to see a piano's stretched partials
+    (~40 c at the 12th), which the ear hears missing as buzzy (the Grand matched the stretch; wavetable/FM/
+    subtractive have none; the search's own string a quarter of it). Decay (decaying notes only: a held note's fit
+    reads its release): each of 12 partials' dB/s over 0.1-2.5 s, mean |diff| clipped 30, 10 dB/s per unit, x0.5
+    (Hammer 0.4's upper partials died 2x too fast: ranked last by ear, best by the old distance). Both sets now
+    rank as the ear did; a distance costs ~30 ms vs 16 (the partial tracking vectorised). The hammered-string
+    layout gets the piano's structure (3 strings, soundboard, early level drop; body_mix, detune, drop searched)
+    and starts from the hand-fitted Grand (PIANO_START). Blind rounds on the D#4 Salamander note: the old and new
+    distance from generic starts both reached only B tier; the seeded search (1.29) tied the Grand (1.46) in S.
+
 ## Next (todo)
 
 - **Test in the DAW (user): the Matched Salamander Piano** since 37 (detune curve, twin string, thump, short space;
   plugin installed 2026-12-10): across the keyboard and velocities, Hammer and Space knobs. Only heard offline.
-- **Audio matching vs the ear on pianos, later:** the matcher's distance disagrees with the ear here (the
-  hand-fitted Grand scored 1.77, worse than every matched candidate, and sounded the most like a piano). What
-  worked by ear, all on the Grand: hardness 0.6 with brightness 0.8 (the bell-like strike), the hammer away from a
-  partial's node, an early amp drop. Ideas: a per-partial decay term in the distance; start the physical search
-  from the library Grand. (A wavetable can't stretch partials: right levels still sound buzzy.)
