@@ -327,39 +327,41 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     above a lowpassed source can't be told). The sampled recordings (glass, marble: mono and cut to silence; Salamander:
     close-miked) are dry; a door slam in a stairwell (stereo, ~2.8 s) fitted to 2.85 s, mix 0.73, and the user
     judged it the same space. Rooms keep their lows correlated; this reverb doesn't (0.4 vs 0.9 at 125 Hz).
-    Piano fullness (by ear, 2026-12-09, C4 at velocity 0.6): measured against the Salamander, the patch was mono
-    (coherence ~1.0 vs 0.1-0.45 above 1 kHz), its tail fell 12-17 dB/s vs 6-9, and its strike had 5-10 dB less
-    noise between the partials under 1.5 kHz. Uncapped match_reverb gave a 10.7 s hall ("2 in a big hall"); string
-    decay_s 8.5 -> 18 matched the mids' fall and was preferred; then a capped fit (decay <= 0.8 s, mix <= 0.4,
-    predelay <= 20 ms: 0.43 s, damped at 1.4 kHz, mix 0.49 with the Space default folded in) was "great; the
-    first time the fullness is returning". Limits max_decay_s / max_mix / max_predelay_ms added to match_reverb.
+
+37. **Piano fullness (done, v0.25.0):** by ear against the Salamander grand, 2026-12-09/10. Measured at C4 (velocity
+    0.6): the patch was mono (coherence ~1.0 vs 0.1-0.45 above 1 kHz), its tail fell 12-17 dB/s vs 6-9, and its
+    strike had 5-10 dB less noise between the partials under 1.5 kHz. What fixed each, in order:
+    - Decay: string decay_s 8.5 -> 18 matched the mids' fall (preferred). Uncapped match_reverb had covered the
+      short decay with a 10.7 s hall ("2 in a big hall").
+    - A short stereo space: match_reverb capped at decay 0.8 s, mix 0.4, predelay 20 ms (0.43 s, damped at 1.4
+      kHz, mix 0.49): "the first time the fullness is returning". The caps became match_reverb's max_* options.
+    - Width: a twin string (osc2 = osc1 with its routes, hammer at 0.12, the two panned hard L/R, -3 dB each):
+      coherence above 1 kHz 0.45/0.51/0.43 vs 0.38/0.44/0.41, lows still shared; preferred over pan 0.8 and
+      across C2-C6 (twice the CPU).
+    - The strike: `thump` on hammered strings (the dormant soundboard modes at thump x 0.002, ring x 0.5): 0.5
+      brought the floor to -26/-45 dB vs -27/-42 and sounded better; a direct knock (HAMMER_KNOCK) on top was
+      masked by the attack.
+    - C2's "very slow flanger": the 3 strings' detune beating (every partial beats in proportion: a comb sweep).
+      `oscN.detune` on hammered strings (read at key-down) with a key curve, 0.8 cents at C2 and 2.35 from C4:
+      gone, C3 "identical". Dropped by ear: reactive bridge coupling (steadied the measured wobble, the flanger
+      stayed, C2's fundamental 37-50 cents sharp) and per-string stiffness spread (broke the sweep up, "doesn't
+      sound like a piano anymore"); a global detune of 0.8 dulled C4.
+    - Left alone: C2's fundamental is 31 dB too strong vs its 2nd partial on paper (a key-tracked highpass fixed
+      the numbers, the ear didn't mind); its 8th partial (C5) rings audibly in the recording too.
 
 ## Next (todo)
 
-- **Piano fullness, rest:** string decay and a short stereo space done (36). The strike's knock (5-10 dB more
-  noise between the partials under 1.5 kHz in the first 30 ms; a broadband noise layer sounded like a hi-hat
-  before): done (2026-12-10) as `thump` on hammered strings: the dormant soundboard modes (BOARD_*) at thump x
-  0.002, ring x 0.5; 0.5 brought the floor to -26/-45 dB vs the Salamander's -27/-42 and sounded better than none;
-  a direct knock (HAMMER_KNOCK) on top was inaudible, masked by the attack. Still: the space's width: done (2026-12-10) with a twin string (osc2 = osc1 with
-  its routes, hammer at 0.12, the two panned hard L/R, -3 dB each): coherence above 1 kHz 0.45/0.51/0.43 vs the
-  Salamander's 0.38/0.44/0.41, lows still shared; preferred over pan 0.8 and across C2-C6 (twice the CPU), and only
-  C4 was tried: check the decay and space across the keyboard. Across the keyboard (C2-C6 run): only C2 was off,
-  "like a very slow flanger": the 3 strings' detune beating (2.35 cents; the 4th-5th partials wobble 3.9-4.2 dB
-  around their decay vs 0.3-1.8 in the Salamander). Detune 0.8 fixed C2 but made C4 duller (preferred 2.35), so a
-  per-key detune is wanted: done (2026-12-10): `oscN.detune` on a hammered physical string adds to
-  string_detune_cents, read at key-down (both engines, golden case curves_key_string_detune); the piano's key curve
-  (0.8 cents at C2, 2.35 from C4) removed the flanger and left C3 "identical". Tried first and dropped by ear:
-  reactive bridge coupling (an integrator on the strings' mean: it steadied the measured wobble but the flanger
-  stayed, and pulled C2's fundamental 37-50 cents sharp) and per-string stiffness spread (broke the sweep up but
-  "doesn't sound like a piano anymore"). C2's fundamental is 31 dB too strong vs its 2nd partial (a key-tracked highpass,
-  110 Hz at C2, fixed the numbers but wasn't what the ear minded); its 8th partial (C5) rings audibly in the
-  recording too. Older notes: (several notes at once: done as match_key_tracking; two-layer layouts tried on the
-  piano and dropped, see 32; reverb: done as match_reverb, see 36). On
-  the Salamander piano (best 0.92) the gap is energy between and below the partials (hammer and soundboard,
-  ~20 dB more at 3.5-7 kHz) that no harmonic layout makes: probably the missing piano "fullness" too.
-  By-ear session 2026-12-08: the distance disagrees with the ear on pianos. The hand-fitted Grand Piano scored
-  1.77, worse than every matched candidate, yet sounded the most like a piano. A wavetable can't stretch partials,
-  so even with the right levels it sounds buzzy and saw-like. The matcher's own hammer search reached only 1.34.
-  What worked by ear, all on the Grand: hardness 0.6 with brightness 0.8 (the bell-like strike), hammer position
-  away from a partial's node (0.145 notched the 4th), and an early amp drop (decay 0.8 s, sustain 0.6). Ideas: a
-  per-partial decay term in the distance, and starting the physical search from the library Grand.
+- **Test in the DAW (user): the Matched Salamander Piano** since 37 (detune curve, twin string, thump, short space;
+  plugin installed 2026-12-10): across the keyboard and velocities, Hammer and Space knobs. Only heard offline.
+- **By-ear A/B testing page (the user's idea, 2026-12-10):** a matrix test like the automated ones, judged by the
+  operator's ears. The agent opens a local web page with ~20 examples (renders); the user drags them into a tier
+  list by how close each gets to their creative vision, or to the original sample(s) when matching, which the page
+  can also play. The agent reads the tiers back (what the top tier shares, what the bottom tier did) to steer the
+  next round: a much faster loop than playing files one by one and asking. Needs: serving the page and the WAVs
+  locally, playback at matched loudness (one click per example, no overlap), the drag-and-drop tiers, and a way
+  for the result to reach the agent (an MCP tool that opens a round and waits for, or polls, the submitted tiers).
+- **Audio matching vs the ear on pianos, later:** the matcher's distance disagrees with the ear here (the
+  hand-fitted Grand scored 1.77, worse than every matched candidate, and sounded the most like a piano). What
+  worked by ear, all on the Grand: hardness 0.6 with brightness 0.8 (the bell-like strike), the hammer away from a
+  partial's node, an early amp drop. Ideas: a per-partial decay term in the distance; start the physical search
+  from the library Grand. (A wavetable can't stretch partials: right levels still sound buzzy.)
