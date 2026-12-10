@@ -385,6 +385,13 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
 ## Next (todo)
 
 - **The piano's synthetic edge, rest:** the "bell-like fullness" of the real one (40), and the bass's flat upper
-  partials (a high-order dispersion design). Brightening still adds noise: find what else sits up there.
+  partials (a high-order dispersion design). Tried by ear 2026-12-10, all dropped (blind rounds vs the Salamander):
+  the strings driving the board modes ("hollow, like 50% plastic tube" either way; strongest worse); body_mix 0.4/0
+  (a little better, same hollowness); strike positions 1/8, 1/9; the stages' loop share 0.5 -> 0.85 (high notes keep
+  32 stages: the noise gone but "tone not as good"); a 4th-order lowpass in the loop (6-12 kHz) with brightness
+  +0.3-0.5 (8 kHz tied current once, then lost; 6 kHz worse). Measured: the synth has +10-20 dB at 0.8-4 kHz vs the
+  real in the sustain (the hollow, nasal balance), a too-bright strike above 5 kHz on chords, and its 3-6 kHz partials
+  die 1.3-1.8x faster on C4-C6; brightening's "noise" is extra ringing partials (98 peaks above 3 kHz vs the real's
+  69), not components between them. Next idea: the hammer's spectrum (where the 1-4 kHz excess comes from).
 - Nothing else open. Last DAW test (2026-12-10, Ardour, the Matched Salamander Piano with 37's changes): no bugs; "still
   audibly synthetic, but the most realistic synthetic tone so far".
