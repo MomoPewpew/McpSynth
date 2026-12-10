@@ -20,3 +20,6 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
 packages = ["mcpsynth"]
+
+[tool.setuptools.package-data]
+mcpsynth = ["abtest_page.html"]

@@ -19,6 +19,8 @@ the **spectrogram image** returned by `render`, the **analysis numbers**, and **
 7. For a set of N sounds: use `render_batch` and compare them on the contact sheet. Then `save_preset`
    into one folder per request, with a `description` that says what the sound is for.
 8. Offer to `play` the results to the user (pass several paths to play them in sequence; `stop` ends playback)
+   With more than ~3 candidates, use `ab_test` instead: a page where the user ranks them in tiers by ear (blind,
+   loudness-matched, the original playable when matching), then `ab_results` for the tiers and their comment.
    and ask which directions to pursue.
 9. **Tell the user, briefly, how you got the sound** (at most 3 sentences per reply, not per preset). Name the
    one or two decisions that matter, in plain synth terms, so they learn what the knobs do:

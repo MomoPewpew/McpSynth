@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>McpSynth · rank by ear</title>
+<style>
+  :root {
+    --bg: #15171c; --panel: #1d2027; --line: #2c3039; --text: #e7e9ee; --dim: #9aa1ae;
+    --accent: #6ea8fe; --card: #262a33; --card-hi: #303541;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, sans-serif; }
+  main { max-width: 1100px; margin: 0 auto; padding: 24px 20px 48px; }
+  h1 { font-size: 20px; font-weight: 600; margin: 0 0 4px; }
+  .sub { color: var(--dim); margin: 0 0 20px; }
+  .refs { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 18px; }
+  .refs .tag { color: var(--dim); margin-right: 4px; }
+  button { font: inherit; color: var(--text); background: var(--card); border: 1px solid var(--line);
+           border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+  button:hover { background: var(--card-hi); }
+  button.ref.playing { border-color: var(--accent); color: var(--accent); }
+  .board { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--panel); }
+  .row { display: flex; min-height: 76px; border-top: 1px solid var(--line); }
+  .row:first-child { border-top: 0; }
+  .row .name { flex: 0 0 72px; display: flex; flex-direction: column; align-items: center; justify-content: center;
+               font-weight: 700; font-size: 20px; color: #111; }
+  .row .name small { font-weight: 500; font-size: 11px; opacity: .7; }
+  .row.pool .name { background: transparent; color: var(--dim); font-size: 13px; font-weight: 600; }
+  .zone { flex: 1; display: flex; flex-wrap: wrap; gap: 8px; padding: 10px; align-content: flex-start; }
+  .zone.over { background: rgba(110, 168, 254, .08); }
+  .card { position: relative; width: 74px; height: 54px; border-radius: 8px; background: var(--card);
+          border: 2px solid transparent; display: flex; flex-direction: column; align-items: center;
+          justify-content: center; cursor: grab; user-select: none; overflow: hidden; }
+  .card:hover { background: var(--card-hi); }
+  .card.sel { border-color: var(--accent); }
+  .card.dragging { opacity: .4; }
+  .card .id { font-weight: 700; font-size: 18px; }
+  .card .lbl { font-size: 11px; color: var(--dim); max-width: 68px; white-space: nowrap; overflow: hidden;
+               text-overflow: ellipsis; }
+  .card .bar { position: absolute; left: 0; bottom: 0; height: 3px; width: 0; background: var(--accent); }
+  .card.heard::after { content: ""; position: absolute; top: 5px; right: 5px; width: 6px; height: 6px;
+                       border-radius: 50%; background: var(--dim); opacity: .6; }
+  .foot { display: flex; gap: 16px; margin-top: 18px; align-items: flex-start; flex-wrap: wrap; }
+  textarea { flex: 1; min-width: 260px; min-height: 64px; font: inherit; color: var(--text); background: var(--panel);
+             border: 1px solid var(--line); border-radius: 10px; padding: 10px; resize: vertical; }
+  .send { display: flex; flex-direction: column; gap: 6px; min-width: 200px; }
+  .send button { background: var(--accent); color: #0b1220; border: 0; font-weight: 600; padding: 10px 16px; }
+  .send button:hover { filter: brightness(1.08); background: var(--accent); }
+  #status { color: var(--dim); font-size: 13px; min-height: 18px; }
+  .keys { color: var(--dim); font-size: 13px; margin-top: 14px; }
+  kbd { font: 12px ui-monospace, monospace; background: var(--card); border: 1px solid var(--line);
+        border-radius: 4px; padding: 0 5px; }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="q"></h1>
+  <p class="sub" id="how"></p>
+  <div class="refs" id="refs"></div>
+  <div class="board" id="board"></div>
+  <div class="foot">
+    <textarea id="comment" placeholder="Anything to add? What did the best ones get right, what was off?"></textarea>
+    <div class="send">
+      <button id="submit">Send to the agent</button>
+      <div id="status"></div>
+    </div>
+  </div>
+  <p class="keys">Click a card to play it, click again to stop. Drag cards into tiers, or select one and press
+    <kbd>1</kbd>–<kbd id="lastkey">5</kbd> for a tier, <kbd>0</kbd> to unrank. <kbd>←</kbd> <kbd>→</kbd> pick the
+    next card and play it, <kbd>Space</kbd> plays or stops it, <kbd>R</kbd> plays the original.</p>
+</main>
+<script>
+const ROUND = /*ROUND*/null;
+const COLORS = ["#ff7f7f", "#ffbf7f", "#ffdf7f", "#bfff7f", "#7fffff", "#7fbfff", "#bf7fff", "#ff7fbf", "#c8c8c8"];
+const store = "mcpsynth-ab-" + ROUND.round;
+const audio = new Audio();
+let playing = null, selected = null;
+const plays = {}, refPlays = {};
+const place = {};  // id -> tier name or "" (unranked)
+
+document.getElementById("q").textContent = ROUND.question || "Rank these sounds";
+document.getElementById("how").textContent = ROUND.references.length
+  ? "Best tier first: how close does each get to the original? All files play at the same loudness."
+  : "Best tier first: how close does each get to what you're after? All files play at the same loudness.";
+document.getElementById("lastkey").textContent = ROUND.tiers.length;
+
+try { Object.assign(place, JSON.parse(localStorage.getItem(store) || "{}").place || {}); } catch (e) {}
+const saved = JSON.parse(localStorage.getItem(store) || "{}");
+if (saved.comment) document.getElementById("comment").value = saved.comment;
+function persist() {
+  localStorage.setItem(store, JSON.stringify({place, comment: document.getElementById("comment").value}));
+}
+
+// references
+const refs = document.getElementById("refs");
+if (ROUND.references.length) {
+  const t = document.createElement("span"); t.className = "tag"; t.textContent = "Original:"; refs.append(t);
+}
+for (const r of ROUND.references) {
+  const b = document.createElement("button");
+  b.className = "ref"; b.textContent = "▶ " + r.label; b.dataset.id = r.id;
+  b.onclick = () => toggle(r.id, r.file, true);
+  refs.append(b);
+}
+
+// board
+const board = document.getElementById("board");
+const zones = {};
+function row(name, i) {
+  const el = document.createElement("div");
+  el.className = "row" + (name === "" ? " pool" : "");
+  const n = document.createElement("div"); n.className = "name";
+  if (name === "") n.textContent = "unranked";
+  else { n.style.background = COLORS[i % COLORS.length]; n.innerHTML = ""; n.append(name);
+         const k = document.createElement("small"); k.textContent = "key " + (i + 1); n.append(k); }
+  const z = document.createElement("div"); z.className = "zone"; z.dataset.tier = name;
+  z.addEventListener("dragover", e => { e.preventDefault(); z.classList.add("over"); });
+  z.addEventListener("dragleave", () => z.classList.remove("over"));
+  z.addEventListener("drop", e => {
+    e.preventDefault(); z.classList.remove("over");
+    const id = e.dataTransfer.getData("text/plain");
+    const before = [...z.querySelectorAll(".card")].find(c => e.clientX < c.getBoundingClientRect().left +
+      c.offsetWidth / 2 && e.clientY < c.getBoundingClientRect().bottom);
+    move(id, name, before);
+  });
+  el.append(n, z); board.append(el); zones[name] = z;
+}
+ROUND.tiers.forEach(row);
+row("", -1);
+
+const cards = {};
+for (const ex of ROUND.examples) {
+  const c = document.createElement("div");
+  c.className = "card"; c.draggable = true; c.dataset.id = ex.id;
+  const big = document.createElement("div"); big.className = "id"; big.textContent = ex.id === ex.label ? ex.id : "";
+  const lbl = document.createElement("div"); lbl.className = "lbl"; lbl.textContent = ex.id === ex.label ? "" : ex.label;
+  if (ex.id !== ex.label) { big.textContent = ex.id; }
+  const bar = document.createElement("div"); bar.className = "bar";
+  c.append(big, lbl, bar);
+  c.addEventListener("click", () => { select(ex.id); toggle(ex.id, ex.file, false); });
+  c.addEventListener("dragstart", e => { e.dataTransfer.setData("text/plain", ex.id); c.classList.add("dragging"); });
+  c.addEventListener("dragend", () => c.classList.remove("dragging"));
+  cards[ex.id] = c;
+  const t = place[ex.id];
+  (zones[t !== undefined && t in zones ? t : ""]).append(c);
+}
+
+function move(id, tier, before) {
+  const c = cards[id]; if (!c) return;
+  if (before && before !== c) zones[tier].insertBefore(c, before); else zones[tier].append(c);
+  place[id] = tier;
+  // keep the stored order: rebuild from the DOM
+  persist();
+}
+function select(id) {
+  if (selected) cards[selected].classList.remove("sel");
+  selected = id; if (id) cards[id].classList.add("sel");
+}
+function toggle(id, file, isRef) {
+  if (playing === id && !audio.paused) { stopAudio(); return; }
+  stopAudio();
+  audio.src = file; audio.currentTime = 0; audio.play();
+  playing = id;
+  if (isRef) { refPlays[id] = (refPlays[id] || 0) + 1;
+               document.querySelector(`button.ref[data-id="${id}"]`).classList.add("playing"); }
+  else { plays[id] = (plays[id] || 0) + 1; cards[id].classList.add("heard"); }
+}
+function stopAudio() {
+  audio.pause();
+  if (playing && cards[playing]) cards[playing].querySelector(".bar").style.width = "0";
+  document.querySelectorAll("button.ref.playing").forEach(b => b.classList.remove("playing"));
+  playing = null;
+}
+audio.addEventListener("timeupdate", () => {
+  if (playing && cards[playing] && audio.duration)
+    cards[playing].querySelector(".bar").style.width = (100 * audio.currentTime / audio.duration) + "%";
+});
+audio.addEventListener("ended", stopAudio);
+
+function ordered() { return [...board.querySelectorAll(".card")].map(c => c.dataset.id); }
+document.addEventListener("keydown", e => {
+  if (e.target.tagName === "TEXTAREA") return;
+  const ids = ordered();
+  if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+    const i = selected ? ids.indexOf(selected) : -1;
+    const j = e.key === "ArrowRight" ? Math.min(ids.length - 1, i + 1) : Math.max(0, i - 1);
+    const id = ids[j]; select(id); stopAudio();
+    toggle(id, ROUND.examples.find(x => x.id === id).file, false); e.preventDefault();
+  } else if (e.key === " " && selected) {
+    toggle(selected, ROUND.examples.find(x => x.id === selected).file, false); e.preventDefault();
+  } else if ((e.key === "r" || e.key === "R") && ROUND.references.length) {
+    toggle(ROUND.references[0].id, ROUND.references[0].file, true);
+  } else if (selected && /^[0-9]$/.test(e.key)) {
+    const k = +e.key;
+    if (k === 0) move(selected, "", null);
+    else if (k <= ROUND.tiers.length) move(selected, ROUND.tiers[k - 1], null);
+  }
+});
+document.getElementById("comment").addEventListener("input", persist);
+
+document.getElementById("submit").onclick = async () => {
+  const tiers = {};
+  for (const t of ROUND.tiers) tiers[t] = [...zones[t].querySelectorAll(".card")].map(c => c.dataset.id);
+  const status = document.getElementById("status");
+  status.textContent = "Sending…";
+  try {
+    const r = await fetch(`/${ROUND.round}/submit`, {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({tiers, comment: document.getElementById("comment").value, plays,
+                            reference_plays: refPlays})});
+    if (!r.ok) throw new Error(r.status);
+    const j = await r.json();
+    status.textContent = j.submission > 1
+      ? `Sent again (${j.submission}). The agent reads the latest.`
+      : "Sent. You can change the tiers and send again.";
+  } catch (err) {
+    status.textContent = "Couldn't reach the agent's server (" + err.message + "). Is the MCP server still running?";
+  }
+};
+</script>
+</body>
+</html>

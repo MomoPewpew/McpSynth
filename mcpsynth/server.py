@@ -502,6 +502,42 @@ def play(paths: list[str], gap_s: float = 0.6) -> str:
 
 
 @mcp.tool(structured_output=False)
+def ab_test(examples: list[Any], references: Optional[list[Any]] = None, question: str = "",
+            tiers: Optional[list[str]] = None, blind: bool = True) -> str:
+    """Let the user rank sounds by ear on a local web page: a tier list (default S A B C D, best first) they fill
+    by dragging cards, playing each with a click. Use it instead of play when there are more than ~3 candidates,
+    e.g. a dozen variations of a patch (render_batch first, then pass the WAVs).
+    examples: 2-40 WAV paths, or {"path": ..., "label": ...} (the label is yours to tell them apart; the page shows
+    shuffled letters when blind). references: WAVs the user compares against, playable on the page (the recording
+    when matching; leave out for their own creative vision). question: what to judge, e.g. "Which is closest to
+    the recording's attack?". All files are copied at matched loudness. Opens the page in the browser; then call
+    ab_results with the round id to get the tiers."""
+    from . import abtest
+
+    try:
+        r = abtest.open_round(examples, references, question, tiers, blind)
+    except (ValueError, FileNotFoundError) as e:
+        return _errors(e)
+    note = "opened in the browser" if r["opened"] else "open this link in a browser"
+    return json.dumps({"ok": True, **r, "next": f"Tell the user the page is up ({note}: {r['url']}) and to press "
+                       "'Send to the agent' when done, then call ab_results with this round."}, indent=1)
+
+
+@mcp.tool(structured_output=False)
+def ab_results(round: str, wait_s: float = 240.0) -> str:
+    """The tiers from an ab_test round, best first: each example's label, path and how often the user played it,
+    plus unranked ones and their comment. Waits up to wait_s for them to send (submitted: false if not yet: call
+    again, or ask the user). They can send again after changes; the latest submission counts. Read the tiers for
+    what the top ones share and what the bottom ones did, and steer the next round from that."""
+    from . import abtest
+
+    try:
+        return json.dumps(abtest.results(round, min(max(wait_s, 0.0), 600.0)), indent=1)
+    except ValueError as e:
+        return _errors(e)
+
+
+@mcp.tool(structured_output=False)
 def stop() -> str:
     """Stop any playback started with play."""
     return studio.stop()

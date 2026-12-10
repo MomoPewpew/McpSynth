@@ -349,17 +349,18 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     - Left alone: C2's fundamental is 31 dB too strong vs its 2nd partial on paper (a key-tracked highpass fixed
       the numbers, the ear didn't mind); its 8th partial (C5) rings audibly in the recording too.
 
+38. **By-ear A/B rounds (done):** tools ab_test / ab_results (mcpsynth/abtest.py, abtest_page.html). ab_test copies
+    2-40 WAVs (and reference recordings) into renders/ab/<round>/ at -23 LUFS with one shared peak gain, writes a
+    tier-list page and serves it from a ThreadingHTTPServer on 127.0.0.1 inside the MCP process; the browser opens
+    it. Cards are shuffled letters (blind by default); click plays, drag or keys 1-9 place, R plays the original.
+    The page POSTs tiers, play counts and a comment to result.json (resend allowed, latest counts); ab_results maps
+    the letters back to labels and paths, waiting up to wait_s. First round (8 piano C4s vs the Salamander): only
+    the Hammer knob separated (0.75 saved > 1 > 0.4); thump 0-1 and the twin in mono all tied on a single note.
+
 ## Next (todo)
 
 - **Test in the DAW (user): the Matched Salamander Piano** since 37 (detune curve, twin string, thump, short space;
   plugin installed 2026-12-10): across the keyboard and velocities, Hammer and Space knobs. Only heard offline.
-- **By-ear A/B testing page (the user's idea, 2026-12-10):** a matrix test like the automated ones, judged by the
-  operator's ears. The agent opens a local web page with ~20 examples (renders); the user drags them into a tier
-  list by how close each gets to their creative vision, or to the original sample(s) when matching, which the page
-  can also play. The agent reads the tiers back (what the top tier shares, what the bottom tier did) to steer the
-  next round: a much faster loop than playing files one by one and asking. Needs: serving the page and the WAVs
-  locally, playback at matched loudness (one click per example, no overlap), the drag-and-drop tiers, and a way
-  for the result to reach the agent (an MCP tool that opens a round and waits for, or polls, the submitted tiers).
 - **Audio matching vs the ear on pianos, later:** the matcher's distance disagrees with the ear here (the
   hand-fitted Grand scored 1.77, worse than every matched candidate, and sounded the most like a piano). What
   worked by ear, all on the Grand: hardness 0.6 with brightness 0.8 (the bell-like strike), the hammer away from a
