@@ -384,8 +384,11 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
 
 ## Next (todo)
 
-- **The piano's synthetic edge, rest:** the "bell-like fullness" of the real one (40), and the bass's flat upper
-  partials (a high-order dispersion design). Tried by ear 2026-12-10, all dropped (blind rounds vs the Salamander):
+- **The piano's synthetic edge, rest:** the "bell-like fullness" of the real one (40). The bass's flat upper partials:
+  measured but not heard (2026-12-10): optimised biquad allpass cascades (renders/edge/abel.py: 15 sections at C2,
+  7 at G2, in tune within 9 cents to 5 kHz vs 107 / 34 for the stages) tied the stages by ear on C2 and G2, all
+  "more like a boom than a hammer hitting a string"; not built. (The bass's partials above 2-3.5 kHz do matter:
+  removing them was ranked worse.) C1's design didn't converge. Both leads now point at the hammer. Tried by ear 2026-12-10, all dropped (blind rounds vs the Salamander):
   the strings driving the board modes ("hollow, like 50% plastic tube" either way; strongest worse); body_mix 0.4/0
   (a little better, same hollowness); strike positions 1/8, 1/9; the stages' loop share 0.5 -> 0.85 (high notes keep
   32 stages: the noise gone but "tone not as good"); a 4th-order lowpass in the loop (6-12 kHz) with brightness
