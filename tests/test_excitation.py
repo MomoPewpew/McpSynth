@@ -50,3 +50,20 @@ def test_a_known_pattern_is_recovered():
 def test_no_hammer_is_an_error():
     with pytest.raises(ValueError):
         excitation.fit({"name": "s", "oscillators": [{"type": "va"}]}, {60: np.zeros((2, 100))})
+
+
+def test_panned_hammers_are_fitted_to_their_own_channel():
+    left = {**_piano()["oscillators"][0], "pan": -1.0}
+    right = {**_piano()["oscillators"][0], "pan": 1.0, "position": 0.2}
+    twin = {**_piano(), "oscillators": [left, right]}
+    pv = Patch.model_validate(twin)
+    notes = {}
+    for k in (40, 52):
+        y = np.asarray(studio._render_fast(pv, [Note(note=k, start=0, dur=0.6, vel=0.6)], 120.0, None), float)
+        notes[k] = y[:, :int(0.8 * 48000)][::-1].copy()  # the channels swapped: each side must take the other's
+    r = excitation.fit(twin, notes, vel=0.6)
+    assert {row["channel"] for row in r["keys"]} == {"left", "right"}
+    for row in r["keys"]:
+        assert row["after"] >= row["before"] - 0.01, row
+    o = r["patch"]["oscillators"]
+    assert o[0]["excitation"] != o[1]["excitation"]

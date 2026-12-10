@@ -448,7 +448,13 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
   Built: commuted excitation (milestone 42; its top end fixed). Left: C1's pattern (0.44), and the "depth" of the
   real bass. Tried for depth (blind, C1-C3, 2026-12-10): a real grand's string counts (1 string to C#1, 2 to F#2,
   then 3; `strings` is per oscillator, so spliced per note) and 1 string to F#2 both lost to 3 everywhere (C vs
-  B). The preset (its detune curve, excitation table, decay) was fitted with 3 strings, so a refit might differ. Tried by ear 2026-12-10, all dropped (blind rounds vs the Salamander):
+  B). The preset (its detune curve, excitation table, decay) was fitted with 3 strings, so a refit might differ.
+  Depth found (renders/edge/depth*.py, blind): the real partials alone keep it (S; the peaks between them don't
+  matter, swapped either way: A); the real envelope shapes on the synth don't add it (C, fast beating); the real
+  frequencies don't (B, tied the synth); the real partials in mono lose it (S -> C) and the synth's with the real
+  stereo image (each partial's left/right level and phase) gain it (B -> A). So "depth" is the recording's stereo
+  image: each microphone hears its own partial pattern. match_excitation now fits a hammer panned past halfway
+  to its own channel (the twin strings: osc1 left, osc2 right): bass A vs B, melody S vs B, over one shared table. Tried by ear 2026-12-10, all dropped (blind rounds vs the Salamander):
   the strings driving the board modes ("hollow, like 50% plastic tube" either way; strongest worse); body_mix 0.4/0
   (a little better, same hollowness); strike positions 1/8, 1/9; the stages' loop share 0.5 -> 0.85 (high notes keep
   32 stages: the noise gone but "tone not as good"); a 4th-order lowpass in the loop (6-12 kHz) with brightness

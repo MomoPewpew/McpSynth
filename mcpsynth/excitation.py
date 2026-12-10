@@ -118,19 +118,22 @@ def _corr(R: dict, P: dict, K: int = 24) -> float | None:
     return round(float(np.corrcoef(a, b)[0, 1]), 3)
 
 
-def fit(patch: dict, notes: dict[int, np.ndarray], vel: float = 0.6) -> dict:
-    """The patch with an excitation table on each hammer oscillator, from recorded notes {key: (2, n)}; a per-key
-    report of how well the partial pattern matches the recording before and after (correlation of the levels)."""
-    hs = _hammers(patch)
-    if not hs:
-        raise ValueError("the patch has no hammer oscillator (physical, exciter 'hammer') to shape")
-    keys = sorted(notes)
-    base = _strip(patch)
-    syn = _render(base, keys, vel)
+def _channel(osc: dict) -> int | None:
+    """The recording channel an oscillator is fitted to: left (0) or right (1) when panned past halfway (the twin
+    strings of a stereo piano), else both (None: their mean)."""
+    pan = float(osc.get("pan", 0.0))
+    return 0 if pan <= -0.5 else 1 if pan >= 0.5 else None
+
+
+def _pick(x: np.ndarray, ch: int | None) -> np.ndarray:
+    return x.mean(0) if ch is None else x[ch]
+
+
+def _table(notes: dict, syn: dict, ch: int | None) -> tuple[list, list]:
     table, rows = [], []
-    for k in keys:
+    for k in sorted(notes):
         f0 = 440 * 2 ** ((k - 69) / 12)
-        R, P = partial_levels(notes[k], f0), partial_levels(syn[k], f0)
+        R, P = partial_levels(_pick(notes[k], ch), f0), partial_levels(_pick(syn[k], ch), f0)
         noise = R.pop("noise", (0, -400))[1]
         P.pop("noise", None)
         top = max(v[1] for v in R.values()) if R else 0.0
@@ -138,9 +141,10 @@ def fit(patch: dict, notes: dict[int, np.ndarray], vel: float = 0.6) -> dict:
                     and (R[j][0] * f0 < FLOOR_HZ or R[j][1] > top - FLOOR_DB))
         if len(ks) < 2:
             continue
+        row = {"key": k, "channel": {0: "left", 1: "right", None: "mid"}[ch], "partials": 0, "before": _corr(R, P)}
+        rows.append(row)
         if len(ks) < MIN_PARTIALS:
             table.append({"key": k, "points": [[1.0, 0.0]]})
-            rows.append({"key": k, "partials": 0, "before": _corr(R, P)})
             continue
         d = np.array([R[j][1] - P[j][1] for j in ks])
         # the note's energy kept: the gains' mean, weighted by the patch's partial powers, is 0 dB
@@ -155,15 +159,37 @@ def fit(patch: dict, notes: dict[int, np.ndarray], vel: float = 0.6) -> dict:
                 last = r
         pts.append([round(pts[-1][0] * END_RATIO, 4), 0.0])
         table.append({"key": k, "points": pts})
-        rows.append({"key": k, "partials": len(pts), "before": _corr(R, P)})
-    if not table:
-        raise ValueError("no key had partials to compare (are the notes pitched?)")
+        row["partials"] = len(pts)
+    return table, rows
+
+
+def fit(patch: dict, notes: dict[int, np.ndarray], vel: float = 0.6) -> dict:
+    """The patch with an excitation table on each hammer oscillator, from recorded notes {key: (2, n)}; a per-key
+    report of how well the partial pattern matches the recording before and after (correlation of the levels). A
+    hammer panned left (right) past halfway is fitted to the recording's left (right) channel: the recording's
+    stereo image (each microphone hears its own partial pattern) is the bass's "depth" (blind: the real partials
+    in mono lost it; the synth's with the real image gained it)."""
+    hs = _hammers(patch)
+    if not hs:
+        raise ValueError("the patch has no hammer oscillator (physical, exciter 'hammer') to shape")
+    keys = sorted(notes)
+    syn = _render(_strip(patch), keys, vel)
     out = json.loads(json.dumps(patch))
-    for i in hs:
-        out["oscillators"][i]["excitation"] = table
-    after = _render(out, [r["key"] for r in rows], vel)
+    chans = {i: _channel(patch["oscillators"][i]) for i in hs}
+    rows, notes_out = [], []
+    for ch in sorted(set(chans.values()), key=lambda c: -1 if c is None else c):
+        table, r = _table(notes, syn, ch)
+        if not table:
+            raise ValueError("no key had partials to compare (are the notes pitched?)")
+        rows += r
+        for i in hs:
+            if chans[i] == ch:
+                out["oscillators"][i]["excitation"] = table
+                notes_out.append(f"excitation set on osc{i + 1} (fitted to the recording's "
+                                 f"{ {0: 'left channel', 1: 'right channel', None: 'mid'}[ch] })")
+    after = _render(out, sorted({r["key"] for r in rows}), vel)
     for r in rows:
         f0 = 440 * 2 ** ((r["key"] - 69) / 12)
-        r["after"] = _corr(*(_partials(x, f0) for x in (notes[r["key"]], after[r["key"]])))
-    return {"patch": out, "keys": rows,
-            "notes": [f"excitation set on osc{i + 1}" for i in hs]}
+        ch = {"left": 0, "right": 1, "mid": None}[r["channel"]]
+        r["after"] = _corr(*(_partials(_pick(x, ch), f0) for x in (notes[r["key"]], after[r["key"]])))
+    return {"patch": out, "keys": rows, "notes": notes_out}

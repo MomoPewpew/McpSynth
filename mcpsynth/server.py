@@ -420,7 +420,9 @@ def match_excitation(patch: dict[str, Any], instrument: str, vel: float = 0.6, e
     weak carries it, and no smooth setting reaches it. The instrument (a sampler in the store, each sample at its
     own root in the velocity layer holding `vel`; every n-th sampled key) and the patch (its excitation removed)
     are measured at the same keys: each partial's level 0.05-0.3 s after the onset, up to 8 kHz. Their difference
-    (re its median, within 30 dB) becomes the `excitation` table of every hammer oscillator; keys in between blend.
+    (keeping each note's energy, within 24 dB) becomes the `excitation` table of every hammer oscillator; keys in
+    between blend. A hammer panned past halfway is fitted to that channel of the recording (twin strings panned
+    hard left and right get each microphone's own pattern: the recording's stereo image, a piano's "depth").
     Run it last, after match_key_tracking: it is measured against the patch as it stands, so retune hardness,
     position or brightness afterwards and the table is stale (run it again). Returns the patch, per key the
     partials used and how well the level pattern matched before and after (correlation, 1 = the same), and two WAVs

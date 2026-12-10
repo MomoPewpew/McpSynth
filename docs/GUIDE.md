@@ -155,7 +155,10 @@ key's curve keeping the note's energy, within ±24 dB) as every hammer oscillato
 filtered per key on its way into the strings (the decay and beating stay the model's). Keys with fewer than 6
 measurable partials (the top octaves) get a flat curve; past a key's last partial the curve returns to the
 model's own level, and faint partials above 4 kHz (45 dB under the strongest) are skipped (a melody sounded closer
-to the recording without them). Run it last, after match_key_tracking and any hand tuning:
+to the recording without them). A hammer panned past halfway (left or right) is fitted to that channel of the recording:
+with the twin-string recipe (two hammers panned hard left and right) each side gets its microphone's own
+partial pattern, the recording's stereo image, which is what a piano's "depth" turned out to be (blind: the real
+partials in mono lost it; both bass and melody preferred per-channel tables to one shared table). Run it last, after match_key_tracking and any hand tuning:
 the table is relative to the patch's own pattern, so change hardness, position or brightness and run it again.
 Ear-tested (Matched Salamander Piano, blind): the bass lost its boom and "feels fuller"; a melody tied (a better
 "sound shape", a little less fullness up top).
