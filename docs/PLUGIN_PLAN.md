@@ -445,8 +445,10 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     notes, not a fixed EQ (frequency explains 25% of it across C1-C4, harmonic number 24%).
   - Found on the way, a bug: the strike position ignored the stiffness stages' delay; fixed (milestone 41). By ear
     it tied current with the preset's positions; 1/8 on both: C.
-  Built: commuted excitation (milestone 42). Left: the melody's upper partials (the excited piano a little less
-  full up top), C1's pattern (0.44), and the "depth" of the real bass. Tried by ear 2026-12-10, all dropped (blind rounds vs the Salamander):
+  Built: commuted excitation (milestone 42; its top end fixed). Left: C1's pattern (0.44), and the "depth" of the
+  real bass. Tried for depth (blind, C1-C3, 2026-12-10): a real grand's string counts (1 string to C#1, 2 to F#2,
+  then 3; `strings` is per oscillator, so spliced per note) and 1 string to F#2 both lost to 3 everywhere (C vs
+  B). The preset (its detune curve, excitation table, decay) was fitted with 3 strings, so a refit might differ. Tried by ear 2026-12-10, all dropped (blind rounds vs the Salamander):
   the strings driving the board modes ("hollow, like 50% plastic tube" either way; strongest worse); body_mix 0.4/0
   (a little better, same hollowness); strike positions 1/8, 1/9; the stages' loop share 0.5 -> 0.85 (high notes keep
   32 stages: the noise gone but "tone not as good"); a 4th-order lowpass in the loop (6-12 kHz) with brightness
