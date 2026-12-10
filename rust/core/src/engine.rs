@@ -784,6 +784,9 @@ const HAMMER_KNOCK: f64 = 0.0;
 /// The soundboard's own modes, rung by the hammer's force (Python: BOARD_GAIN, BOARD_RING, BOARD_MODES).
 const BOARD_GAIN: f64 = 0.0;
 const BOARD_RING: f64 = 1.0;
+/// A hammered string's `thump` sets the soundboard's level (x THUMP_GAIN) and ring (Python: THUMP_GAIN, THUMP_RING).
+const THUMP_GAIN: f64 = 0.002;
+const THUMP_RING: f64 = 0.5;
 const BOARD_N: usize = 16;
 
 fn board_coeffs(ring_mul: f64, sr: f64) -> [[f64; 3]; BOARD_N] {
@@ -1463,7 +1466,7 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
                 },
                 None,
             ),
-            Oscillator::Physical { common, model, exciter, material, decay_s, brightness, position, hardness, body, body_size, body_mix, breath_noise, stiffness, strings, string_detune_cents, tune } => {
+            Oscillator::Physical { common, model, exciter, material, decay_s, brightness, position, hardness, body, body_size, body_mix, breath_noise, stiffness, strings, string_detune_cents, thump, tune } => {
                 let srf = sr as f64;
                 let body: Vec<[f64; 4]> = if *body_mix > 0.0 {
                     body_modes(*body)
@@ -1533,8 +1536,8 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
                             w: [STRING_WEIGHT[0], t.w2.unwrap_or(STRING_WEIGHT[1]), t.w3.unwrap_or(STRING_WEIGHT[2])],
                             knock: t.knock.unwrap_or(HAMMER_KNOCK),
                             stiff: (t.stiff_exp.unwrap_or(STIFF_CURVE.0), t.stiff_bass.unwrap_or(STIFF_CURVE.1)),
-                            board: t.board.unwrap_or(BOARD_GAIN),
-                            bco: board_coeffs(t.board_ring.unwrap_or(BOARD_RING), sr as f64),
+                            board: t.board.unwrap_or(if *thump > 0.0 { *thump * THUMP_GAIN } else { BOARD_GAIN }),
+                            bco: board_coeffs(t.board_ring.unwrap_or(if *thump > 0.0 { THUMP_RING } else { BOARD_RING }), sr as f64),
                         }
                     },
                     strings: (*strings).clamp(1, 3) as usize,

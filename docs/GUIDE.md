@@ -717,7 +717,9 @@ The top panel shows level per channel; L and R lines that differ a lot = wide st
     stiffens as it's squeezed, so hardness (= hammer speed; route velocity → hardness, amount 1, base 0) gives
     shorter contact and a brighter tone. `strings` 1-3 per key (`string_detune_cents` 1-2 tuned, 5+ honky-tonk),
     coupled at the bridge: 3 strings = the piano's fast first decay, then a long, shimmering aftersound (decay_s
-    ~14-20 for it). The hammer's constants were fitted to recorded grand-piano notes (tools/fit), then picked
+    ~14-20 for it). `thump` (0..1, 0.5 = a grand) lets the hammer ring the soundboard's own modes: the weight under
+    the strike. A piano's width comes from a twin: copy the string (and its routes) to a second oscillator struck
+    elsewhere (position 0.12 vs ~0.19), pan the two hard left and right, each -3 dB (the Matched Salamander Piano). The hammer's constants were fitted to recorded grand-piano notes (tools/fit), then picked
     by ear against the recording ("very close"). Fitted settings: stiffness 0.52, position 0.145, strings 3,
     detune 2.35, decay 19.8, brightness 1, hardness 0.07 + velocity 0.37 + key -0.08, soundboard body_mix 0.97,
     amp attack 0.001 / release 0.25 (the damper). Ear-tested and rejected: an added knock (harsh), the soundboard

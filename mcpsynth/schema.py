@@ -159,6 +159,7 @@ class PhysicalOsc(OscBase):
     breath_noise: float = Field(0.2, ge=0, le=1, description="tube only: air noise in the breath.")
     strings: int = Field(1, ge=1, le=3, description="hammer only: strings per key (a piano has 3 in the treble, 2 in the tenor, 1 in the bass). They beat and decay in two stages: a fast drop, then a long aftersound. Costs one string each.")
     string_detune_cents: float = Field(1.0, ge=0, le=10, description="hammer only: spread of the key's strings (1-2 = a tuned piano, 5+ = honky-tonk).")
+    thump: float = Field(0.0, ge=0, le=1, description="hammer only: how strongly the hammer's blow rings the soundboard's own modes (55 Hz-2 kHz): the weight and thump under a piano's strike, the energy between its partials. 0.5 = the Salamander grand's.")
     stiffness: float = Field(0.0, ge=0, le=1, description="string only (pluck, strike, bow): a stiff string's overtones run sharp, as on a piano (0.5 = a piano's stretch; 1 = metallic). Higher notes are stiffer. Modulatable (read at key-down).")
     material: Literal[MATERIALS] = Field("marimba", description="modal only: which modes ring.")
     decay_s: float = Field(2.0, ge=0.02, le=30, description="Ring time (60 dB) of the fundamental (not tubes: they sound while blown). Modulatable (oscN.decay, time octaves).")
@@ -353,7 +354,7 @@ TARGET_UNITS = {
     "oscN.feedback": "FM feedback (0..1), fm only",
     "oscN.fm": "cross-FM depth (radians), needs fm_from",
     "oscN.ring": "ring-mod amount (0..1), needs ring_with",
-    "oscN.detune": "unison detune cents (added to unison.detune_cents)",
+    "oscN.detune": "unison detune cents (added to unison.detune_cents); hammered physical strings: cents added to string_detune_cents, read at key-down",
     "filterN.cutoff": "octaves",
     "filterN.resonance": "resonance units (0..1)",
     "filterN.drive": "dB (added to drive_db)",

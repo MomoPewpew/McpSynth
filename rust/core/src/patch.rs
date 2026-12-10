@@ -172,6 +172,9 @@ pub enum Oscillator {
         strings: i64,
         #[serde(default = "one_64")]
         string_detune_cents: f64,
+        /// hammer: soundboard modes rung by the blow (Python `thump`)
+        #[serde(default)]
+        thump: f64,
         /// tuning hook for fitting scripts: overrides the hammer's built-in constants (the Python schema rejects
         /// it, so presets never carry it)
         #[serde(default)]

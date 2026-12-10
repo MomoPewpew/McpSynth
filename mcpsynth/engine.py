@@ -1469,6 +1469,10 @@ HAMMER_GAIN = 8.0
 HAMMER_KNOCK = 0.0
 """The hammer's blow also reaches the soundboard directly: this much of the contact force joins the output."""
 BOARD_GAIN, BOARD_RING = 0.0, 1.0
+THUMP_GAIN, THUMP_RING = 0.002, 0.5
+"""A hammered string's `thump` (0..1) sets the soundboard modes' level to thump x THUMP_GAIN, ringing THUMP_RING x their
+ring times (ear-tested on the Salamander grand: thump 0.5 filled the energy between the partials under 1.5 kHz at the
+strike; a direct knock on top was masked by the attack)."""
 """The soundboard's own modes, rung by the hammer's force (the low boom that blooms under a piano note and the
 energy between its partials): their level, and a multiplier on their ring times."""
 BOARD_MODES = [(55 * 2 ** (i / 3) * (1 + 0.07 * math.sin(2.3 * i)), (55 / (55 * 2 ** (i / 3))) ** 0.5) for i in range(16)]
@@ -1526,7 +1530,8 @@ def hammer_string(osc: PhysicalOsc, fq: list, br: list, dm: list, ps: list, segs
     gain = 0.0
     active = False
     cpl = BRIDGE_COUPLING if S > 1 else 0.0
-    bco = board_coeffs(BOARD_RING) if BOARD_GAIN else []
+    board_gain = osc.thump * THUMP_GAIN if osc.thump else BOARD_GAIN
+    bco = board_coeffs(THUMP_RING if osc.thump else BOARD_RING) if board_gain else []
     by1, by2 = [0.0] * len(bco), [0.0] * len(bco)
     if seg_st is None:
         seg_st = {s0: osc.stiffness for s0 in starts}
@@ -1607,7 +1612,7 @@ def hammer_string(osc: PhysicalOsc, fq: list, br: list, dm: list, ps: list, segs
             yb = c1 * by1[mi] - c2 * by2[mi] + gk * ftot
             by2[mi], by1[mi] = by1[mi], yb
             board += yb
-        out[i] = (sum(w * v for w, v in zip(wt, lp)) * wnorm + HAMMER_KNOCK * ftot + BOARD_GAIN * board) * gain
+        out[i] = (sum(w * v for w, v in zip(wt, lp)) * wnorm + HAMMER_KNOCK * ftot + board_gain * board) * gain
     return np.asarray(out)
 
 
