@@ -1288,8 +1288,20 @@ STRING_RING4 = (0.07, 0.98)
 reach their dullest (the loop must stay stable) before 0: add a lowpass after the oscillator for duller."""
 
 
-STIFF_M = 4
-"""Stiff strings: allpass stages in the loop (Python and Rust)."""
+STIFF_M = 32
+"""Stiff strings: at most this many first-order allpass stages in the loop (Python and Rust). With 4, solved at
+~1.5 kHz, a piano's partials above it fell flat of the stretch (C4: the 20th -59 cents, the 30th -167), an
+out-of-tune cluster up top heard as an irritating high noise (by ear, 2026-12-10: 32 stages solved at 3 kHz were
+preferred and the noise "barely audible"). 32 at 3 kHz keep C4 within 2 cents to 5 kHz and C5 to 10 kHz; the bass
+is still flat up top (C2 ~100 cents by 5 kHz: first-order stages can't follow it)."""
+STIFF_REF_HZ = 3000.0
+"""The partial nearest this frequency is tuned exactly (2nd to STIFF_REF_MAX-th)."""
+STIFF_REF_MAX = 20
+"""In the bass, a higher reference pulls the low partials sharp (A1 tuned at its 40th: the 6th +12 cents; at its
+20th: within 2.2 cents to the 8th, in tune to 2 kHz; its weaker partials above stay flat)."""
+STIFF_LOOP_SHARE = 0.5
+"""The stages may take at most this share of the loop's delay at the fundamental; high notes get fewer (halved
+until they fit: C6's loop is ~46 samples, 32 stages would delay it ~47)."""
 STIFF_B = 0.0016
 """Inharmonicity B at C4 for stiffness 1 (scaled by stiffness^2; like a piano's, lowest around C3 and rising into
 the treble and the wound bass): f_n = n f0 sqrt(1 + B n^2)."""
@@ -1304,26 +1316,34 @@ def _ap1_delay(a: float, w: float) -> float:
     return -(num - den) / w
 
 
-def stiff_coeff(f: float, stiffness: float) -> float:
-    """Allpass coefficient (STIFF_M stages) that stretches the overtones like a stiff string. Solved at one
-    reference partial (around 1-2 kHz) by bisection; the loop is retuned for the stages' delay at f."""
+def stiff_coeff(f: float, stiffness: float) -> tuple[float, int]:
+    """(coefficient, stages) of the allpass chain that stretches the overtones like a stiff string; (0, 0) = none.
+    Solved at one reference partial (near STIFF_REF_HZ) by bisection, with STIFF_M stages halved until they fit
+    the loop; the loop is retuned for the stages' delay at f."""
     if stiffness <= 0:
-        return 0.0
+        return 0.0, 0
     B = min(STIFF_B * stiffness * stiffness * ((f / 261.63) ** STIFF_EXP + STIFF_BASS * (65.4 / f) ** 2), 0.05)
-    nr = max(2, min(10, int(1500 / f)))
+    nr = max(2, min(STIFF_REF_MAX, int(STIFF_REF_HZ / f + 0.5)))
+    while nr > 2 and nr * f * math.sqrt((1 + B * nr * nr) / (1 + B)) >= 0.45 * SR:
+        nr -= 1
     if nr * f * math.sqrt((1 + B * nr * nr) / (1 + B)) >= 0.45 * SR:
-        return 0.0
+        return 0.0, 0
     w1 = TAU * f / SR
     wn = TAU * nr * f * math.sqrt((1 + B * nr * nr) / (1 + B)) / SR
     want = SR / f * (math.sqrt((1 + B) / (1 + B * nr * nr)) - 1)  # the loop is this much shorter at partial nr
-    lo, hi = -0.95, 0.0
-    for _ in range(32):
+    m = STIFF_M
+    while True:
+        lo, hi = -0.99, 0.0
+        for _ in range(40):
+            a = 0.5 * (lo + hi)
+            if m * (_ap1_delay(a, wn) - _ap1_delay(a, w1)) < want:
+                lo = a
+            else:
+                hi = a
         a = 0.5 * (lo + hi)
-        if STIFF_M * (_ap1_delay(a, wn) - _ap1_delay(a, w1)) < want:
-            lo = a
-        else:
-            hi = a
-    return 0.5 * (lo + hi)
+        if m == 1 or m * _ap1_delay(a, w1) <= STIFF_LOOP_SHARE * SR / f:
+            return a, m
+        m //= 2
 
 
 def string_coeffs(f: float, ring_s: float, bright: float, extra: float = 0.0) -> tuple:
@@ -1524,7 +1544,7 @@ def hammer_string(osc: PhysicalOsc, fq: list, br: list, dm: list, ps: list, segs
     out = [0.0] * n
     starts = {s0 for s0, _ in segs if s0 < n}
     key = sq = None
-    sa = 0.0
+    sa, sm = 0.0, 0
     xh = vh = 0.0
     m = kk = 0.0
     gain = 0.0
@@ -1550,10 +1570,10 @@ def hammer_string(osc: PhysicalOsc, fq: list, br: list, dm: list, ps: list, segs
             q = _round(192 * math.log2(fq[i] / 440))
             if q != sq or st != sst:
                 sq, sst = q, st
-                sa = stiff_coeff(440 * 2 ** (q / 192), st)
+                sa, sm = stiff_coeff(440 * 2 ** (q / 192), st)
             for j in range(S):
                 f = fq[i] * rat[j]
-                extra = STIFF_M * _ap1_delay(sa, TAU * f / SR) if sa else 0.0
+                extra = sm * _ap1_delay(sa, TAU * f / SR) if sa else 0.0
                 N, c, b, p = string_coeffs(f, osc.decay_s * dm[i], br[i], extra)
                 beta = min(max(ps[i], 0.02), 0.5)
                 nb = min(max(1, _round(N * beta)), mask)
@@ -1583,7 +1603,7 @@ def hammer_string(osc: PhysicalOsc, fq: list, br: list, dm: list, ps: list, segs
             y = lp[j]
             if sa:
                 xs, yy = sx[j], sy[j]
-                for mm in range(STIFF_M):
+                for mm in range(sm):
                     o = sa * y + xs[mm] - sa * yy[mm]
                     xs[mm], yy[mm] = y, o
                     y = o
@@ -1872,8 +1892,8 @@ def physical_wave(osc: PhysicalOsc, freq, segs: list, ords, seed: int, oi: int, 
                 q = _round(192 * math.log2(fq[i] / 440))
                 if q != sq or st != sst:
                     sq, sst = q, st
-                    sa = stiff_coeff(440 * 2 ** (q / 192), st)
-                extra = STIFF_M * _ap1_delay(sa, TAU * fq[i] / SR) if sa else 0.0
+                    sa, sm = stiff_coeff(440 * 2 ** (q / 192), st)
+                extra = sm * _ap1_delay(sa, TAU * fq[i] / SR) if sa else 0.0
                 N, c, b, p = string_coeffs(fq[i], osc.decay_s * dm[i], br[i], extra)
             x0 = buf[(i - N) & mask] if i >= N else 0.0
             x1 = buf[(i - N - 1) & mask] if i > N else 0.0
@@ -1881,7 +1901,7 @@ def physical_wave(osc: PhysicalOsc, freq, segs: list, ords, seed: int, oi: int, 
             lp = b * ap + p * lp
             y = lp
             if sa:
-                for m in range(STIFF_M):
+                for m in range(sm):
                     o = sa * y + sx[m] - sa * sy[m]
                     sx[m], sy[m] = y, o
                     y = o

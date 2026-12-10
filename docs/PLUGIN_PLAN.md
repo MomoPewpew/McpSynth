@@ -369,7 +369,22 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     and starts from the hand-fitted Grand (PIANO_START). Blind rounds on the D#4 Salamander note: the old and new
     distance from generic starts both reached only B tier; the seeded search (1.29) tied the Grand (1.46) in S.
 
+40. **Stiff strings in tune up top (done):** a blind round (2026-12-10) put the recorded Salamander above the synth
+    every time; the user heard fuzz on held notes, too little brightness, a floppy bass. Every way of brightening
+    (brightness, high shelf, harder hammer) added "an irritating high pitch noise". Cause: the stretch came from 4
+    first-order allpasses solved at ~1.5 kHz, and above that the partials fell flat (C4: the 20th -59 cents, the
+    30th -167, the 40th -310), an out-of-tune cluster at 5-10 kHz. Now up to 32 stages (STIFF_M), solved at the
+    partial nearest 3 kHz (at most the 20th: the bass's low partials stay within ~2 cents), halved until they take
+    at most half the loop (high notes). C4 stays within 2 cents to 5 kHz, C5 to 10 kHz; the bass is still flat up
+    top (first-order stages can't follow it; a high-order design, Abel/Valimaki/Smith 2010, would). By ear: the 32-stage
+    piano preferred, "a tiny bit of brightness back, the high pitched sound barely audible". CPU: 16 sustained
+    notes of the twin-string piano render 3.8x realtime on one core (6.8x with 4 stages). Not fixed by it: brightness
+    +0.4 still noisy, and the real piano's "bell-like fullness". Ruled out by ear on held notes: the twin, the short
+    room, detune, thump (all tied).
+
 ## Next (todo)
 
-- Nothing open. Last DAW test (2026-12-10, Ardour, the Matched Salamander Piano with 37's changes): no bugs; "still
+- **The piano's synthetic edge, rest:** the "bell-like fullness" of the real one (40), and the bass's flat upper
+  partials (a high-order dispersion design). Brightening still adds noise: find what else sits up there.
+- Nothing else open. Last DAW test (2026-12-10, Ardour, the Matched Salamander Piano with 37's changes): no bugs; "still
   audibly synthetic, but the most realistic synthetic tone so far".

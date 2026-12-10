@@ -863,7 +863,12 @@ fn phys_modes(material: Material) -> Vec<(f64, f64, f64)> {
 
 /// String loop coefficients (N, allpass c, loss-filter b, p); see Python `string_coeffs`.
 /// Stiff strings (Python: STIFF_M, STIFF_B, stiff_coeff): allpass stages in the loop stretch the overtones.
-const STIFF_M: usize = 4;
+const STIFF_M: usize = 32;
+/// Python STIFF_REF_HZ, STIFF_LOOP_SHARE: the partial tuned exactly, and the stages' largest share of the loop.
+const STIFF_REF_HZ: f64 = 3000.0;
+const STIFF_LOOP_SHARE: f64 = 0.5;
+/// Python STIFF_REF_MAX: the highest partial used as the reference (the bass).
+const STIFF_REF_MAX: i64 = 20;
 const STIFF_B: f64 = 0.0016;
 
 fn ap1_delay(a: f64, w: f64) -> f64 {
@@ -872,29 +877,41 @@ fn ap1_delay(a: f64, w: f64) -> f64 {
     -(num - den) / w
 }
 
-/// The stiffness allpass coefficient for a string at f Hz (0 = none), solved at one reference partial.
-fn stiff_coeff(f: f64, stiffness: f64, sr: f64, curve: (f64, f64)) -> f64 {
+/// The stiffness allpass chain for a string at f Hz: (coefficient, stages), (0, 0) = none. Solved at one reference
+/// partial, the stages halved until they fit the loop (Python stiff_coeff).
+fn stiff_coeff(f: f64, stiffness: f64, sr: f64, curve: (f64, f64)) -> (f64, usize) {
     if stiffness <= 0.0 {
-        return 0.0;
+        return (0.0, 0);
     }
     let bb = (STIFF_B * stiffness * stiffness * ((f / 261.63).powf(curve.0) + curve.1 * (65.4 / f).powi(2))).min(0.05);
-    let nr = ((1500.0 / f) as i64).clamp(2, 10) as f64;
-    if nr * f * ((1.0 + bb * nr * nr) / (1.0 + bb)).sqrt() >= 0.45 * sr {
-        return 0.0;
+    let hz = |nr: f64| nr * f * ((1.0 + bb * nr * nr) / (1.0 + bb)).sqrt();
+    let mut nr = ((STIFF_REF_HZ / f + 0.5) as i64).clamp(2, STIFF_REF_MAX) as f64;
+    while nr > 2.0 && hz(nr) >= 0.45 * sr {
+        nr -= 1.0;
+    }
+    if hz(nr) >= 0.45 * sr {
+        return (0.0, 0);
     }
     let w1 = TAU * f / sr;
-    let wn = TAU * nr * f * ((1.0 + bb * nr * nr) / (1.0 + bb)).sqrt() / sr;
+    let wn = TAU * hz(nr) / sr;
     let want = sr / f * (((1.0 + bb) / (1.0 + bb * nr * nr)).sqrt() - 1.0);
-    let (mut lo, mut hi) = (-0.95, 0.0);
-    for _ in 0..32 {
-        let a = 0.5 * (lo + hi);
-        if STIFF_M as f64 * (ap1_delay(a, wn) - ap1_delay(a, w1)) < want {
-            lo = a;
-        } else {
-            hi = a;
+    let mut m = STIFF_M;
+    loop {
+        let (mut lo, mut hi) = (-0.99, 0.0);
+        for _ in 0..40 {
+            let a = 0.5 * (lo + hi);
+            if m as f64 * (ap1_delay(a, wn) - ap1_delay(a, w1)) < want {
+                lo = a;
+            } else {
+                hi = a;
+            }
         }
+        let a = 0.5 * (lo + hi);
+        if m == 1 || m as f64 * ap1_delay(a, w1) <= STIFF_LOOP_SHARE * sr / f {
+            return (a, m);
+        }
+        m /= 2;
     }
-    0.5 * (lo + hi)
 }
 
 /// `extra`: other delay in the loop at f (stiffness allpasses), taken off the delay line
@@ -1028,6 +1045,7 @@ struct PhysState {
     /// stiff string: allpass coefficient and the stages' input/output; the stiffness the last key-down set, and the
     /// one `sa` was solved for
     sa: f64,
+    sm: usize,
     sq: i64,
     stf: f64,
     sstf: f64,
@@ -1062,6 +1080,7 @@ impl Default for PhysState {
             bursts: [Burst::default(); 2],
             tb: TubeState::default(),
             sa: 0.0,
+            sm: 0,
             sq: i64::MIN,
             stf: f64::NAN,
             sstf: f64::NAN,
@@ -3910,12 +3929,12 @@ impl Synth {
                                     if q != st.sq || st.stf != st.sstf {
                                         st.sq = q;
                                         st.sstf = st.stf;
-                                        st.sa = stiff_coeff(440.0 * 2f64.powf(q as f64 / 192.0), st.stf, sr, ps.hk.stiff);
+                                        (st.sa, st.sm) = stiff_coeff(440.0 * 2f64.powf(q as f64 / 192.0), st.stf, sr, ps.hk.stiff);
                                     }
                                     let beta = pos.clamp(0.02, 0.5);
                                     for j in 0..ns {
                                         let f = f0 * st.ratios[j];
-                                        let extra = if st.sa != 0.0 { STIFF_M as f64 * ap1_delay(st.sa, TAU * f / sr) } else { 0.0 };
+                                        let extra = if st.sa != 0.0 { st.sm as f64 * ap1_delay(st.sa, TAU * f / sr) } else { 0.0 };
                                         let (n, c, b, p) = string_coeffs(f, ps.decay_s * dm, br, extra, sr);
                                         let h = &mut st.hs[j];
                                         (h.c, h.b, h.p) = (c, b, p);
@@ -3945,7 +3964,7 @@ impl Synth {
                                     h.lp = h.b * h.ap + h.p * h.lp;
                                     let mut y = h.lp;
                                     if st.sa != 0.0 {
-                                        for mm in 0..STIFF_M {
+                                        for mm in 0..st.sm {
                                             let o = st.sa * y + h.sx[mm] - st.sa * h.sy[mm];
                                             h.sx[mm] = y;
                                             h.sy[mm] = o;
@@ -4049,9 +4068,9 @@ impl Synth {
                                         // solved on a 1/16-semitone grid: vibrato doesn't re-solve it
                                         st.sq = q;
                                         st.sstf = st.stf;
-                                        st.sa = stiff_coeff(440.0 * 2f64.powf(q as f64 / 192.0), st.stf, sr, STIFF_CURVE);
+                                        (st.sa, st.sm) = stiff_coeff(440.0 * 2f64.powf(q as f64 / 192.0), st.stf, sr, STIFF_CURVE);
                                     }
-                                    let extra = if st.sa != 0.0 { STIFF_M as f64 * ap1_delay(st.sa, TAU * f0 / sr) } else { 0.0 };
+                                    let extra = if st.sa != 0.0 { st.sm as f64 * ap1_delay(st.sa, TAU * f0 / sr) } else { 0.0 };
                                     (st.n, st.c, st.b, st.p) = string_coeffs(f0, ps.decay_s * dm, br, extra, sr);
                                 }
                                 let i = v.t;
@@ -4063,7 +4082,7 @@ impl Synth {
                                 let mut y = st.lp;
                                 if st.sa != 0.0 {
                                     let sa = st.sa;
-                                    for m in 0..STIFF_M {
+                                    for m in 0..st.sm {
                                         let o = sa * y + st.sx[m] - sa * st.sy[m];
                                         (st.sx[m], st.sy[m]) = (y, o);
                                         y = o;

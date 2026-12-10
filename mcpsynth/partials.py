@@ -35,11 +35,14 @@ SHAPE_DRAWS = 40
 """Random settings tried first: the best one, if it beats the layer's own, starts a second local search (the
 better end wins). On the Salamander C4 the search from the layer's own settings alone got stuck (7.2 -> 6.8); on a
 known string only it came back exactly."""
+SHAPE_STARTS = 3
+"""The best draws the search also starts from (one was too few once the strings' upper partials were tuned with
+more allpass stages: the search from the best draw settled in another minimum)."""
 CENTS_PER_DB = 10.0
+"""In the shape score, this many cents off count as much as 1 dB."""
 ABOVE_WEIGHT = 3
 """The energy above the tracked partials counts as this many partials in the shape score: at 1 the Salamander search
 still brightened the string until it buzzed; 3 and 7 sounded the same by ear, and the best."""
-"""In the shape score, this many cents off count as much as 1 dB."""
 
 
 def _onset(m: np.ndarray) -> int:
@@ -423,10 +426,9 @@ def fit(patch: dict, recorded: list[np.ndarray], key: int, vel: float = 0.8, add
             draws = rng.uniform(0, 1, (SHAPE_DRAWS, len(params)))
             if len(draws):
                 ds = [score(u) for u in draws]
-                if min(ds) < s0:
-                    starts.append(draws[int(np.argmin(ds))])
+                starts += [draws[k] for k in np.argsort(ds)[:SHAPE_STARTS] if ds[k] < s0]
             best_u, best_s = u0, s0
-            for st in starts:  # from the layer's own settings, and from the best draw if it beat them
+            for st in starts:  # from the layer's own settings, and from the best draws that beat them
                 simplex = np.clip(st + 0.1 * np.vstack([np.zeros(len(params)), np.eye(len(params))]), 0, 1)
                 r = minimize(score, st, method="Nelder-Mead",
                              options={"maxfev": SHAPE_EVALS, "initial_simplex": simplex})
