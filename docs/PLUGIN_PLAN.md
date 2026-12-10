@@ -381,6 +381,13 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     notes of the twin-string piano render 3.8x realtime on one core (6.8x with 4 stages). Not fixed by it: brightness
     +0.4 still noisy, and the real piano's "bell-like fullness". Ruled out by ear on held notes: the twin, the short
     room, detune, thump (all tied).
+41. **The strike position counts the stiffness (done):** the hammer split only the delay line, while the stiffness
+    stages (27-41% of the loop since milestone 40) all sat on the bridge side, so `position` 1/8 struck at 1/11 on
+    C2 and 1/13.5 on C4 (the notch at the 11th partial). Now the stages are spread along the string: the
+    hammer-to-bridge part holds round(position x stages) of them and the nut side the rest, its delay line shortened
+    to match (C2 at 1/8: the notch back at the 8th, in tune). Golden case `phys_hammer_position_split`. By ear
+    (blind, G1-C3 vs the Salamander) it tied the old engine on the matched piano; found while chasing the bass's
+    "boom" (see the todo).
 
 ## Next (todo)
 
@@ -411,7 +418,19 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     synth's ring on; the real fundamental barely decays, the synth's drops 10 dB in 1 s (the preset's amp decay to
     sustain 0.51 over 0.42 s, applied to every partial alike).
   - Amp envelope without the drop, or a slow one (1.5 s to 0.6): tied current ("like a very large drum").
-  Next: transplant the real partials' envelope shapes onto the synth's partials, and the synth's onto the real's. Tried by ear 2026-12-10, all dropped (blind rounds vs the Salamander):
+  Transplants (renders/edge/transplant*.py, G1-C3, blind):
+  - The real partials with the synth's envelope shapes: A; the synth's with the real shapes: B, still the boom.
+    So the shapes are not it (they need swings, but any piano-like ones do).
+  - The synth with the real partial levels (0.05-0.3 s): A, the boom gone; the real with the synth's levels: C.
+    The peaks between partials swapped either way: B/C, a smaller part.
+  - Only the real levels' smooth trend over k: B (tied the synth). Their exact pattern: A. The real neighbour
+    note's pattern (around this note's trend): A. A random pattern of the same spread (5-7 dB): D.
+  - So the boom is the synth's partial-level pattern; the piano's is structured and shared by neighbouring
+    notes, not a fixed EQ (frequency explains 25% of it across C1-C4, harmonic number 24%).
+  - Found on the way, a bug: the strike position ignored the stiffness stages' delay; fixed (milestone 41). By ear
+    it tied current with the preset's positions; 1/8 on both: C.
+  Next: commuted excitation, a per-key excitation derived from the samples that sets each partial's start level,
+  injected into the string loop (which keeps the decay and beating); or find what in the hammer shapes the pattern. Tried by ear 2026-12-10, all dropped (blind rounds vs the Salamander):
   the strings driving the board modes ("hollow, like 50% plastic tube" either way; strongest worse); body_mix 0.4/0
   (a little better, same hollowness); strike positions 1/8, 1/9; the stages' loop share 0.5 -> 0.85 (high notes keep
   32 stages: the noise gone but "tone not as good"); a 4th-order lowpass in the loop (6-12 kHz) with brightness

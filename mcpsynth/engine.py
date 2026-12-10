@@ -1540,6 +1540,8 @@ def hammer_string(osc: PhysicalOsc, fq: list, br: list, dm: list, ps: list, segs
     ap, lp, ys = [0.0] * S, [0.0] * S, [0.0] * S
     sx = [[0.0] * STIFF_M for _ in range(S)]
     sy = [[0.0] * STIFF_M for _ in range(S)]
+    nx = [[0.0] * STIFF_M for _ in range(S)]
+    ny = [[0.0] * STIFF_M for _ in range(S)]
     co = [None] * S
     out = [0.0] * n
     starts = {s0 for s0, _ in segs if s0 < n}
@@ -1576,9 +1578,17 @@ def hammer_string(osc: PhysicalOsc, fq: list, br: list, dm: list, ps: list, segs
                 extra = sm * _ap1_delay(sa, TAU * f / SR) if sa else 0.0
                 N, c, b, p = string_coeffs(f, osc.decay_s * dm[i], br[i], extra)
                 beta = min(max(ps[i], 0.02), 0.5)
-                nb = min(max(1, _round(N * beta)), mask)
+                if sa:
+                    # the stiffness stages are spread along the string: the hammer-to-bridge part holds its share of
+                    # them (the rest sit on the nut side), so the strike position counts their delay
+                    mb = _round(beta * sm)
+                    d1 = _ap1_delay(sa, TAU * f / SR)
+                    nb = min(max(1, _round(beta * (N + extra) - mb * d1)), mask)
+                else:
+                    mb = sm
+                    nb = min(max(1, _round(N * beta)), mask)
                 nn = min(max(1, N - nb), mask)
-                co[j] = (c, b, p, nb, nn)
+                co[j] = (c, b, p, nb, nn, mb)
         if i in starts:
             h = hd[i]
             rel = fq[i] / 261.63
@@ -1594,7 +1604,7 @@ def hammer_string(osc: PhysicalOsc, fq: list, br: list, dm: list, ps: list, segs
         # each string's wave arriving at the bridge end (stiffness in that path)
         ybr = [0.0] * S
         for j in range(S):
-            c, b, p, nb, nn = co[j]
+            c, b, p, nb, nn, mb = co[j]
             bb = bbuf[j]
             x0 = bb[(i - nb) & mask] if i >= nb else 0.0
             x1 = bb[(i - nb - 1) & mask] if i > nb else 0.0
@@ -1603,7 +1613,7 @@ def hammer_string(osc: PhysicalOsc, fq: list, br: list, dm: list, ps: list, segs
             y = lp[j]
             if sa:
                 xs, yy = sx[j], sy[j]
-                for mm in range(sm):
+                for mm in range(mb):
                     o = sa * y + xs[mm] - sa * yy[mm]
                     xs[mm], yy[mm] = y, o
                     y = o
@@ -1611,9 +1621,15 @@ def hammer_string(osc: PhysicalOsc, fq: list, br: list, dm: list, ps: list, segs
         mean = sum(ybr) / S
         ftot = 0.0
         for j in range(S):
-            c, b, p, nb, nn = co[j]
+            c, b, p, nb, nn, mb = co[j]
             bridge = -(ybr[j] - cpl * mean)
             nut = -nbuf[j][(i - nn) & mask] if i >= nn else 0.0
+            if sa and mb < sm:
+                xs, yy = nx[j], ny[j]
+                for mm in range(sm - mb):
+                    o = sa * nut + xs[mm] - sa * yy[mm]
+                    xs[mm], yy[mm] = nut, o
+                    nut = o
             f = 0.0
             if active:
                 comp = xh - ys[j]

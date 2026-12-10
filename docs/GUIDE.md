@@ -275,6 +275,7 @@ Use `synth_guide(section="schema")` for the exact JSON Schema.
     string must stay stable): below that, add a lowpass. Too dull + long = a kalimba, not a guitar.
   - `position` 0..1 (0.2): where it is plucked/struck. Near 0 = at the end: thin, twangy (koto at 0.08 is thin;
     0.14 is fuller). 0.5 = the middle: round, hollow (odd partials); on a membrane, the centre = boomy.
+    On a stiff hammered string it counts the whole string: 1/8 puts the strike's notch at the 8th partial.
   - `hardness` 0..1 (0.6): the exciter's brightness. 0.2-0.4 = finger, felt, soft bow; 0.8+ = pick, metal hammer.
     It is the "pluck noise" knob: lower it for less hiss at the attack (0.3 takes the click off a guitar pluck).
     Modulatable (`oscN.hardness`): pluck/strike/bow read it at key-down, so velocity → hardness = an exciter that

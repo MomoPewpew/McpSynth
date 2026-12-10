@@ -237,6 +237,11 @@ CASES = {
                                                    "string_detune_cents": 2.4}],
                                   "modulation": [{"source": "key", "target": "osc1.detune", "amount": 1,
                                                   "curve": [[-2, -1.6], [0, 0], [2, 3.0]]}]}, "chord"),
+    # the stiffness stages split at the hammer (bridge side beta's share), wide-ranging positions
+    "phys_hammer_position_split": ({"oscillators": [{"type": "physical", "model": "string", "exciter": "hammer", "decay_s": 6,
+                                                      "stiffness": 0.7, "position": 0.3, "strings": 2},
+                                                     {"type": "physical", "model": "string", "exciter": "hammer", "decay_s": 6,
+                                                      "stiffness": 0.4, "position": 0.06}]}, "chord"),
     "phys_hammer_three_strings": ({"oscillators": [{"type": "physical", "model": "string", "exciter": "hammer", "decay_s": 10,
                                                      "stiffness": 0.5, "position": 0.12, "hardness": 0.6, "strings": 3,
                                                      "string_detune_cents": 1.5, "body": "soundboard", "body_mix": 0.5}],

@@ -809,11 +809,16 @@ struct HString {
     ys: f64,
     sx: [f64; STIFF_M],
     sy: [f64; STIFF_M],
+    /// the nut side's share of the stiffness stages
+    nx: [f64; STIFF_M],
+    ny: [f64; STIFF_M],
     c: f64,
     b: f64,
     p: f64,
     nb: u64,
     nn: u64,
+    /// stiffness stages on the bridge side (the rest, sm - mb, on the nut side)
+    mb: usize,
 }
 
 /// The felt hammer in flight: position, speed, mass, felt constant, output gain.
@@ -3938,7 +3943,16 @@ impl Synth {
                                         let (n, c, b, p) = string_coeffs(f, ps.decay_s * dm, br, extra, sr);
                                         let h = &mut st.hs[j];
                                         (h.c, h.b, h.p) = (c, b, p);
-                                        h.nb = ((n as f64 * beta + 0.5).floor() as u64).max(1).min(HMASK);
+                                        // the stiffness stages are spread along the string: the hammer-to-bridge part
+                                        // holds its share of them, so the strike position counts their delay
+                                        let nbf = if st.sa != 0.0 {
+                                            h.mb = (beta * st.sm as f64 + 0.5).floor() as usize;
+                                            beta * (n as f64 + extra) - h.mb as f64 * ap1_delay(st.sa, TAU * f / sr)
+                                        } else {
+                                            h.mb = st.sm;
+                                            n as f64 * beta
+                                        };
+                                        h.nb = ((nbf + 0.5).floor().max(1.0) as u64).min(HMASK);
                                         h.nn = (n as u64).saturating_sub(h.nb).max(1).min(HMASK);
                                     }
                                 }
@@ -3964,7 +3978,7 @@ impl Synth {
                                     h.lp = h.b * h.ap + h.p * h.lp;
                                     let mut y = h.lp;
                                     if st.sa != 0.0 {
-                                        for mm in 0..st.sm {
+                                        for mm in 0..h.mb {
                                             let o = st.sa * y + h.sx[mm] - st.sa * h.sy[mm];
                                             h.sx[mm] = y;
                                             h.sy[mm] = o;
@@ -3982,7 +3996,15 @@ impl Synth {
                                     let h = &mut st.hs[j];
                                     let (neck, bridge_buf) = bufs[j * PHYS_BUF..(j + 1) * PHYS_BUF].split_at_mut(HALF as usize);
                                     let bridge = -(ybr[j] - cpl * mean);
-                                    let nut = if i >= h.nn { -neck[((i - h.nn) & HMASK) as usize] } else { 0.0 };
+                                    let mut nut = if i >= h.nn { -neck[((i - h.nn) & HMASK) as usize] } else { 0.0 };
+                                    if st.sa != 0.0 {
+                                        for mm in 0..st.sm - h.mb {
+                                            let o = st.sa * nut + h.nx[mm] - st.sa * h.ny[mm];
+                                            h.nx[mm] = nut;
+                                            h.ny[mm] = o;
+                                            nut = o;
+                                        }
+                                    }
                                     let mut f = 0.0;
                                     if hm.active {
                                         let comp = hm.xh - h.ys;

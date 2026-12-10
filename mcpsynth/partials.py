@@ -35,9 +35,10 @@ SHAPE_DRAWS = 40
 """Random settings tried first: the best one, if it beats the layer's own, starts a second local search (the
 better end wins). On the Salamander C4 the search from the layer's own settings alone got stuck (7.2 -> 6.8); on a
 known string only it came back exactly."""
-SHAPE_STARTS = 3
+SHAPE_STARTS = 5
 """The best draws the search also starts from (one was too few once the strings' upper partials were tuned with
-more allpass stages: the search from the best draw settled in another minimum)."""
+more allpass stages, three once the strike position counted the stiffness: the search settled in another
+minimum, position 0.37 for 0.11)."""
 CENTS_PER_DB = 10.0
 """In the shape score, this many cents off count as much as 1 dB."""
 ABOVE_WEIGHT = 3
