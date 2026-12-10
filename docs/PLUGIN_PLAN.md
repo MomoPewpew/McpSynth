@@ -371,5 +371,5 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
 
 ## Next (todo)
 
-- **Test in the DAW (user): the Matched Salamander Piano** since 37 (detune curve, twin string, thump, short space;
-  plugin installed 2026-12-10): across the keyboard and velocities, Hammer and Space knobs. Only heard offline.
+- Nothing open. Last DAW test (2026-12-10, Ardour, the Matched Salamander Piano with 37's changes): no bugs; "still
+  audibly synthetic, but the most realistic synthetic tone so far".
