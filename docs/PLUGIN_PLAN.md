@@ -392,7 +392,26 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
   over 20-55 ms to their peak, the synth's peak within 2 ms (thump's board modes answer the blow at once), thump
   adds 13 dB too much below 100 Hz at C4's strike, and the synth's strike is ~10 dB brighter above 1 kHz; but thump
   0, amp attack 15 ms and both tied current by ear ("all the same"). Next idea: commuted synthesis, a soundboard/body
-  impulse response taken from the Salamander samples in place of the few modes, the hammer's blow fed through it. Tried by ear 2026-12-10, all dropped (blind rounds vs the Salamander):
+  impulse response taken from the Salamander samples in place of the few modes, the hammer's blow fed through it.
+  Tried offline the same day (renders/edge/commuted.py): the real notes minus their partials (knock, board, body;
+  -20 dB, front-loaded) mixed under the synth at 0.5x and 1x tied current ("all the same, still artificial booms").
+  So the boom is in the string partials themselves. Next: resynthesize the real notes from their partial tracks and
+  take features away one at a time (beating, two-stage decay, per-partial levels, attack shape) to find the one
+  the ear hears. Done (renders/edge/rebuild.py, rebuild2.py; all blind, the real Salamander as reference):
+  - The rebuild from all spectral peaks (no residual) sounds like the real piano ("like you're pulling my leg").
+  - Steady pitch per peak: near the real (A). Partials only, the ~2/3 other peaks (-17 to -20 dB) dropped: B.
+  - Smoothing the partials' level envelopes (each partial's peaks summed, one or two exponentials, even only after
+    the first 100 ms) turns the real bass into the boom (D, below the synth). The real swings are shallower (2-5 dB
+    vs the synth's 5-7) and irregular across partials; the synth's beat rate rises in step with k.
+  - The real envelopes with the synth's partial levels: C (below the synth).
+  - In the synth: string detune 1.0 (C) and per-string stiffness spread 3% / 8% (D) lost to current (B); a low
+    cut at 70/100/130 Hz tied ("plasticky boom"), though the real bass's fundamental is 19-36 dB under its 2nd
+    partial at G1-C2 and the synth's is the loudest, and the real's 8th partial is 35 dB down vs the synth's 8-23.
+  - C2's partial envelopes plotted (renders/edge/env-c2.png): the real 2nd/3rd partials die within 0.5-2 s, the
+    synth's ring on; the real fundamental barely decays, the synth's drops 10 dB in 1 s (the preset's amp decay to
+    sustain 0.51 over 0.42 s, applied to every partial alike).
+  - Amp envelope without the drop, or a slow one (1.5 s to 0.6): tied current ("like a very large drum").
+  Next: transplant the real partials' envelope shapes onto the synth's partials, and the synth's onto the real's. Tried by ear 2026-12-10, all dropped (blind rounds vs the Salamander):
   the strings driving the board modes ("hollow, like 50% plastic tube" either way; strongest worse); body_mix 0.4/0
   (a little better, same hollowness); strike positions 1/8, 1/9; the stages' loop share 0.5 -> 0.85 (high notes keep
   32 stages: the noise gone but "tone not as good"); a 4th-order lowpass in the loop (6-12 kHz) with brightness
