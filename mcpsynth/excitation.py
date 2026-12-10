@@ -35,6 +35,11 @@ ABOVE_NOISE_DB = 12.0
 END_RATIO = 1.25
 """Past the last measured partial the curve goes back to 0 dB (the model's own level) by this ratio of it."""
 NFFT = 1 << 17
+B_MAX = 0.002
+"""The largest stretch coefficient a partial walk will fit (a piano's top treble ~0.001; C1's walk once ran to
+0.08 on weak peaks and read partials 2-5 at 2.24, 5.05, 7.07 and 9.7 times the fundamental)."""
+STRETCH_FROM_DB = 30.0
+"""The stretch is fitted from the partials within this of the strongest found so far."""
 
 
 def partial_levels(x: np.ndarray, f0: float) -> dict:
@@ -56,17 +61,23 @@ def partial_levels(x: np.ndarray, f0: float) -> dict:
         pred = k * g * np.sqrt(1 + B * k * k)
         if pred > min(FMAX, 0.45 * SR):
             break
-        sel = np.where(np.abs(f - pred) < 0.25 * f0)[0]
+        sel = np.where(np.abs(f - pred) < 0.2 * f0)[0]
         if not len(sel):
             continue
         j = sel[np.argmax(S[sel])]
         got[k] = (f[j], S[j])
         if len(got) >= 3:
-            kk = np.array(list(got), float)
-            ff = np.array([v[0] for v in got.values()])
-            sol, *_ = np.linalg.lstsq(np.c_[kk ** 2, kk ** 4], ff ** 2, rcond=None)
-            if sol[0] > 0:
-                g, B = float(np.sqrt(sol[0])), max(0.0, float(sol[1] / sol[0]))
+            # the stretch from the strong partials only (a weak one is often another peak), within a piano's range
+            top = max(v[1] for v in got.values())
+            strong = {kk: v for kk, v in got.items() if v[1] > top * 10 ** (-STRETCH_FROM_DB / 20)}
+            if len(strong) >= 3:
+                kk = np.array(list(strong), float)
+                ff = np.array([v[0] for v in strong.values()])
+                sol, *_ = np.linalg.lstsq(np.c_[kk ** 2, kk ** 4], ff ** 2, rcond=None)
+                if sol[0] > 0:
+                    g2, B2 = float(np.sqrt(sol[0])), float(sol[1] / sol[0])
+                    if abs(g2 / f0 - 1) < 0.03:  # a fit far off the key's pitch has latched onto other peaks
+                        g, B = g2, min(max(0.0, B2), B_MAX)
     lv = {k: (fr / f0, 20 * np.log10(v + 1e-12)) for k, (fr, v) in got.items()}
     if got:
         hi = max(v[0] for v in got.values())

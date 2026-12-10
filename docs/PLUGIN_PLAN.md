@@ -454,7 +454,12 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
   frequencies don't (B, tied the synth); the real partials in mono lose it (S -> C) and the synth's with the real
   stereo image (each partial's left/right level and phase) gain it (B -> A). So "depth" is the recording's stereo
   image: each microphone hears its own partial pattern. match_excitation now fits a hammer panned past halfway
-  to its own channel (the twin strings: osc1 left, osc2 right): bass A vs B, melody S vs B, over one shared table. Tried by ear 2026-12-10, all dropped (blind rounds vs the Salamander):
+  to its own channel (the twin strings: osc1 left, osc2 right): bass A vs B, melody S vs B, over one shared table.
+  C1's loose fit (0.24-0.53) was the tracker: its stretch fit ran away on weak peaks (B 0.08; partials 2-5 read at
+  2.24, 5.05, 7.07, 9.7 x f0) and the real C1's faint fundamental let it grab another peak. Now the stretch comes
+  from the partials within 30 dB of the strongest, B at most 0.002, a fit off the key's pitch by 3% ignored, the
+  search +-0.2 f0: C1 0.70 (both channels), A0 0.69/0.83, D#1-C2 up to 0.81-0.94. By ear (A0-C2, blind) it tied
+  the old tables. (A longer excitation filter, 4096 taps, didn't change C1.) The piano's todo is clear. Tried by ear 2026-12-10, all dropped (blind rounds vs the Salamander):
   the strings driving the board modes ("hollow, like 50% plastic tube" either way; strongest worse); body_mix 0.4/0
   (a little better, same hollowness); strike positions 1/8, 1/9; the stages' loop share 0.5 -> 0.85 (high notes keep
   32 stages: the noise gone but "tone not as good"); a 4th-order lowpass in the loop (6-12 kHz) with brightness
