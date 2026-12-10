@@ -343,8 +343,12 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
   C4 was tried: check the decay and space across the keyboard. Across the keyboard (C2-C6 run): only C2 was off,
   "like a very slow flanger": the 3 strings' detune beating (2.35 cents; the 4th-5th partials wobble 3.9-4.2 dB
   around their decay vs 0.3-1.8 in the Salamander). Detune 0.8 fixed C2 but made C4 duller (preferred 2.35), so a
-  per-key detune is wanted (string_detune_cents isn't modulatable; real bass notes have 1-2 strings, the
-  Salamander's C2 beats less). C2's fundamental is 31 dB too strong vs its 2nd partial (a key-tracked highpass,
+  per-key detune is wanted: done (2026-12-10): `oscN.detune` on a hammered physical string adds to
+  string_detune_cents, read at key-down (both engines, golden case curves_key_string_detune); the piano's key curve
+  (0.8 cents at C2, 2.35 from C4) removed the flanger and left C3 "identical". Tried first and dropped by ear:
+  reactive bridge coupling (an integrator on the strings' mean: it steadied the measured wobble but the flanger
+  stayed, and pulled C2's fundamental 37-50 cents sharp) and per-string stiffness spread (broke the sweep up but
+  "doesn't sound like a piano anymore"). C2's fundamental is 31 dB too strong vs its 2nd partial (a key-tracked highpass,
   110 Hz at C2, fixed the numbers but wasn't what the ear minded); its 8th partial (C5) rings audibly in the
   recording too. Older notes: (several notes at once: done as match_key_tracking; two-layer layouts tried on the
   piano and dropped, see 32; reverb: done as match_reverb, see 36). On

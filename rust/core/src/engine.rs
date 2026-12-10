@@ -164,6 +164,8 @@ const O_GRAIN: usize = 14;
 const O_FREEZE: usize = 15;
 const O_STIFF: usize = 16;
 const OSC_T: usize = 17;
+/// A hammered key's strings are detuned at most this much (cents) with modulation (Python: STRING_DETUNE_MAX).
+const DETUNE_MAX: f64 = 20.0;
 const T_FILTER: usize = T_OSC + MAX_OSCS * OSC_T; // + filter * FILT_T + (0 cutoff | 1 resonance | 2 drive)
 const FILT_T: usize = 5; // cutoff, resonance, drive, vowel, fm
 /// envelope times: + envelope (0 amp, 1 env1, 2 env2) * 3 + (0 attack | 1 decay | 2 release)
@@ -750,9 +752,10 @@ struct PhysSpec {
     body_mix: f64,
     breath_noise: f64,
     stiffness: f64,
-    /// hammer: strings per key and their detune ratios, and its constants (HAMMER_*, or a fitting override)
+    /// hammer: strings per key and their detune (cents, modulatable: read at key-down), and its constants
+    /// (HAMMER_*, or a fitting override)
     strings: usize,
-    ratios: [f64; 3],
+    det_c: f64,
     hk: HammerConsts,
 }
 
@@ -1025,6 +1028,9 @@ struct PhysState {
     sq: i64,
     stf: f64,
     sstf: f64,
+    /// hammer: the strings' detune the last key-down set (cents) and their frequency ratios
+    det: f64,
+    ratios: [f64; 3],
     sx: [f64; STIFF_M],
     sy: [f64; STIFF_M],
     hs: [HString; 3],
@@ -1056,6 +1062,8 @@ impl Default for PhysState {
             sq: i64::MIN,
             stf: f64::NAN,
             sstf: f64::NAN,
+            det: f64::NAN,
+            ratios: [1.0; 3],
             hs: [HString::default(); 3],
             hm: HammerState::default(),
             by1: [0.0; BOARD_N],
@@ -1530,13 +1538,7 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
                         }
                     },
                     strings: (*strings).clamp(1, 3) as usize,
-                    ratios: {
-                        let s = (*strings).clamp(1, 3) as usize;
-                        std::array::from_fn(|j| {
-                            let d = if s == 1 || j >= s { 0.0 } else { *string_detune_cents * (2.0 * j as f64 / (s - 1) as f64 - 1.0) / 2.0 };
-                            2f64.powf(d / 1200.0)
-                        })
-                    },
+                    det_c: *string_detune_cents,
                 };
                 (common, OscKind::Phys(spec), None)
             }
@@ -3743,6 +3745,17 @@ impl Synth {
                                     st.stf = sf;
                                     st.key[0] = f64::NAN; // re-solve at the next grid point
                                 }
+                                // so is the strings' detune (Python: physical_wave seg_det)
+                                let dc = (ps.det_c + tg[to + O_DET]).clamp(0.0, DETUNE_MAX);
+                                if dc != st.det {
+                                    st.det = dc;
+                                    let s = ps.strings;
+                                    st.ratios = std::array::from_fn(|j| {
+                                        let d = if s == 1 || j >= s { 0.0 } else { dc * (2.0 * j as f64 / (s - 1) as f64 - 1.0) / 2.0 };
+                                        2f64.powf(d / 1200.0)
+                                    });
+                                    st.key[0] = f64::NAN;
+                                }
                             }
                             let friction = ps.exciter == Exciter::Friction;
                             let hammer = ps.exciter == Exciter::Hammer;
@@ -3898,7 +3911,7 @@ impl Synth {
                                     }
                                     let beta = pos.clamp(0.02, 0.5);
                                     for j in 0..ns {
-                                        let f = f0 * ps.ratios[j];
+                                        let f = f0 * st.ratios[j];
                                         let extra = if st.sa != 0.0 { STIFF_M as f64 * ap1_delay(st.sa, TAU * f / sr) } else { 0.0 };
                                         let (n, c, b, p) = string_coeffs(f, ps.decay_s * dm, br, extra, sr);
                                         let h = &mut st.hs[j];

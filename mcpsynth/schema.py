@@ -822,6 +822,8 @@ class Patch(Strict):
                 allowed.discard("detune")
             if osc.type == "physical":
                 allowed |= {"position", "brightness", "decay", "hardness", "stiffness"}
+                if osc.exciter == "hammer":
+                    allowed.add("detune")  # the key's strings' spread
             if osc.type == "fm":
                 allowed |= {"index", "feedback"}
             if getattr(osc, "fm_from", None):

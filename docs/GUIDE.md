@@ -490,7 +490,7 @@ Targets and the unit of `amount`:
 | `oscN.feedback` | FM feedback 0..1 (fm) |
 | `oscN.fm` | cross-FM depth, radians (needs `fm_from`) |
 | `oscN.ring` | ring-mod amount 0..1 (needs `ring_with`) |
-| `oscN.detune` | unison detune cents, added to `unison.detune_cents` |
+| `oscN.detune` | unison detune cents, added to `unison.detune_cents`; physical hammer: cents added to `string_detune_cents`, read at key-down (`key → detune` with a curve: less beating in the bass, where equal detune sounds like a slow flanger) |
 | `filterN.cutoff` | **octaves** (1.0 = doubles cutoff at full source) |
 | `filterN.resonance` | 0..1 units |
 | `filterN.drive` | dB, added to `drive_db` |

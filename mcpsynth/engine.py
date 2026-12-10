@@ -807,7 +807,9 @@ def render_voice(patch: Patch, plan: VoicePlan, vi: int, global_lfos: list, bpm:
             dmul = np.broadcast_to(2.0 ** np.clip(mods.get(f"{key}.decay", n), -8, 8), (n,))
             hdm = np.broadcast_to(np.clip(osc.hardness + mods.get(f"{key}.hardness", n), 0, 1), (n,))
             stm = np.broadcast_to(np.clip(osc.stiffness + mods.get(f"{key}.stiffness", n), 0, 1), (n,))
-            wave = physical_wave(osc, freq, segs, plan.note_ord, patch.seed, oi, posm, brm, dmul, hdm, stm)
+            dtm = np.broadcast_to(np.clip(osc.string_detune_cents + mods.get(f"{key}.detune", n), 0,
+                                          STRING_DETUNE_MAX), (n,))
+            wave = physical_wave(osc, freq, segs, plan.note_ord, patch.seed, oi, posm, brm, dmul, hdm, stm, dtm)
             if osc.ring_with:
                 ra = np.clip(osc.ring_amount + mods.get(f"{key}.ring", n), 0, 1)
                 wave = wave * (1 - ra + ra * raw[osc.ring_with - 1])
@@ -1486,20 +1488,25 @@ BRIDGE_COUPLING = 0.0036
 """Strings of one key share the bridge: their in-phase motion loses this much more per pass (it drives the
 soundboard), so it dies first and the strings' drift apart rings on: the piano's two-stage decay."""
 STRING_WEIGHT = (1.0, 0.89, 0.65)
+STRING_DETUNE_MAX = 20.0
+"""A hammered key's strings are detuned at most this much (cents) with modulation (`oscN.detune`, read at key-down:
+e.g. key -> detune for less beating in the bass, where it sounds like a slow flanger)."""
 """How strongly each of a key's strings reaches the bridge: never equal on a real piano, so their beating dips
 instead of cancelling (three equal strings 1.5 cents apart go silent every few seconds)."""
 
 
 def hammer_string(osc: PhysicalOsc, fq: list, br: list, dm: list, ps: list, segs: list, hd: list,
-                  seg_st: dict | None = None) -> np.ndarray:
+                  seg_st: dict | None = None, seg_det: dict | None = None) -> np.ndarray:
     """Hammered stiff strings: each of the key's `strings` (detuned by string_detune_cents) is split at the hammer.
     Each key-down launches one felt hammer at all of them; each pushes it back by K/strings x compression^HAMMER_P
     until it bounces off. Level is normalized by the hammer speed (velocity sets the level elsewhere); hardness =
     a faster hammer, which the felt's nonlinearity makes brighter."""
     n = len(fq)
     S = osc.strings
-    det = [0.0] if S == 1 else [osc.string_detune_cents * (2 * j / (S - 1) - 1) / 2 for j in range(S)]
-    rat = [2 ** (d / 1200) for d in det]
+    def ratios(cents):
+        return [1.0] if S == 1 else [2 ** (cents * (2 * j / (S - 1) - 1) / 2 / 1200) for j in range(S)]
+    rat = ratios(osc.string_detune_cents)
+    dt = None  # the detune set at the last key-down
     wt = STRING_WEIGHT[:S]
     wnorm = 1 / math.sqrt(sum(w * w for w in wt))  # the strings share the hammer's energy
     half = PHYS_BUF // 2
@@ -1528,6 +1535,10 @@ def hammer_string(osc: PhysicalOsc, fq: list, br: list, dm: list, ps: list, segs
         if i in seg_st and seg_st[i] != st:
             st = seg_st[i]
             key = None  # re-solve at the next grid point
+        if seg_det is not None and i in seg_det and seg_det[i] != dt:
+            dt = seg_det[i]
+            rat = ratios(dt)
+            key = None
         k = (fq[i], br[i], dm[i], ps[i]) if i % PHYS_GRID == 0 else key
         if k != key:
             key = k
@@ -1816,21 +1827,23 @@ def _exciter(osc: PhysicalOsc, n: int, segs: list, ords, seed: int, oi: int, fre
 
 
 def physical_wave(osc: PhysicalOsc, freq, segs: list, ords, seed: int, oi: int, pos, bright, dmul,
-                  hard=None, stiff=None) -> np.ndarray:
+                  hard=None, stiff=None, det=None) -> np.ndarray:
     """One physical-model oscillator for one voice (Rust: engine.rs `Phys`). Per sample, as the plugin runs it.
     hard: hardness per sample (modulatable): the exciters read it at key-down; friction and tubes follow it.
-    stiff: stiffness per sample (modulatable), read at each key-down."""
+    stiff: stiffness per sample (modulatable), read at each key-down.
+    det: the hammered strings' detune per sample (cents, modulatable), read at each key-down."""
     n = len(freq)
     if hard is None:
         hard = np.full(n, osc.hardness)
     if stiff is None:
         stiff = np.full(n, osc.stiffness)
     seg_st = {s0: float(stiff[s0]) for s0, _ in segs if s0 < n}  # the stiffness each key-down sets
+    seg_det = {s0: float(det[s0]) for s0, _ in segs if s0 < n} if det is not None else None
     fq, br, dm, ps, hd = (np.asarray(v, dtype=np.float64).tolist() for v in (freq, bright, dmul, pos, hard))
     if osc.exciter == "friction":
         return body_filter(osc, friction_string(osc, fq, br, dm, ps, segs, ords, seed, oi, hd))
     if osc.exciter == "hammer":
-        return body_filter(osc, hammer_string(osc, fq, br, dm, ps, segs, hd, seg_st))
+        return body_filter(osc, hammer_string(osc, fq, br, dm, ps, segs, hd, seg_st, seg_det))
     if osc.model == "tube":
         return body_filter(osc, tube_wave(osc, fq, br, ps, segs, ords, seed, oi, hd))
     exc = _exciter(osc, n, segs, ords, seed, oi, freq, pos, hd).tolist()
