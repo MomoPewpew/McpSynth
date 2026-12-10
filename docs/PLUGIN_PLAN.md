@@ -387,9 +387,9 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     hammer-to-bridge part holds round(position x stages) of them and the nut side the rest, its delay line shortened
     to match (C2 at 1/8: the notch back at the 8th, in tune). Golden case `phys_hammer_position_split`. By ear
     (blind, G1-C3 vs the Salamander) it tied the old engine on the matched piano; found while chasing the bass's
-    "boom" (see the todo).
+    "boom" (see 43).
 42. **Commuted excitation (done):** blind transplants on the Salamander's bass traced the synth's "boom" to its
-    partial-level pattern (the todo's notes). Hammer oscillators take an `excitation` table (per listed key, [ratio,
+    partial-level pattern (43). Hammer oscillators take an `excitation` table (per listed key, [ratio,
     dB] points; keys between blend, beyond take the nearest): a minimum-phase filter per key (EXC_TAPS 1024 at 48
     kHz, real-cepstrum design, both engines; Rust designs all 128 keys at patch load) shapes the blow on its way
     into the strings, for EXC_TAPS samples after each contact. The hammer's contact feels its own unfiltered blow
@@ -405,67 +405,66 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     numbers v0.27 matched the recording at 6-8 kHz. The 45 dB floor at all frequencies dropped the bass's real
     notches and lost to v0.27 in the bass (C1-C3); above 4 kHz only, the bass is unchanged below 4 kHz.
 
+43. **The piano's synthetic edge, diagnosed (done, v0.27.0-v0.28.0, 2026-12-10):** what separated the Matched
+    Salamander Piano from the recording, found by ear. Every result below is a blind ab_test round against the
+    Salamander (tiers S-D, the real piano as reference), G1-C3 unless noted. The scripts are in tools/diagnose
+    (README there); they write to renders/diagnose.
+    - **The method (rebuild and transplant):** split a note into its spectral peaks (each peak heterodyned to 0 Hz
+      and lowpassed at 6 Hz: a slow complex envelope per peak, per channel), group the peaks into partials by a
+      harmonic walk, and sum them back. The rebuild of the real piano from all its peaks, no residual, sounded
+      like the real one ("like you're pulling my leg"). Then make hybrids: one ingredient of the real note on the
+      synth, or the reverse, or one ingredient smoothed away. An ingredient that moves the rank when swapped is
+      the cause. Things that sound plausible but move nothing are ruled out cheaply this way.
+    - **What a real piano needs, and what it doesn't:**
+      - Partial levels carry the "boom". The synth's partials with the real levels (0.05-0.3 s): A, the boom gone.
+        The real partials with the synth's levels: C. Only the levels' smooth trend over k: B, tied the synth.
+        The real neighbour note's pattern: A. A random pattern of the same spread (5-7 dB): D. So the pattern
+        is structured and shared by neighbouring notes. It isn't a fixed EQ: frequency explains 25% of it across
+        C1-C4, harmonic number 24%. Fixed by commuted excitation (42).
+      - The envelope shapes need swings, but any piano-like ones do. Smoothing the real envelopes (one or two
+        exponentials per partial) turned the real bass into the boom: D. Swapped either way they moved nothing:
+        the real shapes on the synth B, the synth's on the real A. The real swings are 2-5 dB and irregular
+        across partials; the synth's are 5-7 dB, its beat rate rising in step with k. Later, with the
+        excitation, the real shapes on the synth were C (fast beating in the tail).
+      - The peaks between the partials (about 2/3 of the peaks, -17 to -20 dB) matter a little: dropping them
+        from the real piano cost one tier (B). With the excitation, swapping them either way tied (A).
+      - "Depth" is the stereo image: each microphone hears its own partial pattern. The real partials in mono:
+        S -> C. The synth's with the real per-partial left/right level and phase: B -> A. The real frequencies
+        (tuning, stretch): tied (B). Fixed by fitting each panned hammer to its own channel (match_excitation):
+        over one shared table, the bass A vs B and a melody S vs B; in Ardour "the depth is there".
+    - **Ruled out by ear (tied or lost; don't retry without a new reason):**
+      - The hammer: thump 0, amp attack 15 ms, or both. The real notes build up over 20-55 ms and the synth's
+        peak within 2 ms, and its strike is ~10 dB brighter above 1 kHz, yet these "all the same".
+      - The body: the real notes minus their partials (knock, board, body; -20 dB, front-loaded) mixed under the
+        synth at 0.5x and 1x tied ("still artificial booms"). The strings driving the board modes ("hollow, like
+        50% plastic tube"); body_mix 0.4 or 0 (a little better, same hollowness).
+      - The strings: detune 1.0 (C); per-string stiffness spread 3% / 8% (D); a real grand's string counts (1 to
+        C#1, 2 to F#2, then 3) or 1 string to F#2 (C vs 3 everywhere B; the preset was fitted with 3, a refit
+        might differ); strike positions 1/8 and 1/9 (1/8 on both strings: C, after 41's fix); accurate bass
+        dispersion (high-order allpass cascades, tools/diagnose/abel.py: 15 biquads at C2, 7 at G2, in tune
+        within 9 cents to 5 kHz, tied the 32 stages: "more like a boom than a hammer hitting a string").
+      - The loop: the stages' loop share 0.5 -> 0.85 ("tone not as good"); a 4th-order loop lowpass at 6-12 kHz
+        with brightness +0.3-0.5 (8 kHz tied once then lost, 6 kHz worse).
+      - The level: a low cut at 70/100/130 Hz ("plasticky boom"; the real bass's fundamental is 19-36 dB under
+        its 2nd partial at G1-C2, the synth's the loudest, but the excitation now handles that); the amp
+        envelope without its early drop, or a slow one ("like a very large drum").
+      - The excitation filter at 4096 taps instead of 1024 (C1 unchanged).
+    - **Fixed on the way:** the strike position (41); the excitation's top end (42); match_excitation's
+      partial walk on C1 (its stretch fit ran away on weak peaks, B 0.08, partials 2-5 read at 2.24, 5.05, 7.07
+      and 9.7 x f0; now fitted from partials within 30 dB of the strongest, B at most 0.002, a fit off the key's
+      pitch by 3% ignored, the search +-0.2 f0: C1's match 0.24-0.53 -> 0.70, by ear a tie).
+    - **Lessons for the next instrument:** the numbers and the ear disagree often. v0.27's table matched the
+      recording better at 6-8 kHz and lost; a 45 dB floor everywhere tidied the bass's numbers and lost. A piano's
+      flaws come from its pattern (levels per partial, per key, per channel), not from a broadband EQ or envelope.
+      When a sound "isn't right" and the knobs tie, rebuild the reference and transplant before adding features.
+
 ## Next (todo)
 
-- **The piano's synthetic edge, rest:** the "bell-like fullness" of the real one (40). The bass's flat upper partials:
-  measured but not heard (2026-12-10): optimised biquad allpass cascades (renders/edge/abel.py: 15 sections at C2,
-  7 at G2, in tune within 9 cents to 5 kHz vs 107 / 34 for the stages) tied the stages by ear on C2 and G2, all
-  "more like a boom than a hammer hitting a string"; not built. (The bass's partials above 2-3.5 kHz do matter:
-  removing them was ranked worse.) C1's design didn't converge. Both leads now point at the hammer. The hammer (2026-12-10): the real notes build up
-  over 20-55 ms to their peak, the synth's peak within 2 ms (thump's board modes answer the blow at once), thump
-  adds 13 dB too much below 100 Hz at C4's strike, and the synth's strike is ~10 dB brighter above 1 kHz; but thump
-  0, amp attack 15 ms and both tied current by ear ("all the same"). Next idea: commuted synthesis, a soundboard/body
-  impulse response taken from the Salamander samples in place of the few modes, the hammer's blow fed through it.
-  Tried offline the same day (renders/edge/commuted.py): the real notes minus their partials (knock, board, body;
-  -20 dB, front-loaded) mixed under the synth at 0.5x and 1x tied current ("all the same, still artificial booms").
-  So the boom is in the string partials themselves. Next: resynthesize the real notes from their partial tracks and
-  take features away one at a time (beating, two-stage decay, per-partial levels, attack shape) to find the one
-  the ear hears. Done (renders/edge/rebuild.py, rebuild2.py; all blind, the real Salamander as reference):
-  - The rebuild from all spectral peaks (no residual) sounds like the real piano ("like you're pulling my leg").
-  - Steady pitch per peak: near the real (A). Partials only, the ~2/3 other peaks (-17 to -20 dB) dropped: B.
-  - Smoothing the partials' level envelopes (each partial's peaks summed, one or two exponentials, even only after
-    the first 100 ms) turns the real bass into the boom (D, below the synth). The real swings are shallower (2-5 dB
-    vs the synth's 5-7) and irregular across partials; the synth's beat rate rises in step with k.
-  - The real envelopes with the synth's partial levels: C (below the synth).
-  - In the synth: string detune 1.0 (C) and per-string stiffness spread 3% / 8% (D) lost to current (B); a low
-    cut at 70/100/130 Hz tied ("plasticky boom"), though the real bass's fundamental is 19-36 dB under its 2nd
-    partial at G1-C2 and the synth's is the loudest, and the real's 8th partial is 35 dB down vs the synth's 8-23.
-  - C2's partial envelopes plotted (renders/edge/env-c2.png): the real 2nd/3rd partials die within 0.5-2 s, the
-    synth's ring on; the real fundamental barely decays, the synth's drops 10 dB in 1 s (the preset's amp decay to
-    sustain 0.51 over 0.42 s, applied to every partial alike).
-  - Amp envelope without the drop, or a slow one (1.5 s to 0.6): tied current ("like a very large drum").
-  Transplants (renders/edge/transplant*.py, G1-C3, blind):
-  - The real partials with the synth's envelope shapes: A; the synth's with the real shapes: B, still the boom.
-    So the shapes are not it (they need swings, but any piano-like ones do).
-  - The synth with the real partial levels (0.05-0.3 s): A, the boom gone; the real with the synth's levels: C.
-    The peaks between partials swapped either way: B/C, a smaller part.
-  - Only the real levels' smooth trend over k: B (tied the synth). Their exact pattern: A. The real neighbour
-    note's pattern (around this note's trend): A. A random pattern of the same spread (5-7 dB): D.
-  - So the boom is the synth's partial-level pattern; the piano's is structured and shared by neighbouring
-    notes, not a fixed EQ (frequency explains 25% of it across C1-C4, harmonic number 24%).
-  - Found on the way, a bug: the strike position ignored the stiffness stages' delay; fixed (milestone 41). By ear
-    it tied current with the preset's positions; 1/8 on both: C.
-  Built: commuted excitation (milestone 42; its top end fixed). Left: C1's pattern (0.44), and the "depth" of the
-  real bass. Tried for depth (blind, C1-C3, 2026-12-10): a real grand's string counts (1 string to C#1, 2 to F#2,
-  then 3; `strings` is per oscillator, so spliced per note) and 1 string to F#2 both lost to 3 everywhere (C vs
-  B). The preset (its detune curve, excitation table, decay) was fitted with 3 strings, so a refit might differ.
-  Depth found (renders/edge/depth*.py, blind): the real partials alone keep it (S; the peaks between them don't
-  matter, swapped either way: A); the real envelope shapes on the synth don't add it (C, fast beating); the real
-  frequencies don't (B, tied the synth); the real partials in mono lose it (S -> C) and the synth's with the real
-  stereo image (each partial's left/right level and phase) gain it (B -> A). So "depth" is the recording's stereo
-  image: each microphone hears its own partial pattern. match_excitation now fits a hammer panned past halfway
-  to its own channel (the twin strings: osc1 left, osc2 right): bass A vs B, melody S vs B, over one shared table.
-  C1's loose fit (0.24-0.53) was the tracker: its stretch fit ran away on weak peaks (B 0.08; partials 2-5 read at
-  2.24, 5.05, 7.07, 9.7 x f0) and the real C1's faint fundamental let it grab another peak. Now the stretch comes
-  from the partials within 30 dB of the strongest, B at most 0.002, a fit off the key's pitch by 3% ignored, the
-  search +-0.2 f0: C1 0.70 (both channels), A0 0.69/0.83, D#1-C2 up to 0.81-0.94. By ear (A0-C2, blind) it tied
-  the old tables. (A longer excitation filter, 4096 taps, didn't change C1.) The piano's todo is clear. Tried by ear 2026-12-10, all dropped (blind rounds vs the Salamander):
-  the strings driving the board modes ("hollow, like 50% plastic tube" either way; strongest worse); body_mix 0.4/0
-  (a little better, same hollowness); strike positions 1/8, 1/9; the stages' loop share 0.5 -> 0.85 (high notes keep
-  32 stages: the noise gone but "tone not as good"); a 4th-order lowpass in the loop (6-12 kHz) with brightness
-  +0.3-0.5 (8 kHz tied current once, then lost; 6 kHz worse). Measured: the synth has +10-20 dB at 0.8-4 kHz vs the
-  real in the sustain (the hollow, nasal balance), a too-bright strike above 5 kHz on chords, and its 3-6 kHz partials
-  die 1.3-1.8x faster on C4-C6; brightening's "noise" is extra ringing partials (98 peaks above 3 kHz vs the real's
-  69), not components between them. Next idea: the hammer's spectrum (where the 1-4 kHz excess comes from).
-- Nothing else open. Last DAW test (2026-12-10, Ardour, the Matched Salamander Piano with 37's changes): no bugs; "still
-  audibly synthetic, but the most realistic synthetic tone so far".
+- Nothing open. Last DAW test (2026-12-10, Ardour, v0.28.0's Matched Salamander Piano): "the best modelled piano
+  we've had so far", "the depth is there".
+- Measured differences that weren't heard as faults:
+  - The 3-6 kHz partials on C4-C6 die 1.3-1.8x faster than the real piano's. The excitation sets the start
+    levels, not the decay. Measured before the excitation; not measured since.
+  - The bass's upper partials still run flat (the stages can't follow its stretch); a high-order design tied.
+  - Bright settings ring more partials above 3 kHz (98 peaks vs the real's 69).
+  If the piano's top end or treble sustain is ever called synthetic, start with the first one.

@@ -163,6 +163,27 @@ the table is relative to the patch's own pattern, so change hardness, position o
 Ear-tested (Matched Salamander Piano, blind): the bass lost its boom and "feels fuller"; a melody tied (a better
 "sound shape", a little less fullness up top).
 
+### When a model "isn't right" and every knob ties
+
+Rebuild the reference and transplant before adding features. tools/diagnose (see its README) splits a recorded
+note into its spectral peaks and sums them back. If that rebuild sounds like the recording, build hybrids: one
+ingredient of the real note on the synth, the reverse, or one ingredient smoothed away. Rank them blind with
+`ab_test`. An ingredient that moves the rank is the cause; one that ties is ruled out.
+
+This is how the piano's flaws were found (PLUGIN_PLAN milestone 43). Lessons that carry over:
+- **Partial levels per key decide the instrument's character.** The synth's "boom" was its smooth partial-level
+  pattern, and the real pattern removed it. The real pattern is uneven and shared by neighbouring keys, not a
+  fixed EQ. A random pattern of the same spread was worse than none.
+- **Envelope shapes need swings, but any natural ones do.** Smoothed envelopes sound synthetic. Swapping real and
+  synth shapes changed nothing.
+- **"Depth" is the stereo image.** Each microphone hears its own partial pattern. The same partials in mono lost
+  the depth, and the synth gained it with the real per-channel pattern.
+- **The numbers and the ear disagree often.** Two fits that matched the recording better by the numbers lost by
+  ear. Keep the version the ear prefers.
+- **Ruled out for the piano:** the hammer's attack time, the body or soundboard residual, string counts, detune,
+  stiffness spread, strike position, accurate bass dispersion, loop lowpasses, low cuts and the amp envelope's
+  shape. Milestone 43 gives each result.
+
 ### Working with the plugin in the user's DAW
 
 The user runs McpSynth plugin instances in their DAW, each with a name shown in its header ("synth 13").
