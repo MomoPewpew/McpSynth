@@ -398,7 +398,12 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     partials by up to 30 dB and the hammer ran away on short strings; keys with under 6 partials stay flat).
     Golden case `phys_hammer_excitation`. On the Matched Salamander Piano the partial pattern's match went from
     0.49-0.97 to 0.95-1.0 on C2-C6 (C1 0.35 -> 0.44); by ear (blind) the bass lost its boom, "fuller"; a melody
-    tied ("a better sound shape", the old one fuller in the upper partials).
+    tied ("a better sound shape", the old one fuller in the upper partials). Then the top end: the table held its last level
+    up to Nyquist, and F#5-C6's last partials sat at -24 dB, so the melody's 6-8 kHz fell 13 dB under the patch's
+    own. Now past the last partial the curve returns to 0 dB (by 1.25x), and partials above 4 kHz more than 45 dB
+    under the strongest are left out: blind, the melody beat v0.27's table (A vs B; no excitation C), though by the
+    numbers v0.27 matched the recording at 6-8 kHz. The 45 dB floor at all frequencies dropped the bass's real
+    notches and lost to v0.27 in the bass (C1-C3); above 4 kHz only, the bass is unchanged below 4 kHz.
 
 ## Next (todo)
 

@@ -25,6 +25,15 @@ MIN_PARTIALS = 6
 """Keys with fewer measurable partials (the top octaves) get a flat curve: too few to tell a pattern, and a large
 boost on a short string's few partials let the hammer run away."""
 MAX_POINTS = 96
+FLOOR_DB, FLOOR_HZ = 45.0, 4000.0
+"""Partials above FLOOR_HZ more than FLOOR_DB under the recording's strongest are left out (the curve runs between
+their neighbours). With them, F#5-C6's top partials were cut by up to 24 dB, 6-8 kHz 13 dB under the patch's own:
+blind, a melody without them was closer to the recording (though by the numbers they matched it). The floor at
+every frequency also dropped the bass's real notches and lost to the table with them (blind, C1-C3)."""
+ABOVE_NOISE_DB = 12.0
+"""Partials less than this over the recording's noise floor (the median spectrum between them) are left out."""
+END_RATIO = 1.25
+"""Past the last measured partial the curve goes back to 0 dB (the model's own level) by this ratio of it."""
 NFFT = 1 << 17
 
 
@@ -58,7 +67,12 @@ def partial_levels(x: np.ndarray, f0: float) -> dict:
             sol, *_ = np.linalg.lstsq(np.c_[kk ** 2, kk ** 4], ff ** 2, rcond=None)
             if sol[0] > 0:
                 g, B = float(np.sqrt(sol[0])), max(0.0, float(sol[1] / sol[0]))
-    return {k: (fr / f0, 20 * np.log10(v + 1e-12)) for k, (fr, v) in got.items()}
+    lv = {k: (fr / f0, 20 * np.log10(v + 1e-12)) for k, (fr, v) in got.items()}
+    if got:
+        hi = max(v[0] for v in got.values())
+        band = (f > 0.5 * f0) & (f < hi)
+        lv["noise"] = (0.0, 20 * np.log10(np.median(S[band]) + 1e-12))
+    return lv
 
 
 def _strip(patch: dict) -> dict:
@@ -88,6 +102,12 @@ def _render(patch: dict, keys: list[int], vel: float, hold_s: float = 0.6, step:
     return out
 
 
+def _partials(x, f0) -> dict:
+    lv = partial_levels(x, f0)
+    lv.pop("noise", None)
+    return lv
+
+
 def _corr(R: dict, P: dict, K: int = 24) -> float | None:
     """Correlation of the first K partials' levels (dB, floored 50 dB under the strongest)."""
     ks = sorted(set(R) & set(P))[:K]
@@ -111,7 +131,11 @@ def fit(patch: dict, notes: dict[int, np.ndarray], vel: float = 0.6) -> dict:
     for k in keys:
         f0 = 440 * 2 ** ((k - 69) / 12)
         R, P = partial_levels(notes[k], f0), partial_levels(syn[k], f0)
-        ks = sorted(set(R) & set(P))
+        noise = R.pop("noise", (0, -400))[1]
+        P.pop("noise", None)
+        top = max(v[1] for v in R.values()) if R else 0.0
+        ks = sorted(j for j in set(R) & set(P) if R[j][1] > noise + ABOVE_NOISE_DB
+                    and (R[j][0] * f0 < FLOOR_HZ or R[j][1] > top - FLOOR_DB))
         if len(ks) < 2:
             continue
         if len(ks) < MIN_PARTIALS:
@@ -129,6 +153,7 @@ def fit(patch: dict, notes: dict[int, np.ndarray], vel: float = 0.6) -> dict:
             if r > last + 1e-3 and len(pts) < MAX_POINTS:
                 pts.append([r, round(float(v), 2)])
                 last = r
+        pts.append([round(pts[-1][0] * END_RATIO, 4), 0.0])
         table.append({"key": k, "points": pts})
         rows.append({"key": k, "partials": len(pts), "before": _corr(R, P)})
     if not table:
@@ -139,6 +164,6 @@ def fit(patch: dict, notes: dict[int, np.ndarray], vel: float = 0.6) -> dict:
     after = _render(out, [r["key"] for r in rows], vel)
     for r in rows:
         f0 = 440 * 2 ** ((r["key"] - 69) / 12)
-        r["after"] = _corr(partial_levels(notes[r["key"]], f0), partial_levels(after[r["key"]], f0))
+        r["after"] = _corr(*(_partials(x, f0) for x in (notes[r["key"]], after[r["key"]])))
     return {"patch": out, "keys": rows,
             "notes": [f"excitation set on osc{i + 1}" for i in hs]}

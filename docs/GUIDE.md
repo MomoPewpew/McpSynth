@@ -153,7 +153,9 @@ position, brightness or low cut reached it. `match_excitation(patch, instrument)
 0.05-0.3 s after the onset at the instrument's sampled keys and in the patch, and writes their difference (each
 key's curve keeping the note's energy, within ±24 dB) as every hammer oscillator's `excitation` table: the blow is
 filtered per key on its way into the strings (the decay and beating stay the model's). Keys with fewer than 6
-measurable partials (the top octaves) get a flat curve. Run it last, after match_key_tracking and any hand tuning:
+measurable partials (the top octaves) get a flat curve; past a key's last partial the curve returns to the
+model's own level, and faint partials above 4 kHz (45 dB under the strongest) are skipped (a melody sounded closer
+to the recording without them). Run it last, after match_key_tracking and any hand tuning:
 the table is relative to the patch's own pattern, so change hardness, position or brightness and run it again.
 Ear-tested (Matched Salamander Piano, blind): the bass lost its boom and "feels fuller"; a melody tied (a better
 "sound shape", a little less fullness up top).
