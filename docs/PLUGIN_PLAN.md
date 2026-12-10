@@ -388,7 +388,11 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
   measured but not heard (2026-12-10): optimised biquad allpass cascades (renders/edge/abel.py: 15 sections at C2,
   7 at G2, in tune within 9 cents to 5 kHz vs 107 / 34 for the stages) tied the stages by ear on C2 and G2, all
   "more like a boom than a hammer hitting a string"; not built. (The bass's partials above 2-3.5 kHz do matter:
-  removing them was ranked worse.) C1's design didn't converge. Both leads now point at the hammer. Tried by ear 2026-12-10, all dropped (blind rounds vs the Salamander):
+  removing them was ranked worse.) C1's design didn't converge. Both leads now point at the hammer. The hammer (2026-12-10): the real notes build up
+  over 20-55 ms to their peak, the synth's peak within 2 ms (thump's board modes answer the blow at once), thump
+  adds 13 dB too much below 100 Hz at C4's strike, and the synth's strike is ~10 dB brighter above 1 kHz; but thump
+  0, amp attack 15 ms and both tied current by ear ("all the same"). Next idea: commuted synthesis, a soundboard/body
+  impulse response taken from the Salamander samples in place of the few modes, the hammer's blow fed through it. Tried by ear 2026-12-10, all dropped (blind rounds vs the Salamander):
   the strings driving the board modes ("hollow, like 50% plastic tube" either way; strongest worse); body_mix 0.4/0
   (a little better, same hollowness); strike positions 1/8, 1/9; the stages' loop share 0.5 -> 0.85 (high notes keep
   32 stages: the noise gone but "tone not as good"); a 4th-order lowpass in the loop (6-12 kHz) with brightness
