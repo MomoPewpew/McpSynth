@@ -175,6 +175,9 @@ pub enum Oscillator {
         /// hammer: soundboard modes rung by the blow (Python `thump`)
         #[serde(default)]
         thump: f64,
+        /// hammer: commuted excitation, per-key partial levels (Python `excitation`)
+        #[serde(default)]
+        excitation: Option<Vec<ExcitationKey>>,
         /// tuning hook for fitting scripts: overrides the hammer's built-in constants (the Python schema rejects
         /// it, so presets never carry it)
         #[serde(default)]
@@ -785,6 +788,13 @@ pub struct Patch {
     pub master: Master,
     #[serde(default)]
     pub wavetables: Vec<WaveTableDef>,
+}
+
+/// One key of a hammer's excitation table (Python `ExcitationKey`): [ratio to the fundamental, dB] points.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExcitationKey {
+    pub key: f64,
+    pub points: Vec<(f64, f64)>,
 }
 
 /// Hammer constants a fitting script may override (Python HAMMER_* / BRIDGE_COUPLING / STRING_WEIGHT).

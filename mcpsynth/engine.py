@@ -1519,6 +1519,39 @@ e.g. key -> detune for less beating in the bass, where it sounds like a slow fla
 instead of cancelling (three equal strings 1.5 cents apart go silent every few seconds)."""
 
 
+EXC_TAPS = 1024
+"""A hammer's excitation filter at 48 kHz (scaled with the sample rate): minimum phase, it runs for this long after
+each blow. Offline, 512 and 2048 taps sounded the same on G1-C3 (2048 matched the recorded partial pattern a
+little closer in the bass)."""
+
+
+def excitation_fir(table: list, q: int) -> np.ndarray:
+    """The minimum-phase filter that gives key q's partials the table's levels: the dB curves of the listed keys
+    around q blended linearly by key (the nearest beyond them), read at each bin's ratio to q's 12-TET pitch, flat
+    beyond the ends; real-cepstrum folding, cut to EXC_TAPS with a half-Hann taper."""
+    taps = max(16, _round(EXC_TAPS * SR / 48000))
+    nfft = 1 << math.ceil(math.log2(8 * taps))
+    r = np.arange(nfft // 2 + 1) * (SR / nfft) / (440 * 2 ** ((q - 69) / 12))
+
+    def curve(e):
+        pts = np.asarray(e.points, float)
+        return np.interp(r, pts[:, 0], pts[:, 1])
+    keys = [e.key for e in table]
+    if q <= keys[0]:
+        db = curve(table[0])
+    elif q >= keys[-1]:
+        db = curve(table[-1])
+    else:
+        i = max(j for j in range(len(keys)) if keys[j] <= q)
+        t = (q - keys[i]) / (keys[i + 1] - keys[i])
+        db = (1 - t) * curve(table[i]) + t * curve(table[i + 1])
+    c = np.fft.irfft(db * (math.log(10) / 20), nfft)
+    c[1:nfft // 2] *= 2
+    c[nfft // 2 + 1:] = 0
+    h = np.fft.irfft(np.exp(np.fft.rfft(c)), nfft)[:taps]
+    return h * (0.5 - 0.5 * np.cos(TAU * np.arange(taps, 2 * taps) / (2 * taps - 1)))
+
+
 def hammer_string(osc: PhysicalOsc, fq: list, br: list, dm: list, ps: list, segs: list, hd: list,
                   seg_st: dict | None = None, seg_det: dict | None = None) -> np.ndarray:
     """Hammered stiff strings: each of the key's `strings` (detuned by string_detune_cents) is split at the hammer.
@@ -1543,6 +1576,13 @@ def hammer_string(osc: PhysicalOsc, fq: list, br: list, dm: list, ps: list, segs
     nx = [[0.0] * STIFF_M for _ in range(S)]
     ny = [[0.0] * STIFF_M for _ in range(S)]
     co = [None] * S
+    # commuted excitation: the blow (all strings' force) through key's filter, shared by the strings
+    exc = osc.excitation
+    if exc:
+        ET = max(16, _round(EXC_TAPS * SR / 48000))
+        ebuf = np.zeros(2 * ET)
+        ew, eleft, eh = 0, 0, None
+        efirs = {}
     out = [0.0] * n
     starts = {s0 for s0, _ in segs if s0 < n}
     key = sq = None
@@ -1601,6 +1641,11 @@ def hammer_string(osc: PhysicalOsc, fq: list, br: list, dm: list, ps: list, segs
             kk = k_lin * math.sqrt(m / k_lin) ** (1 - HAMMER_P) / S
             xh, vh, active = sum(ys) / S, v0, True
             gain = HAMMER_GAIN / v0
+            if exc:
+                qk = _round(69 + 12 * math.log2(fq[i] / 440))
+                if qk not in efirs:
+                    efirs[qk] = excitation_fir(exc, qk)[::-1].copy()
+                eh = efirs[qk]
         # each string's wave arriving at the bridge end (stiffness in that path)
         ybr = [0.0] * S
         for j in range(S):
@@ -1620,6 +1665,23 @@ def hammer_string(osc: PhysicalOsc, fq: list, br: list, dm: list, ps: list, segs
             ybr[j] = y
         mean = sum(ybr) / S
         ftot = 0.0
+        fj = [0.0] * S
+        if active:
+            for j in range(S):
+                comp = xh - ys[j]
+                if comp > 0:
+                    fj[j] = kk * comp ** HAMMER_P
+                    ftot += fj[j]
+        fin = fj  # what goes into the strings' waves (the hammer's contact feels its own blow, fj)
+        if exc:
+            if ftot > 0:
+                eleft = ET
+            if eleft:
+                ebuf[ew] = ebuf[ew + ET] = ftot
+                fe = float(np.dot(eh, ebuf[ew + 1:ew + ET + 1])) / S
+                ew = (ew + 1) % ET
+                eleft -= 1
+                fin = [fe] * S
         for j in range(S):
             c, b, p, nb, nn, mb = co[j]
             bridge = -(ybr[j] - cpl * mean)
@@ -1630,14 +1692,8 @@ def hammer_string(osc: PhysicalOsc, fq: list, br: list, dm: list, ps: list, segs
                     o = sa * nut + xs[mm] - sa * yy[mm]
                     xs[mm], yy[mm] = nut, o
                     nut = o
-            f = 0.0
-            if active:
-                comp = xh - ys[j]
-                if comp > 0:
-                    F = kk * comp ** HAMMER_P
-                    ftot += F
-                    f = F / 2  # into each direction
-            ys[j] += bridge + nut + 2 * f
+            f = fin[j] / 2  # into each direction
+            ys[j] += bridge + nut + fj[j]
             nbuf[j][i & mask] = bridge + f
             bbuf[j][i & mask] = nut + f
         if active:

@@ -148,6 +148,23 @@ MATERIALS = ("marimba", "vibraphone", "bar", "bell", "glass", "membrane", "plate
 BODIES = ("none", "guitar", "violin", "cello", "zither", "box", "soundboard")
 
 
+class ExcitationKey(Strict):
+    """One key's partial levels for a hammer's `excitation`: what the blow puts into each partial, relative to the
+    model's own hammer."""
+    key: float = Field(..., ge=0, le=127, description="MIDI key.")
+    points: list[tuple[float, float]] = Field(..., min_length=1, max_length=128, description="[frequency / the key's fundamental, dB] pairs, rising in frequency; the gain between them is interpolated in dB, flat beyond the ends.")
+
+    @field_validator("points")
+    @classmethod
+    def _rising(cls, v):
+        for (r, d) in v:
+            if not (0 < r <= 400) or not (-40 <= d <= 40):
+                raise ValueError("each point is [ratio 0..400, dB -40..40]")
+        if any(b[0] <= a[0] for a, b in zip(v, v[1:])):
+            raise ValueError("points must rise in frequency ratio")
+        return v
+
+
 class PhysicalOsc(OscBase):
     """Physical model: an exciter (pluck, strike, bow) sets a resonator vibrating. No samples: computed per note.
     model 'string' = a waveguide string (guitar, harp, koto, bowed or blown tones with exciter 'bow');
@@ -160,6 +177,7 @@ class PhysicalOsc(OscBase):
     strings: int = Field(1, ge=1, le=3, description="hammer only: strings per key (a piano has 3 in the treble, 2 in the tenor, 1 in the bass). They beat and decay in two stages: a fast drop, then a long aftersound. Costs one string each.")
     string_detune_cents: float = Field(1.0, ge=0, le=10, description="hammer only: spread of the key's strings (1-2 = a tuned piano, 5+ = honky-tonk).")
     thump: float = Field(0.0, ge=0, le=1, description="hammer only: how strongly the hammer's blow rings the soundboard's own modes (55 Hz-2 kHz): the weight and thump under a piano's strike, the energy between its partials. 0.5 = the Salamander grand's.")
+    excitation: Optional[list[ExcitationKey]] = Field(None, max_length=128, description="hammer only: commuted excitation, the blow shaped per key so each partial starts at a measured level (match_excitation fills it from a sampled instrument: the partial pattern that makes a piano's bass sound like strings, not a drum). Keys between the listed ones blend their neighbours; beyond them, the nearest. Read at key-down.")
     stiffness: float = Field(0.0, ge=0, le=1, description="string only (pluck, strike, bow): a stiff string's overtones run sharp, as on a piano (0.5 = a piano's stretch; 1 = metallic). Higher notes are stiffer. Modulatable (read at key-down).")
     material: Literal[MATERIALS] = Field("marimba", description="modal only: which modes ring.")
     decay_s: float = Field(2.0, ge=0.02, le=30, description="Ring time (60 dB) of the fundamental (not tubes: they sound while blown). Modulatable (oscN.decay, time octaves).")
@@ -686,6 +704,11 @@ class Patch(Strict):
             if osc.type == "physical" and osc.exciter in ("friction", "hammer") and osc.model != "string":
                 errors.append(f"oscillators.{oi}.exciter: {osc.exciter} plays a string (model 'string'); on a modal "
                               f"material use exciter 'bow' or 'strike'")
+            if osc.type == "physical" and osc.excitation is not None:
+                if osc.exciter != "hammer":
+                    errors.append(f"oscillators.{oi}.excitation: only a hammer's blow is shaped (exciter 'hammer')")
+                if any(b.key <= a.key for a, b in zip(osc.excitation, osc.excitation[1:])):
+                    errors.append(f"oscillators.{oi}.excitation: keys must rise")
             if osc.type == "granular":
                 if sum(map(bool, (osc.live_input, osc.sample, osc.source))) > 1:
                     errors.append(f"oscillators.{oi}: granular reads one of a sample, a source patch or the live input")

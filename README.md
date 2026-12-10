@@ -165,6 +165,7 @@ Copy any of them into `~/.mcpsynth/library/` to see them in the plugin.
 | `analyze_wav` | Analyzes any audio file, such as a reference sound you want matched. |
 | `match_audio` | Builds patches that sound like a recorded note (or a note picked from a phrase): analysis picks the layouts, a 2-minute search refines them, and you choose by ear. |
 | `match_key_tracking` | Makes a patch change across the keyboard like a multisampled instrument: key routes for level, brightness, decay and inharmonicity. |
+| `match_excitation` | Commuted excitation: shapes a hammered string's blow per key so its partials start at a multisampled instrument's levels (a piano's bass: strings, not a drum). |
 | `match_harmonics` | Fits a layer's own settings (a string's hammer, a filter, FM index) and the amp envelope to recorded notes' harmonics over time, returning a few different candidates to choose between by ear. |
 | `match_partials` | Tunes, levels and fades a patch's layers to the partials of recorded hits of one note, adding a sine layer for a missing partial. |
 | `match_round_robins` | Makes a patch vary from note to note the way recorded round robins of one note do: per-note random ranges on the parameters that matter. |

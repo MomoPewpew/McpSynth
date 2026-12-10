@@ -143,6 +143,21 @@ over the sampled keys, smoothed, held flat beyond the keys where a measure was r
 `patch_wav` (an octave run). Ear-tested on Salamander → Matched Salamander Piano: lines were better than none,
 curves (all 30 sampled keys) better than lines (user), mostly in the top octave's level and decay.
 
+### Commuted excitation (`match_excitation`)
+
+A hammered string's partials start at levels its hammer model sets: a smooth pattern. A real piano's is uneven
+(which partials are strong or weak changes note by note, gradually along the keyboard), and blind tests on the
+Salamander's bass found that pattern is what separates "piano strings" from "a large drum": with the synth's own
+pattern every bass note boomed; with the recording's (or the neighbouring note's) it didn't; no hardness,
+position, brightness or low cut reached it. `match_excitation(patch, instrument)` measures each partial's level
+0.05-0.3 s after the onset at the instrument's sampled keys and in the patch, and writes their difference (each
+key's curve keeping the note's energy, within ±24 dB) as every hammer oscillator's `excitation` table: the blow is
+filtered per key on its way into the strings (the decay and beating stay the model's). Keys with fewer than 6
+measurable partials (the top octaves) get a flat curve. Run it last, after match_key_tracking and any hand tuning:
+the table is relative to the patch's own pattern, so change hardness, position or brightness and run it again.
+Ear-tested (Matched Salamander Piano, blind): the bass lost its boom and "feels fuller"; a melody tied (a better
+"sound shape", a little less fullness up top).
+
 ### Working with the plugin in the user's DAW
 
 The user runs McpSynth plugin instances in their DAW, each with a name shown in its header ("synth 13").

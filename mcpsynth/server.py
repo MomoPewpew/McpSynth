@@ -413,6 +413,37 @@ def match_key_tracking(patch: dict[str, Any], instrument: str, vel: float = 0.8,
 
 
 @mcp.tool(structured_output=False)
+def match_excitation(patch: dict[str, Any], instrument: str, vel: float = 0.6, every: int = 1) -> str:
+    """Commuted excitation from a multisampled instrument: give a hammered string's blow (physical, exciter
+    'hammer') each key's partial pattern, so its partials start at the recording's levels. On a piano this is what
+    turns a synthetic, drum-like bass into strings: blind tests found the pattern of which partials are strong or
+    weak carries it, and no smooth setting reaches it. The instrument (a sampler in the store, each sample at its
+    own root in the velocity layer holding `vel`; every n-th sampled key) and the patch (its excitation removed)
+    are measured at the same keys: each partial's level 0.05-0.3 s after the onset, up to 8 kHz. Their difference
+    (re its median, within 30 dB) becomes the `excitation` table of every hammer oscillator; keys in between blend.
+    Run it last, after match_key_tracking: it is measured against the patch as it stands, so retune hardness,
+    position or brightness afterwards and the table is stale (run it again). Returns the patch, per key the
+    partials used and how well the level pattern matched before and after (correlation, 1 = the same), and two WAVs
+    of an octave run (instrument, patch) to play to the user."""
+    from . import excitation, keytrack
+    try:
+        p = studio.parse_patch(patch)
+    except studio.PatchError as e:
+        return json.dumps({"ok": False, "errors": e.errors})
+    try:
+        notes = keytrack.instrument_notes(instrument, vel, step=max(1, int(every)))
+        if not notes:
+            raise ValueError(f"no attack samples at velocity {vel} in instrument {instrument}")
+        r = excitation.fit(patch if isinstance(patch, dict) else p.model_dump(mode="json", exclude_none=True),
+                           notes, vel=vel)
+        r.update(keytrack.demo_wavs(notes, r["patch"], studio.RENDERS, studio.slugify(p.name), vel=vel))
+        _checked(r)
+    except ValueError as e:
+        return _errors(e)
+    return json.dumps({"ok": True, **r}, indent=1)
+
+
+@mcp.tool(structured_output=False)
 def import_wavetable(path: str, name: str, frame_size: int = 2048, max_frames: int = 8) -> str:
     """Turn a WAV into a wavetable for a patch: returns {"name", "data"} to put in the patch's "wavetables" list;
     oscillators then use it with table: "<name>" (wavetable or granular; position morphs through its frames).

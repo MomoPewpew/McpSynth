@@ -388,6 +388,17 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     to match (C2 at 1/8: the notch back at the 8th, in tune). Golden case `phys_hammer_position_split`. By ear
     (blind, G1-C3 vs the Salamander) it tied the old engine on the matched piano; found while chasing the bass's
     "boom" (see the todo).
+42. **Commuted excitation (done):** blind transplants on the Salamander's bass traced the synth's "boom" to its
+    partial-level pattern (the todo's notes). Hammer oscillators take an `excitation` table (per listed key, [ratio,
+    dB] points; keys between blend, beyond take the nearest): a minimum-phase filter per key (EXC_TAPS 1024 at 48
+    kHz, real-cepstrum design, both engines; Rust designs all 128 keys at patch load) shapes the blow on its way
+    into the strings, for EXC_TAPS samples after each contact. The hammer's contact feels its own unfiltered blow
+    (fed back filtered, a boosted blow ran away within a millisecond). `match_excitation` measures the table from a
+    sampled instrument (each key's curve keeps the note's energy: a median-normalised one boosted the treble's few
+    partials by up to 30 dB and the hammer ran away on short strings; keys with under 6 partials stay flat).
+    Golden case `phys_hammer_excitation`. On the Matched Salamander Piano the partial pattern's match went from
+    0.49-0.97 to 0.95-1.0 on C2-C6 (C1 0.35 -> 0.44); by ear (blind) the bass lost its boom, "fuller"; a melody
+    tied ("a better sound shape", the old one fuller in the upper partials).
 
 ## Next (todo)
 
@@ -429,8 +440,8 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     notes, not a fixed EQ (frequency explains 25% of it across C1-C4, harmonic number 24%).
   - Found on the way, a bug: the strike position ignored the stiffness stages' delay; fixed (milestone 41). By ear
     it tied current with the preset's positions; 1/8 on both: C.
-  Next: commuted excitation, a per-key excitation derived from the samples that sets each partial's start level,
-  injected into the string loop (which keeps the decay and beating); or find what in the hammer shapes the pattern. Tried by ear 2026-12-10, all dropped (blind rounds vs the Salamander):
+  Built: commuted excitation (milestone 42). Left: the melody's upper partials (the excited piano a little less
+  full up top), C1's pattern (0.44), and the "depth" of the real bass. Tried by ear 2026-12-10, all dropped (blind rounds vs the Salamander):
   the strings driving the board modes ("hollow, like 50% plastic tube" either way; strongest worse); body_mix 0.4/0
   (a little better, same hollowness); strike positions 1/8, 1/9; the stages' loop share 0.5 -> 0.85 (high notes keep
   32 stages: the noise gone but "tone not as good"); a 4th-order lowpass in the loop (6-12 kHz) with brightness

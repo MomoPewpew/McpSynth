@@ -8,7 +8,7 @@
 //! -> filters (coefficients updated every 64 samples on an absolute grid) -> amp envelope, velocity, amp mods.
 
 use crate::fx::{fx_param, Fx, N_FX_PARAMS};
-use crate::patch::{Body, Envelope, GrainSnap, Material, Oscillator, Patch, PhysExciter, PhysModel};
+use crate::patch::{Body, Envelope, ExcitationKey, GrainSnap, Material, Oscillator, Patch, PhysExciter, PhysModel};
 use crate::samples::{self, SampleData};
 use crate::stream;
 use crate::tables::{self, NoteTable, NoteTables};
@@ -641,8 +641,13 @@ fn grain_snap(so: f64, snap: GrainSnap) -> f64 {
 /// String delay line per voice and physical oscillator (power of two): down to ~12 Hz at 96 kHz. f64, as Python:
 /// a long-ringing friction bow is sensitive enough to rounding that f32 storage audibly changes the waveform.
 const PHYS_BUF: usize = 8192;
-/// Delay-line room per voice and oscillator: a hammer's three split strings take a PHYS_BUF each.
-const OSC_BUF: usize = 3 * PHYS_BUF;
+/// A hammer's excitation filter at 48 kHz, scaled with the rate (Python: EXC_TAPS); its history ring holds two
+/// copies, room for 192 kHz.
+const EXC_TAPS: f64 = 1024.0;
+const EXC_BUF: usize = 8192;
+/// Delay-line room per voice and oscillator: a hammer's three split strings take a PHYS_BUF each, then the
+/// excitation's force history.
+const OSC_BUF: usize = 3 * PHYS_BUF + EXC_BUF;
 const MAX_MODES: usize = 8;
 const MAX_BODY: usize = 6;
 /// The body's output level (Python: BODY_GAIN).
@@ -737,6 +742,8 @@ struct TubeState {
 }
 
 struct PhysSpec {
+    /// hammer: the excitation filter per MIDI key (time-reversed), empty without a table
+    exc: Vec<Vec<f64>>,
     string: bool,
     exciter: Exciter,
     /// modal: (frequency ratio, amplitude, ring-time multiplier)
@@ -884,6 +891,73 @@ fn ap1_delay(a: f64, w: f64) -> f64 {
 
 /// The stiffness allpass chain for a string at f Hz: (coefficient, stages), (0, 0) = none. Solved at one reference
 /// partial, the stages halved until they fit the loop (Python stiff_coeff).
+/// The minimum-phase filter giving key q's partials the table's levels (Python: excitation_fir), time-reversed
+/// for the history dot product.
+fn excitation_fir(table: &[ExcitationKey], q: i64, sr: f64) -> Vec<f64> {
+    use realfft::RealFftPlanner;
+    let taps = ((EXC_TAPS * sr / 48000.0 + 0.5).floor() as usize).max(16);
+    let nfft = 1usize << ((8 * taps) as f64).log2().ceil() as u32;
+    let nb = nfft / 2 + 1;
+    let f0 = 440.0 * 2f64.powf((q as f64 - 69.0) / 12.0);
+    let interp = |e: &ExcitationKey, r: f64| -> f64 {
+        let p = &e.points;
+        if r <= p[0].0 {
+            return p[0].1;
+        }
+        if r >= p[p.len() - 1].0 {
+            return p[p.len() - 1].1;
+        }
+        let j = p.partition_point(|x| x.0 <= r); // p[j-1].0 <= r < p[j].0
+        let (a, b) = (p[j - 1], p[j]);
+        a.1 + (r - a.0) * (b.1 - a.1) / (b.0 - a.0)
+    };
+    let qf = q as f64;
+    let last = table.len() - 1;
+    let db: Vec<f64> = (0..nb)
+        .map(|k| {
+            let r = k as f64 * (sr / nfft as f64) / f0;
+            if qf <= table[0].key {
+                interp(&table[0], r)
+            } else if qf >= table[last].key {
+                interp(&table[last], r)
+            } else {
+                let i = (0..table.len()).filter(|&j| table[j].key <= qf).max().unwrap();
+                let t = (qf - table[i].key) / (table[i + 1].key - table[i].key);
+                (1.0 - t) * interp(&table[i], r) + t * interp(&table[i + 1], r)
+            }
+        })
+        .collect();
+    let mut planner = RealFftPlanner::<f64>::new();
+    let fwd = planner.plan_fft_forward(nfft);
+    let inv = planner.plan_fft_inverse(nfft);
+    let mut spec: Vec<realfft::num_complex::Complex<f64>> =
+        db.iter().map(|&d| realfft::num_complex::Complex::new(d * (10f64.ln() / 20.0), 0.0)).collect();
+    let mut c = vec![0.0; nfft];
+    inv.process(&mut spec, &mut c).unwrap();
+    for (k, v) in c.iter_mut().enumerate() {
+        *v /= nfft as f64;
+        if k >= 1 && k < nfft / 2 {
+            *v *= 2.0;
+        } else if k > nfft / 2 {
+            *v = 0.0;
+        }
+    }
+    let mut cs = fwd.make_output_vec();
+    fwd.process(&mut c, &mut cs).unwrap();
+    for z in cs.iter_mut() {
+        *z = z.exp();
+    }
+    cs[0].im = 0.0;
+    cs[nb - 1].im = 0.0;
+    let mut h = vec![0.0; nfft];
+    inv.process(&mut cs, &mut h).unwrap();
+    let mut out: Vec<f64> = (0..taps)
+        .map(|n| h[n] / nfft as f64 * (0.5 - 0.5 * (TAU * (taps + n) as f64 / (2 * taps - 1) as f64).cos()))
+        .collect();
+    out.reverse();
+    out
+}
+
 fn stiff_coeff(f: f64, stiffness: f64, sr: f64, curve: (f64, f64)) -> (f64, usize) {
     if stiffness <= 0.0 {
         return (0.0, 0);
@@ -1063,6 +1137,10 @@ struct PhysState {
     hm: HammerState,
     by1: [f64; BOARD_N],
     by2: [f64; BOARD_N],
+    /// hammer excitation: the history ring's write index, samples left to filter, the key's filter
+    ew: usize,
+    eleft: usize,
+    eq: usize,
 }
 
 impl Default for PhysState {
@@ -1093,6 +1171,9 @@ impl Default for PhysState {
             ratios: [1.0; 3],
             hs: [HString::default(); 3],
             hm: HammerState::default(),
+            ew: 0,
+            eleft: 0,
+            eq: 0,
             by1: [0.0; BOARD_N],
             by2: [0.0; BOARD_N],
             sx: [0.0; STIFF_M],
@@ -1490,7 +1571,7 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
                 },
                 None,
             ),
-            Oscillator::Physical { common, model, exciter, material, decay_s, brightness, position, hardness, body, body_size, body_mix, breath_noise, stiffness, strings, string_detune_cents, thump, tune } => {
+            Oscillator::Physical { common, model, exciter, material, decay_s, brightness, position, hardness, body, body_size, body_mix, breath_noise, stiffness, strings, string_detune_cents, thump, excitation, tune } => {
                 let srf = sr as f64;
                 let body: Vec<[f64; 4]> = if *body_mix > 0.0 {
                     body_modes(*body)
@@ -1566,6 +1647,10 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
                     },
                     strings: (*strings).clamp(1, 3) as usize,
                     det_c: *string_detune_cents,
+                    exc: match excitation {
+                        Some(t) if !t.is_empty() => (0..128).map(|q| excitation_fir(t, q, srf)).collect(),
+                        _ => Vec::new(),
+                    },
                 };
                 (common, OscKind::Phys(spec), None)
             }
@@ -3966,6 +4051,9 @@ impl Synth {
                                     let kk = k_lin * (m / k_lin).sqrt().powf(1.0 - hk.p) / ns as f64;
                                     let ys: f64 = st.hs[..ns].iter().map(|h| h.ys).sum();
                                     st.hm = HammerState { xh: ys / ns as f64, vh: v0, m, kk, gain: ps.gain / v0, active: true };
+                                    if !ps.exc.is_empty() {
+                                        st.eq = (69.0 + 12.0 * (f0 / 440.0).log2() + 0.5).floor().clamp(0.0, 127.0) as usize;
+                                    }
                                 }
                                 // each string's wave at the bridge end (stiffness in that path)
                                 let mut ybr = [0.0; 3];
@@ -3992,6 +4080,34 @@ impl Synth {
                                 let hp = ps.hk.p;
                                 let mut ftot = 0.0;
                                 let hm = st.hm;
+                                let mut fj = [0.0; 3];
+                                if hm.active {
+                                    for j in 0..ns {
+                                        let comp = hm.xh - st.hs[j].ys;
+                                        if comp > 0.0 {
+                                            fj[j] = hm.kk * comp.powf(hp);
+                                            ftot += fj[j];
+                                        }
+                                    }
+                                }
+                                let mut fin = fj; // into the strings' waves (the contact feels its own blow, fj)
+                                if !ps.exc.is_empty() {
+                                    if ftot > 0.0 {
+                                        st.eleft = ps.exc[st.eq].len();
+                                    }
+                                    if st.eleft > 0 {
+                                        let eh = &ps.exc[st.eq];
+                                        let et = eh.len();
+                                        let ring = &mut bufs[3 * PHYS_BUF..3 * PHYS_BUF + 2 * et];
+                                        ring[st.ew] = ftot;
+                                        ring[st.ew + et] = ftot;
+                                        let win = &ring[st.ew + 1..st.ew + et + 1];
+                                        let fe = eh.iter().zip(win).map(|(a, b)| a * b).sum::<f64>() / ns as f64;
+                                        st.ew = (st.ew + 1) % et;
+                                        st.eleft -= 1;
+                                        fin = [fe; 3];
+                                    }
+                                }
                                 for j in 0..ns {
                                     let h = &mut st.hs[j];
                                     let (neck, bridge_buf) = bufs[j * PHYS_BUF..(j + 1) * PHYS_BUF].split_at_mut(HALF as usize);
@@ -4005,16 +4121,8 @@ impl Synth {
                                             nut = o;
                                         }
                                     }
-                                    let mut f = 0.0;
-                                    if hm.active {
-                                        let comp = hm.xh - h.ys;
-                                        if comp > 0.0 {
-                                            let force = hm.kk * comp.powf(hp);
-                                            ftot += force;
-                                            f = force / 2.0;
-                                        }
-                                    }
-                                    h.ys += bridge + nut + 2.0 * f;
+                                    let f = fin[j] / 2.0;
+                                    h.ys += bridge + nut + fj[j];
                                     neck[(i & HMASK) as usize] = bridge + f;
                                     bridge_buf[(i & HMASK) as usize] = nut + f;
                                 }

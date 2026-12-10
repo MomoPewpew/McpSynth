@@ -242,6 +242,11 @@ CASES = {
                                                       "stiffness": 0.7, "position": 0.3, "strings": 2},
                                                      {"type": "physical", "model": "string", "exciter": "hammer", "decay_s": 6,
                                                       "stiffness": 0.4, "position": 0.06}]}, "chord"),
+    # commuted excitation: two table keys blended between, the nearest beyond; with stiffness and thump
+    "phys_hammer_excitation": ({"oscillators": [{"type": "physical", "model": "string", "exciter": "hammer", "decay_s": 6,
+                                                  "stiffness": 0.5, "position": 0.12, "strings": 3, "thump": 0.5,
+                                                  "excitation": [{"key": 48, "points": [[1, -12], [2, 0], [3, -4], [8, -30], [9.5, -8]]},
+                                                                 {"key": 64, "points": [[1, 3], [4, -6], [20, -20]]}]}]}, "chord"),
     "phys_hammer_three_strings": ({"oscillators": [{"type": "physical", "model": "string", "exciter": "hammer", "decay_s": 10,
                                                      "stiffness": 0.5, "position": 0.12, "hardness": 0.6, "strings": 3,
                                                      "string_detune_cents": 1.5, "body": "soundboard", "body_mix": 0.5}],
