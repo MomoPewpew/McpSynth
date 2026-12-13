@@ -163,6 +163,12 @@ the table is relative to the patch's own pattern, so change hardness, position o
 Ear-tested (Matched Salamander Piano, blind): the bass lost its boom and "feels fuller"; a melody tied (a better
 "sound shape", a little less fullness up top).
 
+**Bowed strings** (friction): the same call fits a violin, differently. It reads the held part of each note (0.35-2 s,
+up to 16 kHz) and writes each key's smooth tone curve and loudness, not the exact pattern (held still, that sounded
+worse than none: vibrato keeps a real violin's moving). Use two identical friction strings panned hard left and
+right, `bow_noise` 0, and no reverb while fitting; add the room after. Ear-tested (Matched Violin, blind): A against
+the plain Violin's B on a melody.
+
 ### When a model "isn't right" and every knob ties
 
 Rebuild the reference and transplant before adding features. tools/diagnose (see its README) splits a recorded
@@ -178,6 +184,8 @@ This is how the piano's flaws were found (PLUGIN_PLAN milestone 43). Lessons tha
   synth shapes changed nothing.
 - **"Depth" is the stereo image.** Each microphone hears its own partial pattern. The same partials in mono lost
   the depth, and the synth gained it with the real per-channel pattern.
+- **Change one thing per version.** A violin hybrid won with a new tone curve and, unnoticed, a better loudness
+  balance between its notes; telling them apart took four more rounds. Compare the notes' levels too.
 - **The numbers and the ear disagree often.** Two fits that matched the recording better by the numbers lost by
   ear. Keep the version the ear prefers.
 - **Ruled out for the piano:** the hammer's attack time, the body or soundboard residual, string counts, detune,
@@ -298,8 +306,8 @@ Use `synth_guide(section="schema")` for the exact JSON Schema.
     (mallets, bells, drums, bowls). **tube** = a blown bore (winds and brass): it sounds while the key is held and
     stops when the breath does (`decay_s` is unused).
   - `exciter` pluck (a short noise burst) | strike (a hammer or mallet pulse) | bow (noise for as long as the key
-    is held: breathy, soft bowing, bowed glass and bowls) | friction (string only: a real bow. Stick-slip friction
-    with rosin jitter; `hardness` = bow pressure, 0 = light and airy, 0.7 = biting, 1 = pressed and raspy;
+    is held: breathy, soft bowing, bowed glass and bowls) | friction (string only: a real bow. Stick-slip
+    friction; `bow_noise` 0..1 (0) = rosin roughness, makes notes uneven; `hardness` = bow pressure, 0 = light and airy, 0.7 = biting, 1 = pressed and raspy;
     `position` = the bow point, 0.07 = near the bridge, edgy). Friction makes the bow's own attack: no noise
     layers or brightness envelopes needed. The string rings on when the key comes up.
     Tubes only, and a tube needs one of them: reed (clarinet: a reed valve on a closed bore, hollow odd harmonics)

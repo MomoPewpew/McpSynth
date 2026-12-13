@@ -167,6 +167,8 @@ pub enum Oscillator {
         #[serde(default = "f02_64")]
         breath_noise: f64,
         #[serde(default)]
+        bow_noise: f64,
+        #[serde(default)]
         stiffness: f64,
         #[serde(default = "one_i64")]
         strings: i64,
@@ -175,7 +177,7 @@ pub enum Oscillator {
         /// hammer: soundboard modes rung by the blow (Python `thump`)
         #[serde(default)]
         thump: f64,
-        /// hammer: commuted excitation, per-key partial levels (Python `excitation`)
+        /// hammer and friction: per-key partial levels (Python `excitation`): a hammer's blow, a bowed string's sound
         #[serde(default)]
         excitation: Option<Vec<ExcitationKey>>,
         /// tuning hook for fitting scripts: overrides the hammer's built-in constants (the Python schema rejects
@@ -790,7 +792,7 @@ pub struct Patch {
     pub wavetables: Vec<WaveTableDef>,
 }
 
-/// One key of a hammer's excitation table (Python `ExcitationKey`): [ratio to the fundamental, dB] points.
+/// One key of a hammer's or friction bow's excitation table (Python `ExcitationKey`): [ratio to the fundamental, dB] points.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExcitationKey {
     pub key: f64,

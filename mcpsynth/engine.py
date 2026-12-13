@@ -1409,8 +1409,6 @@ FRICTION_V = 0.2
 FRICTION_T = 0.15
 """The bow speeds up and slows down with this time constant (s): the start and stop of a stroke."""
 FRICTION_GAIN = 1.5
-FRICTION_NOISE = 0.4
-"""Rosin and hair: the bow's speed jitters by this fraction, every sample."""
 
 
 def _bow_speed(n: int, segs: list) -> list:
@@ -1432,12 +1430,12 @@ def friction_string(osc: PhysicalOsc, fq: list, br: list, dm: list, ps: list, se
     friction curve of the speed difference. Rust: engine.rs, the `friction` branch."""
     n = len(fq)
     bow = _bow_speed(n, segs)
-    if FRICTION_NOISE and ords is not None:
+    if osc.bow_noise and ords is not None:  # rosin and hair: the speed jitters by this fraction, every sample
         o = np.asarray(ords, dtype=np.int64)
         jit = np.ones(n)
         for u in np.unique(o):  # per note: hash_uniform(seed, tag, note ordinal, voice sample)
             m = o == u
-            jit[m] = 1 + FRICTION_NOISE * hash_uniform(seed, TAG_PHYS + oi, int(u), np.nonzero(m)[0])
+            jit[m] = 1 + osc.bow_noise * hash_uniform(seed, TAG_PHYS + oi, int(u), np.nonzero(m)[0])
         jit = jit.tolist()
         bow = [v * j if v >= 0 else v for v, j in zip(bow, jit)]
     half = PHYS_BUF // 2
@@ -1471,7 +1469,30 @@ def friction_string(osc: PhysicalOsc, fq: list, br: list, dm: list, ps: list, se
         nbuf[i & mask] = bridge + new
         bbuf[i & mask] = nut + new
         out[i] = lp * FRICTION_GAIN
-    return np.asarray(out)
+    out = np.asarray(out)
+    if osc.excitation:
+        out = friction_excite(out, fq, segs, osc.excitation)
+    return out
+
+
+def friction_excite(x: np.ndarray, fq: list, segs: list, table: list) -> np.ndarray:
+    """A bowed string's sound through its key's excitation filter: the key (12-TET, rounded) taken at each key-down,
+    the filter switched there (its history runs on). Rust: the friction branch, after the string."""
+    starts = sorted({s0 for s0, _ in segs if s0 < len(x)})
+    if not starts:
+        return x
+    y = np.zeros_like(x)
+    firs = {}
+    bounds = starts[1:] + [len(x)]
+    for k, (a, b) in enumerate(zip([0] + starts[1:], bounds)):
+        s0 = starts[k]
+        q = min(127, max(0, _round(69 + 12 * math.log2(fq[s0] / 440))))
+        if q not in firs:
+            firs[q] = excitation_fir(table, q, FRICTION_EXC_TAPS)
+        h = firs[q]
+        lo = max(0, a - len(h) + 1)
+        y[a:b] = np.convolve(x[lo:b], h)[a - lo:b - lo]
+    return y
 
 
 HAMMER_P = 3.59
@@ -1525,11 +1546,16 @@ each blow. Offline, 512 and 2048 taps sounded the same on G1-C3 (2048 matched th
 little closer in the bass)."""
 
 
-def excitation_fir(table: list, q: int) -> np.ndarray:
+FRICTION_EXC_TAPS = 256
+"""A friction bow's excitation filter at 48 kHz (scaled with the sample rate): its curves are smooth (each key's
+trend over its harmonics), so a short filter resolves them (~190 Hz: the harmonics of the violin's lowest note)."""
+
+
+def excitation_fir(table: list, q: int, taps48: int = EXC_TAPS) -> np.ndarray:
     """The minimum-phase filter that gives key q's partials the table's levels: the dB curves of the listed keys
     around q blended linearly by key (the nearest beyond them), read at each bin's ratio to q's 12-TET pitch, flat
     beyond the ends; real-cepstrum folding, cut to EXC_TAPS with a half-Hann taper."""
-    taps = max(16, _round(EXC_TAPS * SR / 48000))
+    taps = max(16, _round(taps48 * SR / 48000))
     nfft = 1 << math.ceil(math.log2(8 * taps))
     r = np.arange(nfft // 2 + 1) * (SR / nfft) / (440 * 2 ** ((q - 69) / 12))
 

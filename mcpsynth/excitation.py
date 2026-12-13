@@ -41,6 +41,29 @@ B_MAX = 0.002
 STRETCH_FROM_DB = 30.0
 """The stretch is fitted from the partials within this of the strongest found so far."""
 
+# A friction bow (a sustained, vibrato note) is measured differently: blind rounds on a solo violin (VSCO-2-CE,
+# 2026-12-13, PLUGIN_PLAN milestone 44) found the synth's per-note brightness shape wrong (the real notes with the
+# synth's levels sank to the synth's rank), but the exact real pattern held static sounded worse than none (on a
+# real violin vibrato drags every partial across the body's peaks; frozen, the detail is a filter). Each key's
+# smooth trend over its harmonics, per channel, was the only change that moved the synth up a tier.
+BOW_WIN = (0.35, 2.0)
+"""Seconds after the onset read on a bowed note: its held part (the stroke's start excluded)."""
+BOW_FMAX = 16000.0
+"""Bowed notes are measured up to here: the synth's string had 7-12 dB too much 8-16 kHz (heard as fuzz)."""
+BOW_BAND = 0.4
+"""Each harmonic's energy is summed within this many fundamentals of it (vibrato smears a peak, not a band)."""
+BOW_FLOOR_DB = 10.0
+"""Harmonics less than this over the energy between harmonics are left out."""
+BOW_DEG = 2
+"""The trend: a polynomial of this degree in log2(harmonic number), fitted to the level differences weighted by the
+square root of the recording's harmonic amplitudes. (Weighted by the amplitude itself, one or two strong
+harmonics steer the curve: up to 26 dB off on G3's top harmonics, and blind it lost to no table at all.)"""
+BOW_HOLD, BOW_STEP = 2.4, 3.0
+BOW_TAKES = 5
+"""A patch with bow_noise is measured over this many takes per key (the median level of each harmonic): the noise
+is drawn per note and now and then knocks a note into another way of vibrating (on E5, 2 of 6 takes: up to 10 dB
+apart at some harmonics; the rest agree within 0.2 dB, as with no noise). The median is the usual one."""
+
 
 def partial_levels(x: np.ndarray, f0: float) -> dict:
     """{k: (frequency / f0, level dB)} of a note's partials over WIN: the strongest bin near each harmonic,
@@ -98,7 +121,96 @@ def _hammers(patch: dict) -> list[int]:
             if o.get("type") == "physical" and o.get("exciter") == "hammer"]
 
 
+def _bows(patch: dict) -> list[int]:
+    return [i for i, o in enumerate(patch.get("oscillators", []))
+            if o.get("type") == "physical" and o.get("exciter") == "friction"]
+
+
+def bow_levels(x: np.ndarray, f0: float) -> dict:
+    """{k: dB} of a sustained note's harmonics over BOW_WIN: each harmonic's energy within BOW_BAND fundamentals of
+    k f0, kept when BOW_FLOOR_DB over the energy between harmonics."""
+    m = np.asarray(x, float)
+    a = np.abs(m)
+    if not a.max() > 0:
+        return {}
+    o = int(np.argmax(a > 0.03 * a.max()))
+    seg = m[o + int(BOW_WIN[0] * SR):o + int(BOW_WIN[1] * SR)]
+    if len(seg) < int(0.3 * SR):
+        return {}
+    P = np.abs(np.fft.rfft(seg * np.hanning(len(seg)), NFFT)) ** 2
+    f = np.fft.rfftfreq(NFFT, 1 / SR)
+    out = {}
+    for k in range(1, 400):
+        if (k + BOW_BAND) * f0 > min(BOW_FMAX, 0.45 * SR):
+            break
+        e = P[np.abs(f - k * f0) < BOW_BAND * f0].sum()
+        gap = P[np.abs(f - (k + 0.5) * f0) < 0.08 * f0]
+        floor = gap.mean() * (2 * BOW_BAND / 0.16) if len(gap) else 0.0
+        if e > floor * 10 ** (BOW_FLOOR_DB / 10):
+            out[k] = 10 * np.log10(e + 1e-30)
+    return out
+
+
+def _bow_avg(xs: list, f0: float, ch: int | None) -> dict:
+    """bow_levels over several takes: each harmonic's median level (measured in most takes)."""
+    ls = [bow_levels(_pick(x, ch), f0) for x in xs]
+    ks = {k for k in set().union(*ls) if sum(k in l for l in ls) * 2 > len(ls)} if ls else set()
+    return {k: float(np.median([l[k] for l in ls if k in l])) for k in ks}
+
+
+def _render_takes(patch: dict, keys: list[int], vel: float, takes: int) -> dict:
+    """{key: [take, ...]}: each key rendered `takes` times (each a new note, so a new rosin draw)."""
+    seq = [k for _ in range(takes) for k in keys]
+    from .schema import Note, Patch
+    from .studio import _render_fast
+    pv = Patch.model_validate(patch)
+    L = int(BOW_STEP * SR)
+    per = max(1, int(55 // BOW_STEP))
+    out = {k: [] for k in keys}
+    for b in range(0, len(seq), per):
+        ks = seq[b:b + per]
+        y = _render_fast(pv, [Note(note=k, start=i * BOW_STEP, dur=BOW_HOLD, vel=vel) for i, k in enumerate(ks)],
+                         120.0, None)
+        for i, k in enumerate(ks):
+            out[k].append(y[:, i * L:(i + 1) * L])
+    return out
+
+
+def _bow_corr(R: dict, P: dict) -> float | None:
+    ks = sorted(set(R) & set(P))
+    if len(ks) < 4:
+        return None
+    a = np.maximum([R[k] for k in ks], max(R[k] for k in ks) - 50)
+    b = np.maximum([P[k] for k in ks], max(P[k] for k in ks) - 50)
+    return round(float(np.corrcoef(a, b)[0, 1]), 3)
+
+
+def _bow_table(notes: dict, syn: dict, ch: int | None) -> tuple[list, list]:
+    """Each key's smooth trend of (recording - patch) over its harmonics, levels included (fit takes the common
+    offset out); rows carry `gain`, what the curve does to the note's energy (dB)."""
+    table, rows = [], []
+    for k in sorted(notes):
+        f0 = 440 * 2 ** ((k - 69) / 12)
+        R, P = bow_levels(_pick(notes[k], ch), f0), _bow_avg(syn[k], f0, ch)
+        ks = sorted(set(R) & set(P))
+        if len(ks) < 2:
+            continue
+        row = {"key": k, "channel": {0: "left", 1: "right", None: "mid"}[ch], "harmonics": len(ks),
+               "before": _bow_corr(R, P)}
+        rows.append(row)
+        d = np.array([R[j] - P[j] for j in ks])
+        lh = np.log2(np.array(ks, float))
+        w = 10 ** ((np.array([R[j] for j in ks]) - max(R.values())) / 40) + 0.05
+        deg = min(BOW_DEG, len(ks) - 2)
+        tr = np.polyval(np.polyfit(lh, d, deg, w=w), lh) if deg >= 1 else np.full(len(ks), np.average(d, weights=w))
+        pw = 10 ** (np.array([P[j] for j in ks]) / 10)
+        row["gain"] = float(10 * np.log10(np.sum(pw * 10 ** (tr / 10)) / np.sum(pw)))
+        table.append({"key": k, "points": [[float(j), float(v)] for j, v in zip(ks, tr)][:MAX_POINTS]})
+    return table, rows
+
+
 def _render(patch: dict, keys: list[int], vel: float, hold_s: float = 0.6, step: float = 0.8) -> dict:
+    """Each key rendered alone (hold_s held, step apart in batches): {key: (2, step s)}."""
     from .schema import Note, Patch
     from .studio import _render_fast
     pv = Patch.model_validate(patch)
@@ -174,33 +286,62 @@ def _table(notes: dict, syn: dict, ch: int | None) -> tuple[list, list]:
     return table, rows
 
 
-def fit(patch: dict, notes: dict[int, np.ndarray], vel: float = 0.6) -> dict:
+def _settle(tables: dict, rows: dict, centre: bool) -> None:
+    """Bow tables keep the recording's balance between notes (the bow model's own is uneven: G3 5 dB too quiet, A4
+    5 dB too loud, heard as "quieter"); one offset is taken out, per channel when centred (a player standing left
+    of the microphones doesn't move the patch left), else shared by the channels."""
+    g = {c: np.mean([r["gain"] for r in rows[c]]) for c in tables}
+    if not centre:
+        g = dict.fromkeys(g, np.mean(list(g.values())))
+    for c, table in tables.items():
+        for e in table:
+            e["points"] = [[j, round(float(np.clip(v - g[c], -CLIP_DB, CLIP_DB)), 2)] for j, v in e["points"]]
+        for r in rows[c]:
+            r["gain"] = round(r["gain"] - float(g[c]), 1)
+
+
+def fit(patch: dict, notes: dict[int, np.ndarray], vel: float = 0.6, centre: bool = True) -> dict:
     """The patch with an excitation table on each hammer oscillator, from recorded notes {key: (2, n)}; a per-key
     report of how well the partial pattern matches the recording before and after (correlation of the levels). A
     hammer panned left (right) past halfway is fitted to the recording's left (right) channel: the recording's
     stereo image (each microphone hears its own partial pattern) is the bass's "depth" (blind: the real partials
     in mono lost it; the synth's with the real image gained it)."""
-    hs = _hammers(patch)
-    if not hs:
-        raise ValueError("the patch has no hammer oscillator (physical, exciter 'hammer') to shape")
+    hs, bows = _hammers(patch), _bows(patch)
+    if not hs and not bows:
+        raise ValueError("the patch has no hammer or friction oscillator (physical, exciter 'hammer' or 'friction') "
+                         "to shape")
+    if hs and bows:
+        raise ValueError("the patch has both hammers and friction bows: fit one kind at a time (a copy without the "
+                         "other)")
+    bowed = bool(bows)
+    hs = bows or hs
     keys = sorted(notes)
-    syn = _render(_strip(patch), keys, vel)
+    takes = BOW_TAKES if any(patch["oscillators"][i].get("bow_noise") for i in bows) else 1
+    syn = _render_takes(_strip(patch), keys, vel, takes) if bowed else _render(_strip(patch), keys, vel)
     out = json.loads(json.dumps(patch))
     chans = {i: _channel(patch["oscillators"][i]) for i in hs}
     rows, notes_out = [], []
-    for ch in sorted(set(chans.values()), key=lambda c: -1 if c is None else c):
-        table, r = _table(notes, syn, ch)
-        if not table:
-            raise ValueError("no key had partials to compare (are the notes pitched?)")
+    order = sorted(set(chans.values()), key=lambda c: -1 if c is None else c)
+    made = {c: (_bow_table if bowed else _table)(notes, syn, c) for c in order}
+    if not all(t for t, _ in made.values()):
+        raise ValueError("no key had partials to compare (are the notes pitched?)")
+    if bowed:
+        _settle({c: t for c, (t, _) in made.items()}, {c: r for c, (_, r) in made.items()}, centre)
+    for ch in order:
+        table, r = made[ch]
         rows += r
         for i in hs:
             if chans[i] == ch:
                 out["oscillators"][i]["excitation"] = table
                 notes_out.append(f"excitation set on osc{i + 1} (fitted to the recording's "
                                  f"{ {0: 'left channel', 1: 'right channel', None: 'mid'}[ch] })")
-    after = _render(out, sorted({r["key"] for r in rows}), vel)
+    rk = sorted({r["key"] for r in rows})
+    after = _render_takes(out, rk, vel, takes) if bowed else _render(out, rk, vel)
     for r in rows:
         f0 = 440 * 2 ** ((r["key"] - 69) / 12)
         ch = {"left": 0, "right": 1, "mid": None}[r["channel"]]
-        r["after"] = _corr(*(_partials(_pick(x, ch), f0) for x in (notes[r["key"]], after[r["key"]])))
+        if bowed:
+            r["after"] = _bow_corr(bow_levels(_pick(notes[r["key"]], ch), f0), _bow_avg(after[r["key"]], f0, ch))
+        else:
+            r["after"] = _corr(*(_partials(_pick(x, ch), f0) for x in (notes[r["key"]], after[r["key"]])))
     return {"patch": out, "keys": rows, "notes": notes_out}

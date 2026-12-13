@@ -644,6 +644,8 @@ const PHYS_BUF: usize = 8192;
 /// A hammer's excitation filter at 48 kHz, scaled with the rate (Python: EXC_TAPS); its history ring holds two
 /// copies, room for 192 kHz.
 const EXC_TAPS: f64 = 1024.0;
+/// A friction bow's excitation filter at 48 kHz (Python: FRICTION_EXC_TAPS): its curves are smooth.
+const FRICTION_EXC_TAPS: f64 = 256.0;
 const EXC_BUF: usize = 8192;
 /// Delay-line room per voice and oscillator: a hammer's three split strings take a PHYS_BUF each, then the
 /// excitation's force history.
@@ -655,11 +657,10 @@ const BODY_GAIN: f64 = 2.0;
 /// Physical models follow modulation every 16 voice samples (Python: PHYS_GRID).
 const PHYS_GRID: u64 = 16;
 const BOW_GAIN: f64 = 2.0;
-/// Friction bow (Python: FRICTION_*): bow speed, its slew time, output gain, rosin jitter.
+/// Friction bow (Python: FRICTION_*): bow speed, its slew time, output gain.
 const FRICTION_V: f64 = 0.2;
 const FRICTION_T: f64 = 0.15;
 const FRICTION_GAIN: f64 = 1.5;
-const FRICTION_NOISE: f64 = 0.4;
 const STRING_DC_MAX: f64 = 0.999999;
 /// brightness 0..1: the 4th harmonic rings 7%..98% as long as the fundamental (Python: STRING_RING4).
 const STRING_RING4: (f64, f64) = (0.07, 0.98);
@@ -758,6 +759,8 @@ struct PhysSpec {
     body: Vec<[f64; 4]>,
     body_mix: f64,
     breath_noise: f64,
+    /// friction: the bow speed's random jitter (a fraction)
+    bow_noise: f64,
     stiffness: f64,
     /// hammer: strings per key and their detune (cents, modulatable: read at key-down), and its constants
     /// (HAMMER_*, or a fitting override)
@@ -893,9 +896,9 @@ fn ap1_delay(a: f64, w: f64) -> f64 {
 /// partial, the stages halved until they fit the loop (Python stiff_coeff).
 /// The minimum-phase filter giving key q's partials the table's levels (Python: excitation_fir), time-reversed
 /// for the history dot product.
-fn excitation_fir(table: &[ExcitationKey], q: i64, sr: f64) -> Vec<f64> {
+fn excitation_fir(table: &[ExcitationKey], q: i64, sr: f64, taps48: f64) -> Vec<f64> {
     use realfft::RealFftPlanner;
-    let taps = ((EXC_TAPS * sr / 48000.0 + 0.5).floor() as usize).max(16);
+    let taps = ((taps48 * sr / 48000.0 + 0.5).floor() as usize).max(16);
     let nfft = 1usize << ((8 * taps) as f64).log2().ceil() as u32;
     let nb = nfft / 2 + 1;
     let f0 = 440.0 * 2f64.powf((q as f64 - 69.0) / 12.0);
@@ -1571,7 +1574,7 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
                 },
                 None,
             ),
-            Oscillator::Physical { common, model, exciter, material, decay_s, brightness, position, hardness, body, body_size, body_mix, breath_noise, stiffness, strings, string_detune_cents, thump, excitation, tune } => {
+            Oscillator::Physical { common, model, exciter, material, decay_s, brightness, position, hardness, body, body_size, body_mix, breath_noise, bow_noise, stiffness, strings, string_detune_cents, thump, excitation, tune } => {
                 let srf = sr as f64;
                 let body: Vec<[f64; 4]> = if *body_mix > 0.0 {
                     body_modes(*body)
@@ -1629,6 +1632,7 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
                     body_mix: if body.is_empty() { 0.0 } else { *body_mix },
                     body,
                     breath_noise: *breath_noise,
+                    bow_noise: *bow_noise,
                     stiffness: *stiffness,
                     hk: {
                         let t = tune.unwrap_or_default();
@@ -1648,7 +1652,10 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
                     strings: (*strings).clamp(1, 3) as usize,
                     det_c: *string_detune_cents,
                     exc: match excitation {
-                        Some(t) if !t.is_empty() => (0..128).map(|q| excitation_fir(t, q, srf)).collect(),
+                        Some(t) if !t.is_empty() => {
+                            let taps = if matches!(exciter, Exciter::Friction) { FRICTION_EXC_TAPS } else { EXC_TAPS };
+                            (0..128).map(|q| excitation_fir(t, q, srf, taps)).collect()
+                        }
                         _ => Vec::new(),
                     },
                 };
@@ -4151,10 +4158,17 @@ impl Synth {
                                 if v.t == 0 {
                                     buf.fill(0.0);
                                 }
+                                if v.t == v.seg_on && !ps.exc.is_empty() {
+                                    st.eq = (69.0 + 12.0 * (f0 / 440.0).log2() + 0.5).floor().clamp(0.0, 127.0) as usize;
+                                }
                                 let held = v.off.is_none_or(|o| v.t < o);
                                 st.bow_v += (if held { FRICTION_V } else { 0.0 } - st.bow_v) * (1.0 - (-1.0 / (FRICTION_T * sr)).exp());
                                 let speed = if held || st.bow_v > 1e-4 {
-                                    st.bow_v * (1.0 + FRICTION_NOISE * hash_uniform(seed, TAG_PHYS + oi as u64, v.ord, v.t as i64))
+                                    if ps.bow_noise > 0.0 {
+                                        st.bow_v * (1.0 + ps.bow_noise * hash_uniform(seed, TAG_PHYS + oi as u64, v.ord, v.t as i64))
+                                    } else {
+                                        st.bow_v
+                                    }
                                 } else {
                                     -1.0 // the bow is lifted
                                 };
@@ -4185,6 +4199,20 @@ impl Synth {
                                 neck[(i & HMASK) as usize] = bridge + new;
                                 bridge_buf[(i & HMASK) as usize] = nut + new;
                                 s = st.lp * ps.gain;
+                                if !ps.exc.is_empty() {
+                                    // the key's excitation filter on the string's sound (Python: friction_excite)
+                                    let eh = &ps.exc[st.eq];
+                                    let et = eh.len();
+                                    let ring = &mut strings[oi * OSC_BUF + 3 * PHYS_BUF..oi * OSC_BUF + 3 * PHYS_BUF + 2 * et];
+                                    if v.t == 0 {
+                                        ring.fill(0.0);
+                                        st.ew = 0;
+                                    }
+                                    ring[st.ew] = s;
+                                    ring[st.ew + et] = s;
+                                    s = eh.iter().zip(&ring[st.ew + 1..st.ew + et + 1]).map(|(a, b)| a * b).sum::<f64>();
+                                    st.ew = (st.ew + 1) % et;
+                                }
                             } else if ps.string {
                                 const MASK: u64 = PHYS_BUF as u64 - 1;
                                 let buf = &mut strings[oi * OSC_BUF..oi * OSC_BUF + PHYS_BUF];

@@ -458,9 +458,32 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
       flaws come from its pattern (levels per partial, per key, per channel), not from a broadband EQ or envelope.
       When a sound "isn't right" and the knobs tie, rebuild the reference and transplant before adding features.
 
+44. **A matched arco violin (done, unreleased, 2026-12-13):** the friction bow fitted to a recorded solo violin
+    (VSCO-2-CE, Arco Vib, CC0: 15 keys G3-C7, two dynamics). Eleven blind rounds; on a melody the Matched Violin
+    ranked A, the library Violin B (nothing reached S). The method of 43; scripts tools/diagnose/violin*.py.
+    - **Causes:**
+      - The harmonics' levels per key: the real notes with the synth's levels sank to the synth's rank. Only each
+        key's smooth trend helps (a quadratic in log2 harmonic number, per channel). The exact pattern held still
+        was worse than none. Without the curves, the notes' balance alone ranked C.
+      - The loudness balance between notes, on separate notes: the bow model plays G3 ~5 dB too quiet and A4 ~5 dB
+        too loud; versions with that balance dropped a tier or two. On a melody it tied.
+      - The rosin noise: at 0.4 it now and then knocked a note into another way of vibrating and let the twin
+        strings drift apart (L/R correlation 0.01-0.88, against 0.75-1.0 without). Without it: B to A.
+    - **Built:** `excitation` on friction bows (the string's sound through its key's 256-tap filter, switched at
+      each key-down); match_excitation fits bows; `bow_noise` (default 0; was a fixed 0.4).
+    - **Ruled out by ear:** the attack, the pitch vibrato, the noise between partials, fast level and phase wobble
+      of the harmonics, one shared EQ curve, a plain tilt, the recording's off-centre image (tied with centred).
+      match_harmonics on a held bow (it expects a decaying note: worse than the start). One fixed body curve does
+      not predict the levels (10.6 dB error on a left-out note, a plain slope 13.2).
+    - **Mistakes to not repeat:** the trend's fit weights (amplitude instead of its square root: lost to no table);
+      round 6 changed the curve and the notes' balance together, and only the curve got the credit until round 10;
+      filtering a note from its first sample without padding made an onset glitch that cost a tier.
+    - **Open:** what separates A from S. Not tried: the recorded soft layer (only f is fitted; velocity changes
+      loudness alone), the vibrato's growing depth (10 to 19 cents SD from E4 to C6, the preset a fixed 10).
+
 ## Next (todo)
 
-- Nothing open. Last DAW test (2026-12-10, Ardour, v0.28.0's Matched Salamander Piano): "the best modelled piano
+- The Matched Violin in a DAW. Last DAW test (2026-12-10, Ardour, v0.28.0's Matched Salamander Piano): "the best modelled piano
   we've had so far", "the depth is there".
 - Measured differences that weren't heard as faults:
   - The 3-6 kHz partials on C4-C6 die 1.3-1.8x faster than the real piano's. The excitation sets the start

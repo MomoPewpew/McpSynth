@@ -423,6 +423,11 @@ def match_excitation(patch: dict[str, Any], instrument: str, vel: float = 0.6, e
     (keeping each note's energy, within 24 dB) becomes the `excitation` table of every hammer oscillator; keys in
     between blend. A hammer panned past halfway is fitted to that channel of the recording (twin strings panned
     hard left and right get each microphone's own pattern: the recording's stereo image, a piano's "depth").
+    Friction bows (physical, exciter 'friction': violins) get each key's SMOOTH trend instead: their held part
+    (0.35-2 s) is measured, each harmonic's energy up to 16 kHz, the patch as the median of 5 takes; the table is a
+    smooth curve per key over the harmonics (the exact pattern held still sounded worse than none: on a violin,
+    vibrato keeps it moving), applied to the string's sound. Panned bows get their own channel, as hammers do.
+    Fit hammers and bows separately (one kind per patch).
     Run it last, after match_key_tracking: it is measured against the patch as it stands, so retune hardness,
     position or brightness afterwards and the table is stale (run it again). Returns the patch, per key the
     partials used and how well the level pattern matched before and after (correlation, 1 = the same), and two WAVs

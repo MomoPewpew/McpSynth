@@ -25,6 +25,17 @@ two paths and NOTES.
 | abel.py | High-order allpass cascades for the bass's dispersion (tied the engine's stages). |
 | envplot.py | Plots one note's partial envelopes, real against synth. |
 
+The violin's scripts (milestone 44) need the VSCO-2-CE solo violin samples; set DIR in violin.py. They write to
+renders/diagnose/violin.
+
+| Script | What it does |
+| --- | --- |
+| violin.py | Loads the notes, tracks the pitch, splits a note into harmonics that follow the vibrato; swaps one ingredient at a time. |
+| violin_body.py | Tests whether one fixed body curve explains the harmonics' levels (it doesn't). |
+| violin_hybrids.py, violin_levels.py | The real levels on the synth: exact, a neighbour's, the smooth trend, a tilt, one shared EQ. |
+| violin_noise.py, violin_fuzz.py | The rosin noise, and each harmonic's fast wobble, swapped both ways. |
+| violin_engine.py, violin_tables.py, violin_gap.py | Why the engine's version trailed the offline one: the fit weights, the notes' balance, the rosin noise. |
+
 The method: if the rebuild of the reference from all its peaks sounds like the reference, every hybrid built
 from those parts is a fair test. An ingredient that changes the rank when you swap it is a cause. One that
 doesn't can be ruled out, however plausible it looks on paper.
