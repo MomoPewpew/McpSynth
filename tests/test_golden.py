@@ -575,6 +575,22 @@ CASES = {
                                "lfos": [{"shape": "triangle", "rate_hz": 3}],
                                "modulation": [{"source": "lfo1", "target": "osc1.brightness", "amount": 0.3}]},
                               "chord"),
+    "phys_tube_excitation": ({"oscillators": [
+        {"type": "physical", "model": "tube", "exciter": "lips", "brightness": 1, "hardness": 0.3, "position": 0,
+         "tongue": 0.8, "excitation": [
+             {"key": 50, "vel": 0.3, "points": [[1, 6], [2, -4], [3, -20], [6, -35]],
+              "onset": [[0, -10, 12, 20], [0, -8, 4, 10], [0, 0, 3, 5], [0, 0, 2, 2], [0, 0, 1, 1]]},
+             {"key": 72, "vel": 0.3, "points": [[1, 4], [2, -9], [4, -30]]},
+             {"key": 50, "vel": 0.85, "points": [[1, -3], [2, 5], [5, 2], [9, -12]],
+              "onset": [[8, -5, -14, -20], [6, -2, -9, -12], [3, 0, -4, -8], [1, 0, -2, -4], [0, 0, 0, -2]]},
+             {"key": 72, "vel": 0.85, "points": [[1, 0], [3, 4], [8, -15]]}]},
+        {"type": "physical", "model": "tube", "exciter": "reed", "level_db": -8,
+         "excitation": [{"key": 60, "points": [[1, -4], [3, 5], [7, -9]]}]}],
+        "voice": {"mode": "mono", "glide_s": 0.03}}, "slides"),
+    "phys_tube_excitation_chord": ({"oscillators": [
+        {"type": "physical", "model": "tube", "exciter": "jet", "body": "box", "body_mix": 0.3,
+         "excitation": [{"key": 60, "vel": 0.2, "points": [[1, 3], [2, -12]], "onset": [[-6, 9]] * 5},
+                        {"key": 60, "vel": 1.0, "points": [[1, -3], [2, 8], [6, 0]]}]}]}, "chord"),
     "phys_string_stiff_hammer": ({"oscillators": [{"type": "physical", "exciter": "strike", "decay_s": 6,
                                                    "brightness": 0.4, "position": 0.12, "hardness": 0.1,
                                                    "stiffness": 0.5, "body": "soundboard", "body_mix": 0.5,

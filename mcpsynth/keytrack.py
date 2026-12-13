@@ -318,6 +318,17 @@ def instrument_notes(instrument: str, vel: float = 0.8, step: int = 1) -> dict[i
     return out
 
 
+def velocity_layers(instrument: str, most: int = 4) -> list[float]:
+    """The middle velocity of each of a sampler instrument's layers (attack zones), soft to loud; the `most` spread
+    widest when there are more."""
+    from . import samples
+    zs = [z for z in samples.load_zones(instrument) if z.trigger == "attack"]
+    vs = sorted({round((z.lo_vel + z.hi_vel) / 2, 3) for z in zs})
+    if len(vs) > most:
+        vs = [vs[round(i * (len(vs) - 1) / (most - 1))] for i in range(most)]
+    return vs
+
+
 def demo_wavs(notes: dict[int, np.ndarray], patch: dict, out_dir, name: str, vel: float = 0.8,
               step: float = 1.3) -> dict:
     """An octave run (every sampled key 12 apart, from the lowest), at -20 LUFS: the instrument and the patch."""

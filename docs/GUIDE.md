@@ -174,7 +174,18 @@ worse than none: vibrato keeps a real violin's moving). Use two identical fricti
 right, `bow_noise` 0, and no reverb while fitting; add the room after. Ear-tested (Matched Violin, blind): A against
 the plain Violin's B on a melody.
 
+**Blown tubes** (brass, reeds, flutes; model 'tube'): the same call keeps each harmonic's exact level, for every
+velocity layer of the instrument, plus how each harmonic enters over the first 0.6 s (a trumpet's high overtones
+bloom late, each note its own way). Start from a tube that leaves no holes to fill: brightness 1 and, for lips,
+position 0 (no extra buzz), hardness 0.3, `tongue` 1 (soft breath alone takes ~100 ms to speak). Notes must be held
+for over a second; sample every third or fourth key or closer. Ear-tested on a trumpet (blind, single notes): A against the old
+preset's C; without the onsets, without the soft curves, or on keys between the sampled ones: B.
+On a melody it tied with the recorded samples themselves (S).
+
 ### When a model "isn't right" and every knob ties
+
+For a held note (blown, bowed, sung), start with `tools/diagnose/ingredients.py`: give it recordings and a patch, and
+it writes the hybrids below in seconds, with the score's prediction. The trumpet took four rounds this way.
 
 Rebuild the reference and transplant before adding features. tools/diagnose (see its README) splits a recorded
 note into its spectral peaks and sums them back. If that rebuild sounds like the recording, build hybrids: one

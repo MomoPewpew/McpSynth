@@ -106,3 +106,55 @@ def test_hammers_and_bows_are_fitted_apart():
     both = {**_piano(), "oscillators": [_piano()["oscillators"][0], _violin()["oscillators"][0]]}
     with pytest.raises(ValueError):
         excitation.fit(both, {60: np.zeros((2, 100))})
+
+
+def _trumpet(table=None):
+    o = {"type": "physical", "model": "tube", "exciter": "lips", "brightness": 1, "hardness": 0.3, "position": 0,
+         "breath_noise": 0.05, "tongue": 1}
+    if table:
+        o["excitation"] = table
+    return {"name": "t", "oscillators": [o],
+            "envelopes": {"amp": {"attack_s": 0.01, "sustain": 1.0, "release_s": 0.1}}}
+
+
+TUBE_TABLE = [
+    {"key": 60, "vel": 0.3, "points": [[1, 3], [2, -6], [3, -14], [4, -20], [8, -30]]},
+    {"key": 72, "vel": 0.3, "points": [[1, 2], [2, -10], [3, -18], [8, -30]]},
+    {"key": 60, "vel": 0.8, "points": [[1, -4], [2, 3], [3, -5], [4, 4], [6, -8], [8, -12]],
+     "onset": [[6, 0, -8, -14, -18, -18], [6, 0, -6, -12, -16, -16], [4, 0, -3, -6, -8, -8], [1, 0, 0, -2, -3, -3],
+               [0, 0, 0, 0, 0, 0]]},
+    {"key": 72, "vel": 0.8, "points": [[1, 0], [2, -5], [3, 4], [8, -9]]}]
+
+
+def test_a_tubes_layers_are_checked():
+    studio.parse_patch(_trumpet(TUBE_TABLE))
+    for bad in ([{**TUBE_TABLE[0], "onset": [[0, 0]] * 5}], [{**TUBE_TABLE[0], "onset": [[0] * 5] * 4}],
+                [TUBE_TABLE[0], {"key": 72, "points": [[1, 0]]}], [TUBE_TABLE[1], TUBE_TABLE[0]],
+                [{"key": 60, "vel": v / 10, "points": [[1, 0]]} for v in range(5)]):
+        with pytest.raises(studio.PatchError):
+            studio.parse_patch(_trumpet(bad))
+    with pytest.raises(studio.PatchError):  # only tubes have loudness layers and onsets
+        studio.parse_patch(_piano([{"key": 60, "vel": 0.5, "points": [[1, 0]]}]))
+
+
+def test_a_tubes_levels_loudness_and_bloom_are_recovered():
+    pv = Patch.model_validate(_trumpet(TUBE_TABLE))
+    layers = {v: {k: np.asarray(studio._render_fast(pv, [Note(note=k, start=0, dur=2.3, vel=v)], 120.0, None), float)
+                  for k in (60, 72)} for v in (0.3, 0.8)}
+    r = excitation.fit_blown(_trumpet(), layers)
+    for row in r["keys"]:
+        assert row["after"] > 0.99, row
+    got = {(e["key"], e["vel"]): e for e in r["patch"]["oscillators"][0]["excitation"]}
+    for e in TUBE_TABLE:  # the same shape, whatever its level
+        g = dict((round(a), b) for a, b in got[e["key"], e["vel"]]["points"])
+        d = [g[k] - v for k, v in e["points"][:4] if k in g]
+        assert np.ptp(d) < 2.5, (e["key"], e["vel"], d)
+    bloom = np.array(got[60, 0.8]["onset"])
+    assert bloom[1][0] - bloom[1][3] > 10 and abs(bloom[4][0] - bloom[4][3]) < 4
+
+
+def test_a_tube_with_a_hammer_is_refused():
+    both = _trumpet()
+    both["oscillators"].append(_piano()["oscillators"][0])
+    with pytest.raises(ValueError, match="one kind"):
+        excitation.fit_blown(both, {0.8: {60: np.zeros((2, 100))}})

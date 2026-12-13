@@ -149,10 +149,19 @@ BODIES = ("none", "guitar", "violin", "cello", "zither", "box", "soundboard")
 
 
 class ExcitationKey(Strict):
-    """One key's partial levels for a hammer's or friction bow's `excitation`: relative to the model's own (a hammer:
-    what the blow puts into each partial; a bow: each harmonic's level in the string's sound)."""
+    """One key's partial levels for an `excitation` table: relative to the model's own (a hammer: what the blow puts
+    into each partial; a bow or a blown tube: each harmonic's level in the sound)."""
     key: float = Field(..., ge=0, le=127, description="MIDI key.")
     points: list[tuple[float, float]] = Field(..., min_length=1, max_length=128, description="[frequency / the key's fundamental, dB] pairs, rising in frequency; the gain between them is interpolated in dB, flat beyond the ends.")
+    vel: Optional[float] = Field(None, ge=0, le=1, description="tubes only: the velocity this curve was measured at. List a key's curves for soft and loud playing (every key at the same velocities); velocities between blend them.")
+    onset: Optional[list[list[float]]] = Field(None, min_length=5, max_length=5, description="tubes only: how the note starts: dB added to each point 0, 40, 100, 200 and 350 ms after the key-down (one row per time, one value per point), gone by 600 ms. A trumpet's high overtones bloom late, and each note its own way.")
+
+    @model_validator(mode="after")
+    def _onset_rows(self):
+        for row in self.onset or []:
+            if len(row) != len(self.points) or any(not -40 <= v <= 40 for v in row):
+                raise ValueError("each onset row has one value per point, dB -40..40")
+        return self
 
     @field_validator("points")
     @classmethod
@@ -174,11 +183,12 @@ class PhysicalOsc(OscBase):
     exciter: Literal["pluck", "strike", "bow", "friction", "hammer", "reed", "jet", "lips"] = Field(
         "pluck", description="pluck = a short noise burst; strike = a hammer/mallet pulse; bow = sustained noise while the key is held (breathy bowing, bowed glass); friction = a real bow on a string (stick-slip; hardness = bow pressure; string only). Tubes: reed (clarinet), jet (flute), lips (brass); hardness = breath pressure.")
     breath_noise: float = Field(0.2, ge=0, le=1, description="tube only: air noise in the breath.")
+    tongue: float = Field(0.0, ge=0, le=1, description="lips only: how hard the note is tongued. 0 = the breath alone starts the lips: the sound takes 50-100 ms to speak, longer with soft breath (low hardness). 1 = it speaks at once. Not scaled by velocity.")
     bow_noise: float = Field(0.0, ge=0, le=1, description="friction only: rosin roughness, random jitter of the bow's speed. 0 = every note speaks the same way (the closest to a recorded violin). 0.4 now and then knocks a note into another way of vibrating, a different timbre, and two strings panned apart fall out of step.")
     strings: int = Field(1, ge=1, le=3, description="hammer only: strings per key (a piano has 3 in the treble, 2 in the tenor, 1 in the bass). They beat and decay in two stages: a fast drop, then a long aftersound. Costs one string each.")
     string_detune_cents: float = Field(1.0, ge=0, le=10, description="hammer only: spread of the key's strings (1-2 = a tuned piano, 5+ = honky-tonk).")
     thump: float = Field(0.0, ge=0, le=1, description="hammer only: how strongly the hammer's blow rings the soundboard's own modes (55 Hz-2 kHz): the weight and thump under a piano's strike, the energy between its partials. 0.5 = the Salamander grand's.")
-    excitation: Optional[list[ExcitationKey]] = Field(None, max_length=128, description="hammer and friction only: per-key partial levels from a sampled instrument (match_excitation fills it). Hammer: commuted excitation, the blow shaped per key so each partial starts at a measured level (the pattern that makes a piano's bass sound like strings, not a drum). Friction: the bowed string's sound shaped per key by a smooth curve over its harmonics (each note's brightness shape: a violin's differs note to note). Keys between the listed ones blend their neighbours; beyond them, the nearest. Read at key-down.")
+    excitation: Optional[list[ExcitationKey]] = Field(None, max_length=128, description="hammer, friction and tubes: per-key partial levels from a sampled instrument (match_excitation fills it). Hammer: commuted excitation, the blow shaped per key so each partial starts at a measured level (the pattern that makes a piano's bass sound like strings, not a drum). Friction: the bowed string's sound shaped per key by a smooth curve over its harmonics (each note's brightness shape: a violin's differs note to note). Tubes: the sound shaped per key harmonic by harmonic, per loudness (vel) and through the note's start (onset). Keys between the listed ones blend their neighbours; beyond them, the nearest. Read at key-down.")
     stiffness: float = Field(0.0, ge=0, le=1, description="string only (pluck, strike, bow): a stiff string's overtones run sharp, as on a piano (0.5 = a piano's stretch; 1 = metallic). Higher notes are stiffer. Modulatable (read at key-down).")
     material: Literal[MATERIALS] = Field("marimba", description="modal only: which modes ring.")
     decay_s: float = Field(2.0, ge=0.02, le=30, description="Ring time (60 dB) of the fundamental (not tubes: they sound while blown). Modulatable (oscN.decay, time octaves).")
@@ -706,11 +716,19 @@ class Patch(Strict):
                 errors.append(f"oscillators.{oi}.exciter: {osc.exciter} plays a string (model 'string'); on a modal "
                               f"material use exciter 'bow' or 'strike'")
             if osc.type == "physical" and osc.excitation is not None:
-                if osc.exciter not in ("hammer", "friction"):
-                    errors.append(f"oscillators.{oi}.excitation: only a hammer's blow or a friction bow's string is "
-                                  f"shaped (exciter 'hammer' or 'friction')")
-                if any(b.key <= a.key for a, b in zip(osc.excitation, osc.excitation[1:])):
-                    errors.append(f"oscillators.{oi}.excitation: keys must rise")
+                if osc.exciter not in ("hammer", "friction") and osc.model != "tube":
+                    errors.append(f"oscillators.{oi}.excitation: only a hammer's blow, a friction bow's string or a "
+                                  f"blown tube is shaped (exciter 'hammer', 'friction', 'reed', 'jet' or 'lips')")
+                if osc.model != "tube" and any(e.vel is not None or e.onset for e in osc.excitation):
+                    errors.append(f"oscillators.{oi}.excitation: vel and onset are for tubes only")
+                layers: dict = {}
+                for e in osc.excitation:
+                    layers.setdefault(e.vel, []).append(e.key)
+                if any(b <= a for ks in layers.values() for a, b in zip(ks, ks[1:])):
+                    errors.append(f"oscillators.{oi}.excitation: keys must rise"
+                                  + (" (for each vel)" if len(layers) > 1 else ""))
+                if len(layers) > 4 or (None in layers and len(layers) > 1):
+                    errors.append(f"oscillators.{oi}.excitation: at most 4 different vel, set on every entry or on none")
             if osc.type == "granular":
                 if sum(map(bool, (osc.live_input, osc.sample, osc.source))) > 1:
                     errors.append(f"oscillators.{oi}: granular reads one of a sample, a source patch or the live input")

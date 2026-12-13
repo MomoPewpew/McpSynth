@@ -524,6 +524,30 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     - **`match_harmonics`:** held notes are compared over 0.15-1 s without a strike (a pad's filter at 1800 Hz comes
       back as 1799); a bow layer is refused with a pointer to `match_excitation`.
 
+47. **A matched trumpet, and a diagnosis tool for held notes (done):** VSCO-2-CE trumpet, four blind rounds to an A
+    (the violin took 13). Every round was predicted in advance, by the score and by hand.
+    - **The tool:** `tools/diagnose/ingredients.py` takes any held-note recordings and a patch, and swaps one
+      ingredient at a time.
+    - **Round 1, the cause:** the recording with the synth's overtone levels: D, the bottom. With its pitch, noise,
+      attack, steady loudness or in mono: S. The synth with the recorded levels alone: C, under the plain synth (B);
+      with the recorded attack too: S. The preset's buzz left holes in the spectrum (the 7th harmonic on C4, the 9th on G4) that
+      spike 17 dB at the onset; filling the hole raises the spike. Position 0 and hardness 0.3 have none.
+    - **Round 2, the curve:** each harmonic's own level beat a smooth trend by a tier (a violin was the reverse:
+      vibrato), the recorded onset added two.
+    - **Round 3, the onset:** each harmonic's course read at six points in 0.6 s: S, as the full one. The loudness
+      curve alone, one shared onset, five bands, or an exponential slide: no better than none. Another note's: worse.
+    - **Built:** tubes take `excitation`, with `vel` (a curve per loudness, up to 4) and `onset` (5 rows); 1024 taps,
+      two filters crossfaded while the note blooms, then one. ~0.1 s at patch load, ~1% of a core per voice.
+      `match_excitation` fits it (`excitation.fit_blown`). Golden cases `phys_tube_excitation`, `_chord`.
+    - **Round 4, the engine itself:** A (the recording S). Without onsets, with the loud curves only, or fitted to
+      other keys and blended: B. The old preset: C.
+    - **Missed by the rounds:** every note was trimmed to its onset, which hid that soft breath takes ~100 ms to
+      speak. `tongue` (lips) starts the breath at pressure: within ~15 ms. Time a model from the key-down, too.
+    - **Round 5, a melody** (loud, then soft; the reference is the recorded samples in a sampler): S = the matched
+      trumpet, tied with the samples themselves; without onsets B; the old preset C; without `tongue` D ("no
+      sustain, fully staccato": the late start ate the notes).
+    - **Not tested:** fast passages, vibrato, mutes, reeds and flutes.
+
 ## Next (todo)
 
 - The Matched Violin in a DAW. Last DAW test (2026-12-10, Ardour, v0.28.0's Matched Salamander Piano): "the best modelled piano

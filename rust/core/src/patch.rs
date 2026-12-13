@@ -177,7 +177,10 @@ pub enum Oscillator {
         /// hammer: soundboard modes rung by the blow (Python `thump`)
         #[serde(default)]
         thump: f64,
-        /// hammer and friction: per-key partial levels (Python `excitation`): a hammer's blow, a bowed string's sound
+        /// lips: how far the breath has built up behind the tongue at the key-down (Python `tongue`)
+        #[serde(default)]
+        tongue: f64,
+        /// hammer, friction and tubes: per-key partial levels (Python `excitation`): a hammer's blow, a bowed string's sound
         #[serde(default)]
         excitation: Option<Vec<ExcitationKey>>,
         /// tuning hook for fitting scripts: overrides the hammer's built-in constants (the Python schema rejects
@@ -792,11 +795,17 @@ pub struct Patch {
     pub wavetables: Vec<WaveTableDef>,
 }
 
-/// One key of a hammer's or friction bow's excitation table (Python `ExcitationKey`): [ratio to the fundamental, dB] points.
+/// One key of an excitation table (Python `ExcitationKey`): [ratio to the fundamental, dB] points.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExcitationKey {
     pub key: f64,
     pub points: Vec<(f64, f64)>,
+    /// tubes: the velocity the curve was measured at
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vel: Option<f64>,
+    /// tubes: dB added to each point at the onset's knots (engine.rs ONSET_KNOTS, but the last)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub onset: Option<Vec<Vec<f64>>>,
 }
 
 /// Hammer constants a fitting script may override (Python HAMMER_* / BRIDGE_COUPLING / STRING_WEIGHT).

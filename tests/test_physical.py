@@ -270,3 +270,10 @@ def test_three_strings_decay_in_two_stages():
 def test_hammer_needs_a_string():
     with pytest.raises(Exception, match="hammer plays a string"):
         Patch.model_validate({"oscillators": [{"type": "physical", "model": "modal", "exciter": "hammer"}]})
+
+
+def test_a_tongued_lip_note_speaks_at_once():
+    def ms(tongue):
+        y = np.abs(render({"model": "tube", "exciter": "lips", "hardness": 0.3, "position": 0, "tongue": tongue}, 60, 0.6))
+        return int(np.argmax(y > 0.5 * y[int(0.3 * SR):int(0.5 * SR)].max())) / SR * 1000
+    assert ms(1.0) < 15 and ms(0.0) > 60

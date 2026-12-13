@@ -430,7 +430,12 @@ def match_excitation(patch: dict[str, Any], instrument: str, vel: float = 0.6, e
     (0.35-2 s) is measured, each harmonic's energy up to 16 kHz, the patch as the median of 5 takes; the table is a
     smooth curve per key over the harmonics (the exact pattern held still sounded worse than none: on a violin,
     vibrato keeps it moving), applied to the string's sound. Panned bows get their own channel, as hammers do.
-    Fit hammers and bows separately (one kind per patch).
+    Blown tubes (physical, model 'tube': brass, reeds, flutes) get each harmonic's exact level per key for every
+    velocity layer (up to 4; vel is ignored), and how each harmonic enters over the note's first 0.6 s: blind on a
+    trumpet, each of the three was worth a tier. The notes must hold for over a second. Start from a tube with
+    brightness 1 and little buzz (lips: position 0, hardness 0.3, tongue 1 so soft breath still speaks at once), which leaves no holes in the spectrum to fill;
+    sample every third or fourth key or closer (keys in between blend, a tier below a measured one).
+    Fit hammers, bows and tubes separately (one kind per patch).
     Run it last, after match_key_tracking: it is measured against the patch as it stands, so retune hardness,
     position or brightness afterwards and the table is stale (run it again). Returns the patch, per key the
     partials used and how well the level pattern matched before and after (correlation, 1 = the same), and two WAVs
@@ -441,11 +446,20 @@ def match_excitation(patch: dict[str, Any], instrument: str, vel: float = 0.6, e
     except studio.PatchError as e:
         return json.dumps({"ok": False, "errors": e.errors})
     try:
-        notes = keytrack.instrument_notes(instrument, vel, step=max(1, int(every)))
-        if not notes:
-            raise ValueError(f"no attack samples at velocity {vel} in instrument {instrument}")
-        r = excitation.fit(patch if isinstance(patch, dict) else p.model_dump(mode="json", exclude_none=True),
-                           notes, vel=vel)
+        step, raw = max(1, int(every)), patch if isinstance(patch, dict) else p.model_dump(mode="json", exclude_none=True)
+        if excitation.tubes(raw):
+            layers = {v: keytrack.instrument_notes(instrument, v, step) for v in keytrack.velocity_layers(instrument)}
+            layers = {v: ns for v, ns in layers.items() if ns}
+            if not layers:
+                raise ValueError(f"no attack samples in instrument {instrument}")
+            r = excitation.fit_blown(raw, layers)
+            vel = max(layers)
+            notes = layers[vel]
+        else:
+            notes = keytrack.instrument_notes(instrument, vel, step)
+            if not notes:
+                raise ValueError(f"no attack samples at velocity {vel} in instrument {instrument}")
+            r = excitation.fit(raw, notes, vel=vel)
         r.update(keytrack.demo_wavs(notes, r["patch"], studio.RENDERS, studio.slugify(p.name), vel=vel))
         _checked(r)
     except ValueError as e:

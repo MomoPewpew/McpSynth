@@ -809,7 +809,8 @@ def render_voice(patch: Patch, plan: VoicePlan, vi: int, global_lfos: list, bpm:
             stm = np.broadcast_to(np.clip(osc.stiffness + mods.get(f"{key}.stiffness", n), 0, 1), (n,))
             dtm = np.broadcast_to(np.clip(osc.string_detune_cents + mods.get(f"{key}.detune", n), 0,
                                           STRING_DETUNE_MAX), (n,))
-            wave = physical_wave(osc, freq, segs, plan.note_ord, patch.seed, oi, posm, brm, dmul, hdm, stm, dtm)
+            wave = physical_wave(osc, freq, segs, plan.note_ord, patch.seed, oi, posm, brm, dmul, hdm, stm, dtm,
+                                 plan.vel)
             if osc.ring_with:
                 ra = np.clip(osc.ring_amount + mods.get(f"{key}.ring", n), 0, 1)
                 wave = wave * (1 - ra + ra * raw[osc.ring_with - 1])
@@ -1740,8 +1741,10 @@ TUBE_T = 0.02
 """Breath pressure rises and falls with this time constant (s)."""
 
 
-def _breath(n: int, segs: list, target: list, noise: float, ords, seed: int, oi: int) -> list:
-    """Breath pressure per sample: `target[i]` while a key is held (slewing with TUBE_T), with hash-noise air."""
+def _breath(n: int, segs: list, target: list, noise: float, ords, seed: int, oi: int, tongue: float = 0.0) -> list:
+    """Breath pressure per sample: `target[i]` while a key is held (slewing with TUBE_T), with hash-noise air.
+    tongue: how far the pressure has already built up behind the tongue at the key-down (0..1)."""
+    downs = {s0 for s0, _ in segs if s0 < n} if tongue else set()
     held = np.zeros(n, dtype=bool)
     for s0, s1 in segs:
         held[s0:min(s1, n)] = True
@@ -1754,6 +1757,8 @@ def _breath(n: int, segs: list, target: list, noise: float, ords, seed: int, oi:
     ka = 1 - math.exp(-TAU * TUBE_AIR_HZ / SR)
     v, a1, a2, out = 0.0, 0.0, 0.0, [0.0] * n
     for i, (h, a, tg) in enumerate(zip(held.tolist(), air.tolist(), target)):
+        if i in downs:
+            v = max(v, tongue * tg)
         v += ((tg if h else 0.0) - v) * k
         a1 += (a - a1) * ka  # breath noise is soft: two one-pole lowpasses (x2 keeps its level)
         a2 += (a1 - a2) * ka
@@ -1816,7 +1821,8 @@ def tube_wave(osc: PhysicalOsc, fq: list, br: list, ps: list, segs: list, ords, 
         target = [0.9 + 0.4 * h for h in hd]
     else:
         target = [0.6 + 0.8 * h for h in hd]
-    bp = _breath(n, segs, target, osc.breath_noise * {"reed": 0.2, "jet": 0.15, "lips": 0.1}[ex], ords, seed, oi)
+    bp = _breath(n, segs, target, osc.breath_noise * {"reed": 0.2, "jet": 0.15, "lips": 0.1}[ex], ords, seed, oi,
+                 osc.tongue if ex == "lips" else 0.0)
     buf = [0.0] * PHYS_BUF
     jbuf = [0.0] * 2048
     mask = PHYS_BUF - 1
@@ -1894,6 +1900,56 @@ def tube_wave(osc: PhysicalOsc, fq: list, br: list, ps: list, segs: list, ords, 
     return np.asarray(out)
 
 
+ONSET_KNOTS = (0.0, 0.04, 0.1, 0.2, 0.35, 0.6)
+"""Seconds after the key-down of a tube's excitation onset rows; the held curve from the last one on."""
+
+
+def tube_firs(table: list, q: int, vel: float) -> list:
+    """The filters key q runs through at velocity vel: one per ONSET_KNOTS (the last = the held sound), or only the
+    held one when no entry has an onset. Between two velocity layers the filters themselves are blended, by the
+    square of the way up (close to a blend in dB)."""
+    layers: dict = {}
+    for e in table:
+        layers.setdefault(1.0 if e.vel is None else e.vel, []).append(e)
+    vs = sorted(layers)
+    knots = range(len(ONSET_KNOTS)) if any(e.onset for e in table) else [len(ONSET_KNOTS) - 1]
+
+    def at(v, j):
+        t = layers[v]
+        if j < len(ONSET_KNOTS) - 1:
+            t = [e.model_copy(update={"points": [(r, d + o) for (r, d), o in zip(e.points, e.onset[j])]})
+                 if e.onset else e for e in t]
+        return excitation_fir(t, q)
+    lo = max((v for v in vs if v <= vel), default=vs[0])
+    hi = min((v for v in vs if v >= vel), default=vs[-1])
+    if lo == hi:
+        return [at(lo, j) for j in knots]
+    w = ((vel - lo) / (hi - lo)) ** 2
+    return [(1 - w) * at(lo, j) + w * at(hi, j) for j in knots]
+
+
+def tube_excite(x: np.ndarray, fq: list, segs: list, vel, table: list) -> np.ndarray:
+    """A blown tube's sound through its key's excitation filters, crossfading through the note's start (as
+    friction_excite otherwise). Rust: the tube branch, after the tube."""
+    starts = sorted({s0 for s0, _ in segs if s0 < len(x)})
+    if not starts:
+        return x
+    y = np.zeros_like(x)
+    vel = np.broadcast_to(np.asarray(vel, dtype=float), (len(x),))
+    for k, (a, b) in enumerate(zip([0] + starts[1:], starts[1:] + [len(x)])):
+        s0 = starts[k]
+        q = min(127, max(0, _round(69 + 12 * math.log2(fq[s0] / 440))))
+        hs = tube_firs(table, q, float(vel[s0]))
+        lo = max(0, a - len(hs[0]) + 1)
+        t = (np.arange(a, b) - s0) / SR
+        for j, h in enumerate(hs):
+            w = np.interp(t, ONSET_KNOTS, np.eye(len(hs))[j]) if len(hs) > 1 else np.ones(b - a)
+            m = int(np.nonzero(w)[0][-1]) + 1 if w.any() else 0
+            if m:
+                y[a:a + m] += w[:m] * np.convolve(x[lo:a + m], h)[a - lo:a + m - lo]
+    return y
+
+
 def body_filter(osc: PhysicalOsc, x: np.ndarray) -> np.ndarray:
     """The instrument body: a parallel bank of resonant bandpasses (RBJ, 0 dB peak), blended with the bare sound."""
     if osc.body == "none" or osc.body_mix == 0:
@@ -1950,11 +2006,12 @@ def _exciter(osc: PhysicalOsc, n: int, segs: list, ords, seed: int, oi: int, fre
 
 
 def physical_wave(osc: PhysicalOsc, freq, segs: list, ords, seed: int, oi: int, pos, bright, dmul,
-                  hard=None, stiff=None, det=None) -> np.ndarray:
+                  hard=None, stiff=None, det=None, vel=None) -> np.ndarray:
     """One physical-model oscillator for one voice (Rust: engine.rs `Phys`). Per sample, as the plugin runs it.
     hard: hardness per sample (modulatable): the exciters read it at key-down; friction and tubes follow it.
     stiff: stiffness per sample (modulatable), read at each key-down.
-    det: the hammered strings' detune per sample (cents, modulatable), read at each key-down."""
+    det: the hammered strings' detune per sample (cents, modulatable), read at each key-down.
+    vel: the velocity per sample, read at each key-down by a tube's excitation."""
     n = len(freq)
     if hard is None:
         hard = np.full(n, osc.hardness)
@@ -1968,7 +2025,10 @@ def physical_wave(osc: PhysicalOsc, freq, segs: list, ords, seed: int, oi: int, 
     if osc.exciter == "hammer":
         return body_filter(osc, hammer_string(osc, fq, br, dm, ps, segs, hd, seg_st, seg_det))
     if osc.model == "tube":
-        return body_filter(osc, tube_wave(osc, fq, br, ps, segs, ords, seed, oi, hd))
+        out = tube_wave(osc, fq, br, ps, segs, ords, seed, oi, hd)
+        if osc.excitation:
+            out = tube_excite(out, fq, segs, np.ones(n) if vel is None else vel, osc.excitation)
+        return body_filter(osc, out)
     exc = _exciter(osc, n, segs, ords, seed, oi, freq, pos, hd).tolist()
     out = [0.0] * n
     if osc.model == "string":

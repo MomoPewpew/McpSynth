@@ -345,3 +345,130 @@ def fit(patch: dict, notes: dict[int, np.ndarray], vel: float = 0.6, centre: boo
         else:
             r["after"] = _corr(*(_partials(_pick(x, ch), f0) for x in (notes[r["key"]], after[r["key"]])))
     return {"patch": out, "keys": rows, "notes": notes_out}
+
+
+# A blown tube (a steady note without much vibrato) keeps the exact pattern. Blind rounds on a trumpet (VSCO-2-CE,
+# 2026-12-13, PLUGIN_PLAN milestone 47): the recording with the synth's levels sank to the bottom tier; on the synth
+# each harmonic's own level beat the smooth trend by a tier, and the recorded start of each harmonic added up to two
+# more. Of that start, each harmonic's course over a few knots was enough; the loudness curve alone did nothing, and
+# another note's start was worse than none.
+BLOWN_HOLD, BLOWN_STEP = 2.2, 2.8
+BLOWN_WIN = (0.6, 2.0)
+"""Seconds after the onset read as the held sound (the start blooms until ONSET_KNOTS' last)."""
+BLOWN_FLOOR_DB = 60.0
+"""Harmonics this far under the recording's strongest are left out."""
+ONSET_CLIP_DB = 24.0
+
+
+def _lp(x, hz):
+    from scipy.signal import butter, sosfiltfilt
+    return sosfiltfilt(butter(2, hz / (SR / 2), output="sos"), x, axis=-1)
+
+
+def tubes(patch: dict) -> list[int]:
+    return [i for i, o in enumerate(patch.get("oscillators", []))
+            if o.get("type") == "physical" and o.get("model") == "tube"]
+
+
+def harmonic_env(m: np.ndarray, f0: float, n: int) -> np.ndarray:
+    """Loudness over time of harmonics 1..n of a held note (mono, from its onset): each followed along the note's
+    pitch (read from the strongest of the first three) through a 40 Hz lowpass."""
+    P = int(0.25 * SR)  # the zero-phase lowpasses ring at hard edges
+    m = np.pad(m, (P, P))
+    t = np.arange(len(m)) / SR
+    best = (-1.0, 1, None)
+    for h in (1, 2, 3):
+        c = m * np.exp(-2j * np.pi * h * f0 * t)
+        b = _lp(c.real, f0 * 0.3) + 1j * _lp(c.imag, f0 * 0.3)
+        e = float(np.abs(b).mean())
+        if e > best[0]:
+            best = (e, h, b)
+    _, h, b = best
+    f = _lp(h * f0 + np.gradient(np.unwrap(np.angle(b))) * SR / (2 * np.pi), 25) / h
+    k = P + int(0.08 * SR)
+    f[:k] = f[-k:] = np.median(f[k:-k])  # the onset's track is noise
+    ph = 2 * np.pi * np.cumsum(f) / SR
+    out = []
+    for h in range(1, n + 1):
+        c = m * np.exp(-1j * h * ph)
+        bw = min(40.0, 0.35 * f0)
+        out.append(2 * np.hypot(_lp(c.real, bw), _lp(c.imag, bw))[P:-P])
+    return np.array(out)
+
+
+def _blown_note(x: np.ndarray, f0: float) -> tuple:
+    """({k: held level dB}, colour): colour[j][k-1] = harmonic k's dB over its held level at onset knot j, the whole
+    note's own course (weighted by its held levels) taken out."""
+    from .engine import ONSET_KNOTS
+    m = x.mean(0) if x.ndim == 2 else x
+    e = np.sqrt(np.maximum(_lp(m ** 2, 100), 0))
+    o = int(np.argmax(e > 0.03 * e.max()))
+    m = m[o:o + int((BLOWN_WIN[1] + 0.05) * SR)]
+    if len(m) < int((BLOWN_WIN[0] + 0.4) * SR):
+        return {}, None
+    E = harmonic_env(m, f0, max(1, min(MAX_POINTS, int(min(BOW_FMAX, 0.45 * SR) / f0) - 1)))
+    held = np.sqrt((E[:, int(BLOWN_WIN[0] * SR):int(BLOWN_WIN[1] * SR)] ** 2).mean(1))
+    if not held.max() > 0:
+        return {}, None
+    lv = 20 * np.log10(np.maximum(held, 1e-12))
+    r = int(0.01 * SR)
+    at = [E[:, max(0, int(t * SR) - r):int(t * SR) + r].mean(1) for t in ONSET_KNOTS[:-1]]
+    rel = np.array([20 * np.log10(np.maximum(a / np.maximum(held, 1e-12), 1e-3)) for a in at])
+    return {k + 1: float(v) for k, v in enumerate(lv) if v > lv.max() - BLOWN_FLOOR_DB}, rel
+
+
+def _course(rel: np.ndarray, weights: np.ndarray) -> np.ndarray:
+    return 10 * np.log10(np.sum(weights * 10 ** (rel[:, :len(weights)] / 10), axis=1) / np.sum(weights))
+
+
+def fit_blown(patch: dict, layers: dict[float, dict[int, np.ndarray]]) -> dict:
+    """The patch with an excitation table on each tube: per velocity layer {vel: {key: (2, n)}} and key, each
+    harmonic's held level and how it gets there. One offset is taken out of the loudest layer (the recording's
+    balance between notes stays); softer layers get each key's energy from it, as velocity already sets loudness."""
+    blown = tubes(patch)
+    if not blown or _hammers(patch) or _bows(patch):
+        raise ValueError("fit one kind at a time: a patch with blown tubes and no hammers or bows")
+    table, rows, loud = [], [], {}
+    for vel in sorted(layers, reverse=True):
+        notes = layers[vel]
+        syn = _render(_strip(patch), sorted(notes), vel, BLOWN_HOLD, BLOWN_STEP)
+        made = []
+        for k in sorted(notes):
+            f0 = 440 * 2 ** ((k - 69) / 12)
+            (R, rr), (P, pr) = _blown_note(notes[k], f0), _blown_note(syn[k], f0)
+            ks = sorted(set(R) & set(P))
+            if len(ks) < 2:
+                continue
+            d = np.array([R[j] - P[j] for j in ks])
+            w = np.array([10 ** (R[j] / 10) for j in ks])
+            ix = np.array(ks) - 1
+            rr, pr = rr[:, ix], pr[:, ix]
+            pr[0] = pr[1]  # the synth is silent at the key-down: no colour to read yet
+            on = np.clip((rr - _course(rr, w)[:, None]) - (pr - _course(pr, w)[:, None]), -ONSET_CLIP_DB, ONSET_CLIP_DB)
+            gain = float(10 * np.log10(w.sum() / np.sum([10 ** (P[j] / 10) for j in ks])))
+            made.append((k, ks, d, on, gain))
+            rows.append({"key": k, "vel": vel, "harmonics": len(ks), "before": _bow_corr(R, P)})
+        if not made:
+            raise ValueError("no key had partials to compare (are the notes pitched and held for over a second?)")
+        mean = float(np.mean([m[4] for m in made]))
+        for k, ks, d, on, gain in made:
+            if not loud:
+                off = mean
+            else:  # this key's energy as in the loudest layer
+                near = min(loud, key=lambda q: abs(q - k))
+                off = gain - loud[near]
+            table.append({"key": k, "vel": vel, "points": [[float(j), round(float(np.clip(v - off, -40, 40)), 2)]
+                                                           for j, v in zip(ks, d)],
+                          "onset": [[round(float(v), 1) for v in row] for row in on]})
+        loud = loud or {m[0]: m[4] - mean for m in made}
+    table.sort(key=lambda e: (e["vel"], e["key"]))
+    out = json.loads(json.dumps(patch))
+    for i in blown:
+        out["oscillators"][i]["excitation"] = table
+    for vel, notes in layers.items():
+        after = _render(out, sorted(notes), vel, BLOWN_HOLD, BLOWN_STEP)
+        for r in rows:
+            if r["vel"] == vel:
+                f0 = 440 * 2 ** ((r["key"] - 69) / 12)
+                r["after"] = _bow_corr(_blown_note(notes[r["key"]], f0)[0], _blown_note(after[r["key"]], f0)[0])
+    return {"patch": out, "keys": rows, "notes": [f"excitation set on osc{i + 1}" for i in blown]}
