@@ -28,6 +28,7 @@ SLACK_S = 0.6
 BALANCE = 0.1
 """Score per dB of note balance in `with balance`: the weight that agreed best on these rounds. match_audio hears one
 note, so it has no balance to score."""
+KINDS = ("violin", "trumpet", "clarinet")
 REAL = ("real", "recorded", "rebuil", "original", "salamander grand", "the recording", "sample")
 
 
@@ -101,13 +102,13 @@ def one(rd):
             rows.append({"score": d, **parts})
             bal.append(rms_db(seg) - rms_db(ref[:, a:b]))
         terms = {k: float(np.mean([q.get(k, 0.0) for q in rows])) for k in
-                 ("score", "spectrum", "envelope", "timbre", "stretch", "decay")}
+                 ("score", "spectrum", "envelope", "timbre", "stretch", "decay", "bloom")}
         terms["balance"] = float(np.mean(np.abs(np.array(bal) - np.mean(bal))))
         terms["with balance"] = terms["score"] + BALANCE * terms["balance"]
         terms["whole clip"] = float(A.distance(whole, x))
         ex.append({"id": e["id"], "label": e["label"], "tier": tier[e["id"]],
                    "real": e["label"].lower().startswith(REAL), **terms})
-    return {"round": rd.name, "kind": "violin" if "violin" in m["question"].lower() else "piano",
+    return {"round": rd.name, "kind": next((k for k in KINDS if k in m["question"].lower()), "piano"),
             "question": m["question"], "notes": len(sp), "examples": ex}
 
 
@@ -155,10 +156,10 @@ def main():
         res = list(ex.map(one, use))
     if a.json:
         Path(a.json).write_text(json.dumps(res, indent=1))
-    keys = ["score", "with balance", "whole clip", "spectrum", "envelope", "timbre", "stretch", "decay", "balance"]
+    keys = ["score", "with balance", "whole clip", "spectrum", "envelope", "timbre", "stretch", "decay", "bloom", "balance"]
     for title, real in (("synth against synth", False), ("with the recording in the pair", True)):
         print(f"\n{title}: agreement with the user (90% range), 50% = coin flip")
-        for kind in ("all", "piano", "violin"):
+        for kind in ("all", "piano", *KINDS):
             rs = [r for r in res if kind in ("all", r["kind"])]
             s = share(rs, "score", real)
             if s is None:

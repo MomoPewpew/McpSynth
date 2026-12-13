@@ -167,10 +167,11 @@ def match_audio(path: str, at_s: Optional[float] = None, time_s: float = 120.0,
     subtractive, wavetable (a table built from the recording's own harmonics), fm, physical, noise (default all
     that fit). Returns the best candidate per layout, closest first, each a finished patch with Brightness and
     Length macros (fit at 0.5), its distance (0 = identical; real instruments: ~0.5 good, ~1 same family) and a
-    WAV; plus target_wav, the matched slice. Play the target and the candidates to the user and let THEM pick;
-    then refine the pick by hand (effects, velocity, space) as usual. Held notes also try a real
-    bow on a string (physical), its tone curve taken from the recording, with Brightness and Vibrato macros; given
-    the instrument's other notes, follow with match_excitation. One note is matched: across the keyboard
+    WAV; plus target_wav, the matched slice. speaks_ms: how long after the key-down it sounds. too_close_to_call marks
+    the candidates the score can't rank (within 1.6x of the best; up to 5 are returned then): don't name a winner,
+    have the user rank them with ab_test, target_wav as the reference. Let THEM pick; then refine the pick by hand (effects, velocity, space) as usual. Held notes also try a real
+    bow on a string (physical), and blown tubes (lips, reed, flute jet; notes over a second), the tone taken from the recording, with Brightness and
+    Vibrato macros; given the instrument's other notes, follow with match_excitation. One note is matched: across the keyboard
     the layout's key tracking is assumed, so check other notes."""
     from . import audiomatch
     try:
@@ -433,8 +434,9 @@ def match_excitation(patch: dict[str, Any], instrument: str, vel: float = 0.6, e
     Blown tubes (physical, model 'tube': brass, reeds, flutes) get each harmonic's exact level per key for every
     velocity layer (up to 4; vel is ignored), and how each harmonic enters over the note's first 0.6 s: blind on a
     trumpet, each of the three was worth a tier. The notes must hold for over a second. Start from a tube with
-    brightness 1 and little buzz (lips: position 0, hardness 0.3, tongue 1 so soft breath still speaks at once), which leaves no holes in the spectrum to fill;
-    sample every third or fourth key or closer (keys in between blend, a tier below a measured one).
+    settings that leave few holes in the spectrum to fill (lips: brightness 1, position 0, hardness 0.3; reed:
+    0.75, 0.4, 0.3; jet: 0.75, 0.4, 0.6) and tongue 1, so soft breath still speaks at once; the report names keys
+    that start late. Sample every third or fourth key or closer (keys in between blend, a tier below a measured one).
     Fit hammers, bows and tubes separately (one kind per patch).
     Run it last, after match_key_tracking: it is measured against the patch as it stands, so retune hardness,
     position or brightness afterwards and the table is stale (run it again). Returns the patch, per key the

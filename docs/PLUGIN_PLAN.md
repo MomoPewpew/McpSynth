@@ -548,6 +548,23 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
       sustain, fully staccato": the late start ate the notes).
     - **Not tested:** fast passages, vibrato, mutes, reeds and flutes.
 
+48. **The matcher learns from the trumpet; a clarinet in one round (done):** 58 blind rounds replayed against the
+    score (`tools/eartest.py`) showed what to change.
+    - **Blown candidates:** `match_audio` races lips, reed and jet on held notes (over ~1 s), each with its exact tone
+      curve and onsets. From one note each, lips came first for the trumpet, the reed for a loud clarinet D4 (for a
+      softer A#4, lips ahead of the reed).
+    - **How the harmonics enter** (`bloom`) counts in the score: trumpet rounds 81% -> 87%, violin 61% -> 63%, piano 75% as
+      before. Nearly all of the evidence is the trumpet's five rounds. Refitting all the terms' weights did worse on held-out rounds.
+    - **Too close to call:** within 1.6x of the best score the closer sound was the user's better one only ~70% of the
+      time, beyond it 97%. Such candidates are flagged, up to 5 returned, with a pointer to `ab_test`.
+    - **Late starts cost** (`late`, `speaks_ms`); `match_excitation` names keys over 50 ms. `tongue` now works on
+      reeds (45-135 ms without it) and flutes too.
+    - **Fixed:** a fitted brightness near 0 rounded to -0.0001 and stopped the search.
+    - **The clarinet** (VSCO-2-CE, 10 keys x 3 layers, `tools/diagnose/melody.py`): first round, on a melody: S, tied with
+      the samples, for the fit with any of the attacks tried (20 ms, 150 ms, each note's own) and with more breath; without onsets A;
+      made from one note B; the old preset C. The score ordered all 18 ranked pairs as the user did.
+    - **Not tested:** a flute; the violin, where the score is still a weak guide (63%).
+
 ## Next (todo)
 
 - The Matched Violin in a DAW. Last DAW test (2026-12-10, Ardour, v0.28.0's Matched Salamander Piano): "the best modelled piano

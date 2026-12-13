@@ -180,7 +180,8 @@ bloom late, each note its own way). Start from a tube that leaves no holes to fi
 position 0 (no extra buzz), hardness 0.3, `tongue` 1 (soft breath alone takes ~100 ms to speak). Notes must be held
 for over a second; sample every third or fourth key or closer. Ear-tested on a trumpet (blind, single notes): A against the old
 preset's C; without the onsets, without the soft curves, or on keys between the sampled ones: B.
-On a melody it tied with the recorded samples themselves (S).
+On a melody it tied with the recorded samples themselves (S), and so did a clarinet (reed: position 0.4, hardness
+0.3, `tongue` 1), in its first round.
 
 ### When a model "isn't right" and every knob ties
 

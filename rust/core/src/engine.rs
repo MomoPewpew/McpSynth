@@ -4043,7 +4043,7 @@ impl Synth {
                                     Exciter::Jet => (0.9 + 0.4 * h, ps.breath_noise * 0.15),
                                     _ => (0.6 + 0.8 * h, ps.breath_noise * 0.1),
                                 };
-                                if ex == Exciter::Lips && i == v.seg_on {
+                                if i == v.seg_on {
                                     tb.breath = tb.breath.max(ps.tongue * target);
                                 }
                                 tb.breath += (if held { target } else { 0.0 } - tb.breath) * (1.0 - (-1.0 / (TUBE_T * sr)).exp());

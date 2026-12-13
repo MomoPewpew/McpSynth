@@ -189,3 +189,51 @@ def test_lasting_noise_is_only_for_noisy_notes():
         assert not a.decaying and ps["decay"].lo == am.SOFT_DECAY_S  # (nor does a soft attack snap down)
         return ps["noise_decay"].hi, ps["noise_db"].hi
     assert longest(-24) == (0.25, -30.0) and longest(-6) == (4.0, -6.0)
+
+
+def _blown_patch(**osc):
+    return Patch.model_validate({"oscillators": [{"type": "physical", "model": "tube", "exciter": "lips",
+                                                  "brightness": 0.5, "position": 0, "hardness": 0.5, "tongue": 1, **osc}],
+                                 "envelopes": {"amp": {"attack_s": 0.005, "sustain": 1, "release_s": 0.1}}})
+
+
+def test_a_late_start_is_seen_and_costs():
+    y = {tg: np.asarray(engine.render(_blown_patch(hardness=0.2, tongue=tg), [Note(note=55, start=0, dur=0.6, vel=0.8)]))
+         for tg in (0, 1)}
+    assert am.speaks_ms(y[1]) < 20 < 60 < am.speaks_ms(y[0])
+    assert am.late(y[1], 0.01) == 0 and am.late(y[0], 0.01) > 0.5
+    assert am.late(y[0], 1.0) < am.late(y[0], 0.01)  # a slow recording may start slowly
+
+
+def test_how_the_harmonics_enter_counts():
+    """A tone whose overtones bloom late, against one where they're there at once: the same held sound."""
+    t = np.arange(int(1.8 * SR)) / SR
+
+    def tone(tau):
+        x = sum(0.5 ** k * np.sin(2 * np.pi * 262 * k * t) * (1 - np.exp(-t / (tau * k + 0.004))) for k in range(1, 9))
+        return np.vstack([x, x]) * 0.2
+    a = am.prepare_target(tone(0.04))
+    same, off = (am.distance(a, tone(tau), parts=True)[1]["bloom"] for tau in (0.04, 0.0))
+    assert same < 0.05 and off > 0.3
+
+
+def test_a_blown_note_is_matched_with_a_tube():
+    x = np.asarray(engine.render(_blown_patch(), [Note(note=60, start=0, dur=1.8, vel=0.8)]))
+    r = am.search(x, time_s=1, layouts=("physical",), max_evals=300)
+    assert "physical/tube:lips:-" in r["variants"] and "physical/tube:reed:-" in r["variants"]
+    best = r["candidates"][0]
+    assert "tube" in best["variant"] and best["speaks_ms"] < 50
+    assert all(isinstance(c["too_close_to_call"], bool) for c in r["candidates"])
+    p = am.finish_patch(best, r["analysis"], "t")
+    assert len(p["macros"]) == 2
+
+
+def test_a_dull_fit_still_makes_a_preset():
+    """A brightness near 0 rounded to just under it."""
+    x = np.asarray(engine.render(_blown_patch(), [Note(note=60, start=0, dur=1.0, vel=0.8)]))
+    a = am.analyze_note(x)
+    for b in (0.0, 0.00004, 0.02503, 0.9999, 1.0):
+        c = {"layout": "physical", "variant": "tube:lips:-", "patch": {
+            "oscillators": [{"type": "physical", "model": "tube", "exciter": "lips", "brightness": b}],
+            "envelopes": {"amp": {"attack_s": 0.01, "sustain": 1, "release_s": 0.1}}}}
+        am.finish_patch(c, a, "t")

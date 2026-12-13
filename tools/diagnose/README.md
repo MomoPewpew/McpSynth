@@ -41,6 +41,7 @@ For held notes of any instrument, start here:
 | Script | What it does |
 | --- | --- |
 | ingredients.py | Takes a JSON config (recordings, keys, velocities, a patch), splits every note into harmonics, noise, pitch and onset, and swaps one at a time with the synth's. Prints the differences and the match score's prediction. |
+| melody.py | A blind melody round: patches against the recorded samples (an SFZ) playing the same notes. Do this early. |
 | trumpet_curves.py, trumpet_attack.py, trumpet_engine.py | The trumpet's next three rounds (milestone 47): which tone curve, which part of the onset, and the engine's own version. They need the VSCO-2-CE trumpet and renders/diagnose/trumpet/config.json. |
 
 The method: if the rebuild of the reference from all its peaks sounds like the reference, every hybrid built

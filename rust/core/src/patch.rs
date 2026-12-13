@@ -177,7 +177,7 @@ pub enum Oscillator {
         /// hammer: soundboard modes rung by the blow (Python `thump`)
         #[serde(default)]
         thump: f64,
-        /// lips: how far the breath has built up behind the tongue at the key-down (Python `tongue`)
+        /// tubes: how far the breath has built up behind the tongue at the key-down (Python `tongue`)
         #[serde(default)]
         tongue: f64,
         /// hammer, friction and tubes: per-key partial levels (Python `excitation`): a hammer's blow, a bowed string's sound

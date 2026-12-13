@@ -366,10 +366,11 @@ class Analysis:
     tremolo_db: float = 0.0  # its depth, peak to peak
     beat_cents: float = 0.0  # or: two detuned components this far apart beat against each other
     bow_tables: dict | None = None  # body -> the bow's tone curve fitted to this note (search fills it)
+    tube_tables: dict | None = None  # exciter -> the tube's, likewise
 
     def summary(self) -> dict:
         d = {k: (round(v, 4) if isinstance(v, float) else v) for k, v in self.__dict__.items()
-             if k not in ("frames", "peaks", "bow_tables")}
+             if k not in ("frames", "peaks", "bow_tables", "tube_tables")}
         d["peaks"] = [round(p, 3) for p in self.peaks[:8]]
         return d
 
@@ -620,6 +621,7 @@ class Target:
     f0: float | None = None
     stretch_c: float = 0.0
     slopes: np.ndarray | None = None
+    bloom: tuple | None = None
 
 
 def _track_times(L: int) -> np.ndarray:
@@ -668,6 +670,58 @@ def _partials(y: np.ndarray, f0: float) -> tuple[float, np.ndarray | None]:
     return cents, slopes
 
 
+BLOOM_S, BLOOM_HOP, BLOOM_HELD = 0.35, 0.015, (0.4, 1.6)
+"""A held note's start, read every BLOOM_HOP s up to BLOOM_S against each harmonic's level over BLOOM_HELD."""
+BLOOM_K, BLOOM_HZ = 30, 10000.0
+"""Harmonics followed at most, and up to where."""
+BLOOM_DB = 6.0
+"""dB of mean difference in how the harmonics enter, per unit of distance. Replayed on the blind rounds
+(tools/eartest.py) the term took the trumpet's agreement with the user from 81% to 87%, the
+violin's from 61% to 63%; a heavier weight did no better."""
+
+
+def _bloom(y: np.ndarray, f0: float) -> tuple | None:
+    """How each harmonic of a held note enters: (dB over its held level by harmonic and time, held levels dB). y
+    starts PREROLL_S before its onset. None when it's too short."""
+    if len(y) < (BLOOM_HELD[0] + 0.3) * SR:
+        return None
+    K = min(BLOOM_K, int(min(BLOOM_HZ, 0.45 * SR) / f0))
+    win = int(max(0.04 * SR, 6 * SR / f0))
+    ts = np.concatenate([np.arange(0, BLOOM_S, BLOOM_HOP), np.arange(BLOOM_HELD[0], min(BLOOM_HELD[1], len(y) / SR - 0.1), 0.05)])
+    n = int(np.sum(ts < BLOOM_S))
+    starts = ((ts + PREROLL_S) * SR).astype(int)  # centred: half a window of silence goes in front
+    segs = np.lib.stride_tricks.sliding_window_view(np.pad(y, (win // 2, win)), win)[starts] * np.hanning(win)
+    nfft = 1 << math.ceil(math.log2(win))
+    cum = np.cumsum(np.abs(np.fft.rfft(segs, nfft)) ** 2, axis=1)
+    k = np.arange(1, K + 1)
+    lo, hi = (np.round((k + d) * f0 * nfft / SR).astype(int) for d in (-0.4, 0.4))
+    P = cum[:, np.minimum(hi, cum.shape[1] - 1)] - cum[:, lo - 1]  # (a band: vibrato smears a peak)
+    held = P[n:].mean(axis=0)
+    return _db(P[:n].T / np.maximum(held, 1e-20)[:, None]), _db(held)
+
+
+def _bloom_distance(A: tuple, B: tuple) -> float:
+    (ra, la), (rb, _) = A, B
+    w = 10 ** ((la - la.max()) / 40) * (la > la.max() - 50)
+    return float(np.average(np.abs(np.clip(ra, -30, 12) - np.clip(rb, -30, 12)).mean(axis=1), weights=w)) / BLOOM_DB
+
+
+LATE_MS, LATE_PER = 25.0, 50.0
+"""A sound starting later than LATE_MS after the key-down (plus a tenth of the recording's own attack) costs one unit
+per LATE_PER ms. Notes are compared from their onsets, which hides it: a trumpet speaking after 100 ms matched well
+and was ranked last on a melody ("no sustain, fully staccato")."""
+
+
+def speaks_ms(y: np.ndarray) -> float:
+    """ms from the start of a render (its key-down) to where the sound begins: 5 % of its peak, as _align has it."""
+    a = np.abs(y.mean(axis=0) if y.ndim == 2 else y)
+    return float(np.argmax(a > 0.05 * a.max())) / SR * 1000 if a.size and a.max() > 0 else 0.0
+
+
+def late(y: np.ndarray, attack_s: float) -> float:
+    return max(0.0, speaks_ms(y) - LATE_MS - 100 * attack_s) / LATE_PER
+
+
 def prepare_target(x: np.ndarray, decaying: bool = False) -> Target:
     """decaying (a struck or plucked note, analyze_note's call): count each partial's decay rate too (in a held
     note the fit would read the release)."""
@@ -680,7 +734,7 @@ def prepare_target(x: np.ndarray, decaying: bool = False) -> Target:
     stretch_c, slopes = _partials(y, f0) if f0 else (0.0, None)
     if not decaying:
         slopes = None
-    return Target(L, mels, env, lt, f0, stretch_c, slopes)
+    return Target(L, mels, env, lt, f0, stretch_c, slopes, _bloom(y, f0) if f0 and not decaying else None)
 
 
 def distance(t: Target, audio: np.ndarray, parts: bool = False):
@@ -718,6 +772,10 @@ def distance(t: Target, audio: np.ndarray, parts: bool = False):
             dc = float(np.mean(diff)) / DECAY_DB_S if ok.any() else 0.0
             total += 0.5 * dc
             out["decay"] = round(dc, 3)
+        if t.bloom is not None:
+            bl = _bloom_distance(t.bloom, _bloom(y, t.f0))
+            total += bl
+            out["bloom"] = round(bl, 3)
     return (total, out) if parts else total
 
 
@@ -915,6 +973,57 @@ def _bowed(a: Analysis, body: str):
     return params, build
 
 
+TUBES = {"lips": (0.0, 0.3), "reed": (0.4, 0.3), "jet": (0.4, 0.6)}
+"""Where each blown model is matched from (position, hardness): few holes in its spectrum and little spiking at the
+onset (measured over five keys), since a hole filled by the tone curve spikes too. These two aren't searched: the
+curve is exact, and moving them moves the holes."""
+
+
+def _blown(a: Analysis, exciter: str):
+    """A held note as a blown tube, its harmonics and how they enter taken from the recording (excitation.fit_blown),
+    tongued so that it speaks at once. Fitted again by _blown_finish."""
+    table = (a.tube_tables or {}).get(exciter)
+    pos, hard = TUBES[exciter]
+    params = [P("attack", 0.001, 1.0, min(1.0, max(0.005, a.attack_s * 0.5)), True),
+              P("sustain", 0.2, 1.0, max(0.8, a.sustain)),
+              P("release", 0.01, 6.0, max(0.05, a.release_s), True),
+              P("brightness", 0.4, 0.9, 0.75),
+              P("breath_noise", 0.0, 0.6, 0.1)]
+
+    def build(v):
+        osc = {"type": "physical", "model": "tube", "exciter": exciter, "brightness": v["brightness"],
+               "position": pos, "hardness": hard, "breath_noise": round(v["breath_noise"], 4), "tongue": 1.0,
+               "level_db": -6.0, **_tune(a)}
+        if table:
+            osc["excitation"] = table
+        p = {"oscillators": [osc], "envelopes": {"amp": {"attack_s": v["attack"], "decay_s": 1.0,
+                                                          "sustain": v["sustain"], "release_s": v["release"]}}}
+        _vibrato(a, p)
+        return _tremolo(a, p)
+    return params, build
+
+
+def _tube_tables(x: np.ndarray, a: Analysis) -> dict:
+    """{exciter: excitation table} for the starting tubes; empty for a note held too short to read."""
+    from . import excitation
+    out = {}
+    for ex in TUBES:
+        params, build = _blown(a, ex)
+        try:
+            fit = excitation.fit_blown(build({p.name: p.init for p in params}), {0.8: {a.midi: x}})
+            out[ex] = fit["patch"]["oscillators"][0]["excitation"]
+        except ValueError:
+            pass
+    return out
+
+
+def _blown_finish(patch: dict, x: np.ndarray, t: Target, a: Analysis) -> dict:
+    """The found tube with its curve fitted again around the final settings, when that's closer."""
+    from . import excitation
+    q = excitation.fit_blown(patch, {0.8: {a.midi: x}})["patch"]
+    return q if distance(t, _render(q, a)) < distance(t, _render(patch, a)) else patch
+
+
 def _bow_tables(x: np.ndarray, a: Analysis) -> dict:
     """{body: excitation table}: the starting bow's harmonics brought to the recording's (excitation.fit), what
     moved the Matched Violin up a tier by ear (PLUGIN_PLAN 44). Fitted before the search, so the bow's settings are
@@ -952,6 +1061,8 @@ def _physical(a: Analysis, variant: str):
     model, exciter, material = variant.split(":")
     if exciter == "friction":
         return _bowed(a, material)
+    if model == "tube":
+        return _blown(a, exciter)
     ring = a.decay_s * 1.5 if a.decaying else 4.0
     piano = exciter == "hammer"
     st = PIANO_START if piano else {}
@@ -1042,6 +1153,7 @@ def variants(a: Analysis, allowed=LAYOUTS) -> list[tuple[str, str]]:
         out += [("fm", str(r)) for r in dict.fromkeys(r for r in ratios if 0.125 <= r <= 32)]
     if "physical" in allowed and a.inharmonic < 0.4 and not a.decaying:  # held: a bow
         out += [("physical", f"string:friction:{b}") for b in BOW_BODIES]
+        out += [("physical", f"tube:{ex}:-") for ex in (a.tube_tables or {})]  # (only with a curve: search fits them)
     if "physical" in allowed and (a.decaying or inharm):
         if not inharm:
             out += [("physical", "string:pluck:-"), ("physical", "string:strike:-"), ("physical", "string:hammer:-")]
@@ -1062,6 +1174,12 @@ SCAN = {"subtractive": ("cutoff", "fenv"), "wavetable": ("sweep", "cutoff"), "fm
 """Per layout, the two parameters a coarse grid tries before the search (what most changes the tone)."""
 HELD_NOISE = {"noise_db": -18.0, "noise_decay": 4.0}
 BOW_SCAN = ("brightness", "position")
+TUBE_SCAN = ("brightness", "breath_noise")
+CLOSE = 1.6
+"""Candidates within this factor of the best score are too close to call: replayed on the blind rounds, the closer of
+two sounds that near each other was the user's better one only ~70% of the time, however small or large the gap (97%
+beyond it)."""
+MAX_CLOSE = 5
 MIN_GENS = 10
 POP_TOTAL = 32
 """After the halving, the survivors' populations add up to about this many renders per round."""
@@ -1094,7 +1212,7 @@ def _eval(job) -> float:
     except Exception:  # a parameter set the schema refuses
         return 99.0
     pen = float(np.sum(np.maximum(0, np.abs(np.asarray(u) - 0.5) - 0.5) ** 2)) * 10  # outside the box
-    return distance(t, y) + pen
+    return distance(t, y) + late(y, a.attack_s) + pen
 
 
 class CMA:
@@ -1221,6 +1339,8 @@ def search(x: np.ndarray, time_s: float = 120.0, layouts=LAYOUTS, seed: int = 0,
     distance, terms, values, patch}], "evaluations"}."""
     a = analyze_note(x)
     t = prepare_target(x, a.decaying)
+    if "physical" in layouts and a.pitched and a.inharmonic < 0.4 and not a.decaying:
+        a.tube_tables = _tube_tables(x, a)
     vs = variants(a, tuple(layouts))
     if not vs:
         raise ValueError(f"none of the layouts {list(layouts)} fit this sound")
@@ -1234,7 +1354,7 @@ def search(x: np.ndarray, time_s: float = 120.0, layouts=LAYOUTS, seed: int = 0,
         for lay, var in vs:
             params, _ = BUILDERS[lay](a, var)
             u0 = [p.to_u(p.init) for p in params]
-            idx = [i for i, p in enumerate(params) if p.name in (BOW_SCAN if "friction" in var else SCAN[lay])]
+            idx = [i for i, p in enumerate(params) if p.name in (BOW_SCAN if "friction" in var else TUBE_SCAN if "tube" in var else SCAN[lay])]
             jobs.append((lay, var, u0))
             owners.append((lay, var))
             starts = [u0]
@@ -1292,18 +1412,29 @@ def search(x: np.ndarray, time_s: float = 120.0, layouts=LAYOUTS, seed: int = 0,
     ranked = sorted(states, key=lambda k: states[k].best[0])
     cands, seen = [], set()
     for k in ranked:
-        if k[0] in seen:
+        kind = k[0] + (":tube" if "tube" in k[1] else "")  # the best of each layout, a bow and a blown tube apart
+        if kind in seen:
             continue
-        seen.add(k[0])
+        seen.add(kind)
         params, build = BUILDERS[k[0]](a, k[1])
         v = {p.name: p.from_u(u) for p, u in zip(params, states[k].best[1])}
         patch = build(v)
         if "friction" in k[1]:
             patch = _bow_finish(patch, x, t, a)
-        d, terms = distance(t, _render(patch, a), parts=True)
-        cands.append({"layout": k[0], "variant": k[1], "distance": round(d, 4), "terms": terms,
+        elif "tube" in k[1]:
+            patch = _blown_finish(patch, x, t, a)
+        y = _render(patch, a)
+        d, terms = distance(t, y, parts=True)
+        terms["late"] = round(late(y, a.attack_s), 3)
+        d += terms["late"]
+        cands.append({"layout": k[0], "variant": k[1], "distance": round(d, 4), "terms": terms, "speaks_ms": round(speaks_ms(y)),
                       "values": {n: round(x, 5) for n, x in v.items()}, "patch": patch})
-    cands = sorted(cands, key=lambda c: c["distance"])[:keep]  # (a bow's curve can move it up)
+    cands = sorted(cands, key=lambda c: c["distance"])  # (a bow's curve can move it up)
+    for c in cands:
+        c["too_close_to_call"] = len(cands) > 1 and c["distance"] < CLOSE * cands[0]["distance"]
+    if len(cands) > 1 and not cands[1]["too_close_to_call"]:
+        cands[0]["too_close_to_call"] = False
+    cands = cands[:max(keep, min(MAX_CLOSE, sum(c["too_close_to_call"] for c in cands)))]
     return {"analysis": a, "candidates": cands, "evaluations": evals, "rounds": rounds,
             "variants": [f"{lay}/{var}" for lay, var in vs]}
 
@@ -1316,7 +1447,7 @@ def finish_patch(c: dict, a: Analysis, name: str) -> dict:
     p = dict(c["patch"])
     lay = c["layout"]
     mods = list(p.get("modulation", []))
-    bowed = "friction" in c["variant"]
+    bowed = "friction" in c["variant"] or "tube" in c["variant"]  # driven for as long as it's held
     # Brightness: the layout's tone control, moved +-; at 0.5 the fitted value
     if lay in ("subtractive", "noise", "wavetable"):
         f = dict(p["filters"][0])
@@ -1333,7 +1464,7 @@ def finish_patch(c: dict, a: Analysis, name: str) -> dict:
         b = p["oscillators"][0]["brightness"]
         amt = round(max(0.05, min(0.6, 2 * b, 2 * (1 - b))), 3)
         n = len(p["oscillators"]) if bowed else 1  # (a stereo bow is two strings)
-        p["oscillators"] = [{**o, "brightness": round(b - amt / 2, 4)} if i < n else o
+        p["oscillators"] = [{**o, "brightness": round(max(0.0, b - amt / 2), 4)} if i < n else o
                             for i, o in enumerate(p["oscillators"])]
         mods += [{"source": "macro1", "target": f"osc{i + 1}.brightness", "amount": amt} for i in range(n)]
     # Length: decay and release (physical: the ring time; a bow rings as long as it's held), +-1 octave
@@ -1401,11 +1532,16 @@ def match_file(path, at_s: float | None = None, time_s: float = 120.0, layouts=L
     for i, c in enumerate(r["candidates"]):
         p = finish_patch(c, a, f"{nm} ({c['layout']})" if i else nm)
         row = {"layout": c["layout"], "variant": c["variant"], "distance": c["distance"], "terms": c["terms"],
-               "patch": p}
+               "speaks_ms": c["speaks_ms"], "too_close_to_call": c["too_close_to_call"], "patch": p}
         if out_dir:
             y = np.asarray(_render(p, a))
             w = out_dir / f"match-{stem}-{i + 1}-{c['layout']}.wav"
             wavfile.write(w, SR, np.ascontiguousarray(y.T.astype(np.float32)))
             row["wav"] = str(w)
         res["candidates"].append(row)
+    close = sum(c["too_close_to_call"] for c in res["candidates"])
+    res["next"] = (f"The first {close} are too close for the score to call (it agrees with the user's ears ~70% of the time "
+                   f"at this distance): let them rank these blind (ab_test, target_wav as the reference) before "
+                   f"calling one the best." if close else
+                   "The first is clearly the closest by score. Still let the user hear it against target_wav.")
     return res

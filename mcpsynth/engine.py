@@ -1822,7 +1822,7 @@ def tube_wave(osc: PhysicalOsc, fq: list, br: list, ps: list, segs: list, ords, 
     else:
         target = [0.6 + 0.8 * h for h in hd]
     bp = _breath(n, segs, target, osc.breath_noise * {"reed": 0.2, "jet": 0.15, "lips": 0.1}[ex], ords, seed, oi,
-                 osc.tongue if ex == "lips" else 0.0)
+                 osc.tongue)
     buf = [0.0] * PHYS_BUF
     jbuf = [0.0] * 2048
     mask = PHYS_BUF - 1

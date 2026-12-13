@@ -465,10 +465,17 @@ def fit_blown(patch: dict, layers: dict[float, dict[int, np.ndarray]]) -> dict:
     out = json.loads(json.dumps(patch))
     for i in blown:
         out["oscillators"][i]["excitation"] = table
+    from .audiomatch import LATE_MS, speaks_ms
     for vel, notes in layers.items():
         after = _render(out, sorted(notes), vel, BLOWN_HOLD, BLOWN_STEP)
         for r in rows:
             if r["vel"] == vel:
                 f0 = 440 * 2 ** ((r["key"] - 69) / 12)
                 r["after"] = _bow_corr(_blown_note(notes[r["key"]], f0)[0], _blown_note(after[r["key"]], f0)[0])
-    return {"patch": out, "keys": rows, "notes": [f"excitation set on osc{i + 1}" for i in blown]}
+                r["speaks_ms"] = round(speaks_ms(after[r["key"]]))
+    said = [f"excitation set on osc{i + 1}" for i in blown]
+    slow = [r["key"] for r in rows if r["speaks_ms"] > 2 * LATE_MS]
+    if slow:
+        said.append(f"keys {sorted(set(slow))} take over {2 * LATE_MS:.0f} ms to sound after the key-down: they will "
+                    f"feel late to play (raise tongue, or hardness, and fit again)")
+    return {"patch": out, "keys": rows, "notes": said}
