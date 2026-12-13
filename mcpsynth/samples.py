@@ -181,36 +181,77 @@ def load(h: str) -> Wav:
     return _load(h, str(sample_dir()))
 
 
+PITCH_TOL = 0.015
+"""How far (a share of its frequency) a peak may sit from a harmonic and still belong to it."""
+
+
+def pitch_hz(mono: np.ndarray, sr: int) -> float | None:
+    """The pitch of one note (from its onset on), or None without a clear one: of the fundamentals its strongest
+    peaks could belong to, the one whose harmonics explain the most of the sound with the fewest gaps. A sound that
+    is no harmonic series (a bell, a bar) gives its lowest strong peak. Checked on recorded notes of known keys: a
+    harmonic product spectrum took a hammer's knock or an octave for the pitch in half of a grand's notes."""
+    from scipy import signal
+    n = len(mono)
+    if n < int(0.06 * sr):
+        return None
+    s = int(0.12 * sr)  # past the strike's knock, when enough of the note is left there
+    if n - s > int(0.25 * sr) and np.mean(mono[s:] ** 2) > 1e-4 * np.mean(mono ** 2):
+        mono = mono[s:]
+    win = min(len(mono), int(0.4 * sr))  # short frames, averaged: vibrato doesn't split the peaks
+    w = np.hanning(win)
+    nf = 1 << 16
+    P = np.sqrt(np.mean([np.abs(np.fft.rfft(mono[i:i + win] * w, nf)) ** 2
+                         for i in range(0, len(mono) - win + 1, max(1, win // 2))], axis=0))
+    h1 = sr / nf
+    lo, hi, near = int(25 / h1), int(min(10000, 0.45 * sr) / h1), int(100 / h1)
+    floor = float(np.median(P[lo:int(4200 / h1)]))
+    pk, _ = signal.find_peaks(P[lo:hi], height=max(P[lo:hi].max() * 0.003, 8 * floor),
+                              distance=max(1, int(2 * sr / win / h1)))
+    # clear of what's around them (a knock is a hump of noise)
+    pk = np.array([q for q in pk + lo if P[q] > 6 * np.median(P[max(lo // 2, q - near):q + near])], int)
+    if not len(pk):
+        return None
+    pk = pk[np.argsort(-P[pk])][:40]
+    f, a = pk * h1, (P[pk] / P[pk].max()) ** 0.75
+    best, f0, fit = -1.0, 0.0, 0.0
+    for c in {float(q / m) for q in f[:10] for m in range(1, 11)}:
+        if not 25 <= c <= 4500:
+            continue
+        k = np.maximum(1, np.round(f / c))
+        r = f / (k * c) - 1
+        ok = np.abs(r) < PITCH_TOL + np.where(r > 0, 0.0004 * k * k, 0)  # (a stiff string's upper partials are sharp)
+        wk = np.clip(1 - 4 * PITCH_TOL * k, 0, 1)  # high harmonics lie so close that any peak meets one
+        seen = float((a * wk).sum())
+        hs = {int(h) for h in k[ok & (wk > 0)] if h <= 8}
+        if not hs or seen <= 0:
+            continue
+        e = float((a * ok * wk).sum()) / seen * min(1.0, seen / float(a.sum()) / 0.3)
+        score = e * (0.3 + 0.7 * len(hs) / max(hs))
+        if score > best:
+            best, f0, fit = score, c, e
+    h = 1
+    if fit < 0.45 or best < 0.6:  # (or a series that's mostly gaps)
+        f0 = float(f[a > 0.18].min())  # within 20 dB of the strongest
+    else:  # read it off the lowest harmonic that's strong
+        h = next((h for h in range(1, 9) if (a * (np.abs(f / (h * f0) - 1) < PITCH_TOL)).max() > 0.2), 1)
+    nf = 1 << 18
+    sp = np.abs(np.fft.rfft(mono * np.hanning(len(mono)), nf))
+    i0, i1 = int(f0 * h * (1 - PITCH_TOL) * nf / sr), int(f0 * h * (1 + PITCH_TOL) * nf / sr) + 2
+    k = i0 + int(np.argmax(sp[i0:i1]))
+    y0, y1, y2 = np.log(sp[k - 1:k + 2] + 1e-12)
+    d = y0 - 2 * y1 + y2
+    return float((k + (0.5 * (y0 - y2) / d if d else 0.0)) * sr / nf / h)
+
+
 def estimate_root(w: Wav) -> float | None:
-    """A rough guess at the sample's pitch as a MIDI note (fractional), by harmonic product spectrum over its first
-    half second after the attack; None when it has no clear pitch (drums, noise). Very low or very inharmonic
-    notes (a piano's bottom octave) can come out a harmonic off: file names usually say the note."""
+    """The sample's pitch as a MIDI note (fractional), from its first second; None when it has no clear pitch
+    (drums, noise). File names usually say the note: trust them over this."""
     x = w.data.mean(axis=0).astype(np.float64)
     a = int(np.argmax(np.abs(x) > 0.1 * (np.abs(x).max() + 1e-12)))
-    seg = x[a + int(0.03 * w.sr):a + int(0.53 * w.sr)]
-    if len(seg) < int(0.1 * w.sr):
+    if len(x) - a < int(0.1 * w.sr):
         return None
-    nfft = 1 << 18
-    sp = np.abs(np.fft.rfft(seg * np.hanning(len(seg)), nfft))
-    fr = np.fft.rfftfreq(nfft, 1 / w.sr)
-    lo, hi = np.searchsorted(fr, 25.0), np.searchsorted(fr, 4200.0)
-    hps = np.log(sp[lo:hi] + 1e-12).copy()
-    for h in (2, 3, 4):
-        idx = np.arange(lo, hi) * h
-        hps += np.log(np.where(idx < len(sp), sp[np.minimum(idx, len(sp) - 1)], 1e-12) + 1e-12)
-    k = lo + int(np.argmax(hps))
-    # a subharmonic with almost nothing at it: the pitch is an octave up
-    band = lambda c: sp[max(c - 3, 0):c + 4].max()  # noqa: E731
-    while 2 * k < hi and band(k) < 0.1 * band(2 * k):
-        k = 2 * k - 3 + int(np.argmax(sp[2 * k - 3:2 * k + 4]))
-    peak = sp[k]
-    if peak < 8 * np.median(sp[lo:hi]):
-        return None
-    # parabolic refinement on the magnitude peak
-    y0, y1, y2 = np.log(sp[k - 1:k + 2] + 1e-12)
-    dk = 0.5 * (y0 - y2) / (y0 - 2 * y1 + y2) if y0 - 2 * y1 + y2 != 0 else 0.0
-    f0 = (k + dk) * w.sr / nfft
-    return round(float(69 + 12 * np.log2(f0 / 440.0)), 2)
+    f0 = pitch_hz(x[a:a + w.sr], w.sr)
+    return round(float(69 + 12 * np.log2(f0 / 440.0)), 2) if f0 else None
 
 
 def store_zones(zones: list[dict]) -> str:

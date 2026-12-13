@@ -25,6 +25,9 @@ SR = A.SR
 HOP = 240
 SLACK_S = 0.6
 """How far a note may sit from its place in the recording."""
+BALANCE = 0.1
+"""Score per dB of note balance in `with balance`: the weight that agreed best on these rounds. match_audio hears one
+note, so it has no balance to score."""
 REAL = ("real", "recorded", "rebuil", "original", "salamander grand", "the recording", "sample")
 
 
@@ -100,6 +103,7 @@ def one(rd):
         terms = {k: float(np.mean([q.get(k, 0.0) for q in rows])) for k in
                  ("score", "spectrum", "envelope", "timbre", "stretch", "decay")}
         terms["balance"] = float(np.mean(np.abs(np.array(bal) - np.mean(bal))))
+        terms["with balance"] = terms["score"] + BALANCE * terms["balance"]
         terms["whole clip"] = float(A.distance(whole, x))
         ex.append({"id": e["id"], "label": e["label"], "tier": tier[e["id"]],
                    "real": e["label"].lower().startswith(REAL), **terms})
@@ -151,7 +155,7 @@ def main():
         res = list(ex.map(one, use))
     if a.json:
         Path(a.json).write_text(json.dumps(res, indent=1))
-    keys = ["score", "whole clip", "spectrum", "envelope", "timbre", "stretch", "decay", "balance"]
+    keys = ["score", "with balance", "whole clip", "spectrum", "envelope", "timbre", "stretch", "decay", "balance"]
     for title, real in (("synth against synth", False), ("with the recording in the pair", True)):
         print(f"\n{title}: agreement with the user (90% range), 50% = coin flip")
         for kind in ("all", "piano", "violin"):

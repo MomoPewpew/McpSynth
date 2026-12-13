@@ -458,7 +458,7 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
       flaws come from its pattern (levels per partial, per key, per channel), not from a broadband EQ or envelope.
       When a sound "isn't right" and the knobs tie, rebuild the reference and transplant before adding features.
 
-44. **A matched arco violin (done, unreleased, 2026-12-13):** the friction bow fitted to a recorded solo violin
+44. **A matched arco violin (done, v0.29.0, 2026-12-13):** the friction bow fitted to a recorded solo violin
     (VSCO-2-CE, Arco Vib, CC0: 15 keys G3-C7, two dynamics). Eleven blind rounds; on a melody the Matched Violin
     ranked A, the library Violin B (nothing reached S). The method of 43; scripts tools/diagnose/violin*.py.
     - **Causes:**
@@ -480,6 +480,19 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
       filtering a note from its first sample without padding made an onset glitch that cost a tier.
     - **Open:** what separates A from S. Not tried: the recorded soft layer (only f is fitted; velocity changes
       loudness alone), the vibrato's growing depth (10 to 19 cents SD from E4 to C6, the preset a fixed 10).
+
+45. **Does the match score agree with the ear? (done, unreleased, 2026-12-13):** `tools/eartest.py` replays the saved
+    blind rounds against `audiomatch.distance`. Between synth versions it agreed on 74% of the piano pairs and 47% of
+    the violin's (a coin flip). The cause was the pitch: `_f0` (a harmonic product spectrum) took the hammer's knock
+    or an octave for the note in 47 of 90 Salamander samples and read a violin's G3 as G4; at a wrong pitch the
+    stretch term reads hundreds of cents and drowns the rest. `samples.pitch_hz` replaces it (the fundamental whose
+    harmonics explain the most peaks with the fewest gaps): 1 of 90 and 0 of 30 wrong (`tools/pitchbench.py`, against
+    the sample store's known keys). The stretch term grows as a logarithm past 1. Now 74% piano, 58% violin; with
+    0.1 per dB of note balance 72% and 68% (replay only: `match_audio` hears one note). Skipping the stretch on held
+    notes didn't help. Tuned on half the rounds and checked on the others, gains ran from -1 to +10 points. A fresh
+    blind round, predicted beforehand (8 violins, a new tune): 17 of 17 pairs, the old score 12 of 17. One round, with
+    small margins between A and B. In that round each of bow_noise 0.3, level falling 6 dB with the key, a -8 dB
+    high shelf, wide vibrato and no vibrato ranked A, above the unchanged Matched Violin (B): leads for the violin.
 
 ## Next (todo)
 

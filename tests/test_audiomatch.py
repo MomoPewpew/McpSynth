@@ -128,3 +128,19 @@ def test_flat_partials_read_as_no_stretch():
     t = np.arange(48000) / 48000
     x = sum(np.sin(2 * np.pi * k * 200 * 0.9955 * t) for k in (5, 6))
     assert audiomatch._stretch(x, 200.0, 0) == 0.0
+
+
+def test_pitch_is_the_note_not_the_knock_or_an_octave():
+    from mcpsynth.samples import pitch_hz
+    t = np.arange(SR) / SR
+    rng = np.random.default_rng(0)
+    knock = np.convolve(rng.standard_normal(SR), np.hanning(400), "same") / 10 * np.exp(-t / 0.05)
+    high = np.sin(2 * np.pi * 1244.5 * t) * np.exp(-t / 0.4) * 0.3 + knock  # a hammer's low thump under a high note
+    assert abs(pitch_hz(high, SR) - 1244.5) < 3
+    weak = sum((0.02 if k == 1 else 1 / k) * np.sin(2 * np.pi * k * 65.4 * np.sqrt(1 + 1e-4 * k * k) * t)
+               for k in range(1, 16))  # a low string: next to nothing at the fundamental, sharp upper partials
+    assert abs(pitch_hz(weak, SR) - 65.4) < 0.5
+    ph = 2 * np.pi * np.cumsum(196 * 2 ** (0.25 / 12 * np.sin(2 * np.pi * 5 * t))) / SR
+    vib = sum(a * np.sin(k * ph) for k, a in ((1, 0.06), (2, 0.4), (3, 1.0), (4, 0.3), (5, 0.5), (6, 0.6)))
+    assert abs(pitch_hz(vib, SR) - 196) < 2  # a violin's G3
+    assert pitch_hz(rng.standard_normal(SR), SR) is None

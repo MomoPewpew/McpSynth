@@ -150,38 +150,8 @@ def pick_note(x: np.ndarray, at_s: float | None = None) -> tuple[np.ndarray, dic
 # ---------------------------------------------------------------- analysis
 
 def _f0(mono: np.ndarray) -> float | None:
-    """Harmonic product spectrum with an octave check (as samples.estimate_root); None when there's no clear pitch."""
-    if len(mono) < int(0.06 * SR):
-        return None
-    nfft = 1 << 18
-    sp = np.abs(np.fft.rfft(mono * np.hanning(len(mono)), nfft))
-    fr = np.fft.rfftfreq(nfft, 1 / SR)
-    lo, hi = np.searchsorted(fr, 25.0), np.searchsorted(fr, 4200.0)
-    hps = np.log(sp[lo:hi] + 1e-12).copy()
-    for h in (2, 3, 4):
-        idx = np.arange(lo, hi) * h
-        hps += np.log(np.where(idx < len(sp), sp[np.minimum(idx, len(sp) - 1)], 1e-12) + 1e-12)
-    k = lo + int(np.argmax(hps))
-    band = lambda c: sp[max(c - 3, 0):c + 4].max()  # noqa: E731
-    while 2 * k < hi and band(k) < 0.1 * band(2 * k):
-        k = 2 * k - 3 + int(np.argmax(sp[2 * k - 3:2 * k + 4]))
-    if sp[k] < 8 * np.median(sp[lo:hi]):
-        # no harmonic series (a bell, a bar): the lowest strong peak is the note heard
-        pk, _ = signal.find_peaks(sp[lo:hi], height=sp[lo:hi].max() * 0.1, distance=8)
-        if not len(pk) or sp[lo + pk[0]] < 8 * np.median(sp[lo:hi]):
-            return None
-        k = lo + int(pk[0])
-    # a strong, narrow peak below it is the note heard (a struck glass or bar: its partials aren't a series)
-    seg = sp[lo:k - max(3, k // 20)]
-    if len(seg) > 8:
-        floor = np.median(sp[lo:hi])
-        pk, _ = signal.find_peaks(seg, height=max(sp[k] * 0.1, 30 * floor), prominence=seg.max() * 0.5, distance=8)
-        pk = [q for q in pk if fr[lo + q] > 40]
-        if pk:
-            k = lo + int(pk[0])
-    y0, y1, y2 = np.log(sp[k - 1:k + 2] + 1e-12)
-    dk = 0.5 * (y0 - y2) / (y0 - 2 * y1 + y2) if y0 - 2 * y1 + y2 != 0 else 0.0
-    return float((k + dk) * SR / nfft)
+    from .samples import pitch_hz
+    return pitch_hz(mono, SR)
 
 
 def _harmonics(mono: np.ndarray, f0: float, at: int, K: int, B: float = 0.0) -> np.ndarray:
@@ -283,6 +253,8 @@ def _modulation(mono: np.ndarray, f0: float, pitched: bool) -> tuple[float, floa
     def level(f):
         m = (F > f - 0.3 * fm) & (F < f + 0.3 * fm)
         return float(P[m].max()) if m.any() else 0.0
+    m = np.abs(F - f0) < 0.75 * fm  # between two strings the pitch reads as their middle: start from one of them
+    f0 = float(F[m][np.argmax(P[m])]) if m.any() else f0
     c, lo, hi = level(f0), level(f0 - fm), level(f0 + fm)
     if lo > 0.03 * c and hi > 0.03 * c and min(lo, hi) > 0.3 * max(lo, hi):
         return fm, float(depth), 0.0
@@ -646,6 +618,7 @@ def distance(t: Target, audio: np.ndarray, parts: bool = False):
     if t.f0:
         cents, slopes = _partials(y, t.f0) if t.slopes is not None else (_partials_stretch(y, t.f0), None)
         st = max(0.0, abs(cents - t.stretch_c) - STRETCH_DEADBAND) / STRETCH_CENTS
+        st = st if st < 1 else 1 + math.log(st)  # a misread (a vibrato's wide peaks) mustn't outweigh all the rest
         total += st
         out["stretch"] = round(st, 3)
         if t.slopes is not None and slopes is not None:
