@@ -219,7 +219,7 @@ def _stretch(mono: np.ndarray, f0: float, at: int) -> float:
     floor = S.max() * 10 ** (-60 / 20)
     Bs = []
     for k in range(5, 60):
-        B0 = float(np.median(Bs)) if len(Bs) >= 2 else 0.0
+        B0 = max(0.0, float(np.median(Bs))) if len(Bs) >= 2 else 0.0  # (peaks a little flat: no stretch)
         fp = k * f0 * math.sqrt(1 + B0 * k * k)
         lo, hi = (k * f0 * 0.995, k * f0 * 1.12) if len(Bs) < 2 else (fp * 0.985, fp * 1.015)
         if hi > 0.45 * SR:

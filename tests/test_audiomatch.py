@@ -120,3 +120,11 @@ def test_round_trip_recovers_a_subtractive_patch(tmp_path):
     note = am.pick_note(am.load_audio(path))[0]
     y = am._render(best["patch"], am.analyze_note(note))
     assert am.distance(am.prepare_target(note), y) < best["distance"] + 0.1
+
+
+def test_flat_partials_read_as_no_stretch():
+    # only two low partials, a little flat: following them up to the 59th once took a negative number's square root
+    from mcpsynth import audiomatch
+    t = np.arange(48000) / 48000
+    x = sum(np.sin(2 * np.pi * k * 200 * 0.9955 * t) for k in (5, 6))
+    assert audiomatch._stretch(x, 200.0, 0) == 0.0
