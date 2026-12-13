@@ -1,7 +1,7 @@
 """By-ear A/B rounds: a local web page where the user ranks rendered examples in tiers.
 
 open_round copies the examples (and any reference recordings) into renders/ab/<round>/ at matched loudness, writes
-the page and serves it from a small HTTP server on 127.0.0.1 inside this process. The page posts the tiers back
+the page and serves it from a small HTTP server on 127.0.0.1 (abserver, its own process). The page posts the tiers back
 to <round>/result.json; results() reads them, waiting for them if asked, and maps the blind letters back to the
 examples."""
 from __future__ import annotations
@@ -9,15 +9,19 @@ from __future__ import annotations
 import json
 import random
 import secrets
+import shutil
+import subprocess
+import sys
 import threading
 import time
+import urllib.request
 import webbrowser
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import numpy as np
 from scipy.io import wavfile
 
+from . import abserver
 from .analysis import loudness_lufs
 
 TARGET_LUFS = -23.0
@@ -59,48 +63,60 @@ def _matched(items: list[tuple[str, Path]]) -> None:
         wavfile.write(dst, sr, np.ascontiguousarray((y * g).T.astype(np.float32)))
 
 
-class _Handler(SimpleHTTPRequestHandler):
-    def log_message(self, *a):  # stdio is the MCP channel: keep quiet
-        pass
+def _ping(url: str) -> str | None:
+    try:
+        with urllib.request.urlopen(url + "/ping", timeout=2) as r:
+            return json.loads(r.read()).get("mcpsynth_ab")
+    except (OSError, ValueError, AttributeError):
+        return None
 
-    def end_headers(self):
-        self.send_header("Cache-Control", "no-store")
-        super().end_headers()
 
-    def do_POST(self):
-        parts = self.path.strip("/").split("/")
-        rd = Path(self.directory) / parts[0] if len(parts) == 2 and parts[1] == "submit" else None
-        if rd is None or not (rd / "round.json").is_file() or "/" in parts[0] or parts[0].startswith("."):
-            self.send_error(404)
-            return
+def _detached(base: Path) -> str | None:
+    """The page server as its own process on abserver.PORT (started if it isn't up), or None if that fails. With
+    systemd it runs as a user service: a host that stops the session's whole process group can't take it along."""
+    url = f"http://127.0.0.1:{abserver.PORT}"
+    here = _ping(url)
+    if here is not None:
+        return url if here == str(base) else None
+    cmd = [sys.executable, "-m", "mcpsynth.abserver", str(base), str(abserver.PORT)]
+    cwd = str(Path(__file__).resolve().parent.parent)
+    quiet = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    started = False
+    if shutil.which("systemd-run"):
         try:
-            n = int(self.headers.get("Content-Length", 0))
-            body = json.loads(self.rfile.read(min(n, 1 << 20)))
-            assert isinstance(body, dict) and isinstance(body.get("tiers"), dict)
-        except (ValueError, AssertionError):
-            self.send_error(400)
-            return
-        prev = rd / "result.json"
-        body["submission"] = json.loads(prev.read_text()).get("submission", 0) + 1 if prev.is_file() else 1
-        body["submitted_at"] = time.time()
-        tmp = rd / "result.json.tmp"
-        tmp.write_text(json.dumps(body, indent=1))
-        tmp.replace(prev)
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.end_headers()
-        self.wfile.write(json.dumps({"ok": True, "submission": body["submission"]}).encode())
+            started = subprocess.run(["systemd-run", "--user", "--collect", "--quiet", f"--working-directory={cwd}",
+                                      *cmd], timeout=10, **quiet).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    if not started:
+        try:
+            subprocess.Popen(cmd, cwd=cwd, start_new_session=True, **quiet)
+        except OSError:
+            return None
+    end = time.monotonic() + 20
+    while time.monotonic() < end:
+        if _ping(url) == str(base):
+            return url
+        time.sleep(0.2)
+    return None
 
 
 def serve() -> str:
-    """Start (once per process) the page server on 127.0.0.1; returns its base URL."""
+    """The page server's base URL: its own process for the usual renders folder, so the page outlives this session;
+    inside this process for any other folder, or when that can't start."""
+    from . import studio
+
     with _lock:
         base = root()
+        base.mkdir(parents=True, exist_ok=True)
+        if base == studio.HOME / "renders" / "ab":
+            url = _detached(base)
+            if url:
+                return url
         if _server.get("dir") != base:
             if _server.get("httpd"):
                 _server["httpd"].shutdown()
-            base.mkdir(parents=True, exist_ok=True)
-            httpd = ThreadingHTTPServer(("127.0.0.1", 0), lambda *a, **k: _Handler(*a, directory=str(base), **k))
+            httpd = abserver.make(base)
             threading.Thread(target=httpd.serve_forever, daemon=True).start()
             _server.update(httpd=httpd, dir=base, url=f"http://127.0.0.1:{httpd.server_address[1]}")
         return _server["url"]
