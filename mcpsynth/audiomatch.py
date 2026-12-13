@@ -176,10 +176,54 @@ def _harmonics(mono: np.ndarray, f0: float, at: int, K: int, B: float = 0.0) -> 
     return out
 
 
+STRETCH_B = np.concatenate([[0.0], np.geomspace(2e-5, 6e-3, 115)])
+"""Stiffnesses tried (the last: the 12th partial ~470 cents sharp, a piano's top octave)."""
+STRETCH_TELL = 0.004
+"""Partials a stiffness moves by more than this share of their frequency show whether it's there."""
+STRETCH_GAIN = 6.0
+"""How much more sound (dB, mean) those must find where it puts them than on the plain series. Set on recorded notes
+(tools/pitchbench.py): 1 false reading in 108 held ones, a grand's curve kept from C1 to A6."""
+
+
 def _stretch(mono: np.ndarray, f0: float, at: int) -> float:
-    """B of f_k = k f0 sqrt(1 + B k^2), from the upper partials' peaks in ~0.5 s after the strike (0 when they
-    sit on the series). Partials are followed upward: each is looked for where the B so far puts it, so a very
-    stiff string (a piano's top octave) is read as well as a nearly harmonic one."""
+    """B of f_k = k f0 sqrt(1 + B k^2), from ~0.5 s after the strike: the B whose whole series lies on the most
+    sound. 0 unless it beats the plain series clearly without losing a partial that lies on it.
+    (Following the peaks one by one read hundreds of cents into a violin's vibrato.)"""
+    seg = mono[at:at + int(0.5 * SR)]
+    if len(seg) < int(0.2 * SR):
+        return 0.0
+    n = 1 << int(math.ceil(math.log2(len(seg) * 4)))
+    S = 20 * np.log10(np.abs(np.fft.rfft(seg * np.hanning(len(seg)), n)) + 1e-12)
+    floor = S.max() - 70
+    S = np.maximum(S, floor)
+    k = np.arange(1, 25)
+    k = k[k * f0 < 0.4 * SR]
+    if len(k) < 4:
+        return 0.0
+    near_f0 = f0 * 2 ** (np.arange(-20, 21, 4) / 1200)  # the pitch is a few cents out
+    f = near_f0[:, None, None] * k * np.sqrt(1 + STRETCH_B[:, None] * k * k)
+    L = np.full(f.shape, floor)
+    for q in (0.996, 0.998, 1.0, 1.002, 1.004):
+        L = np.maximum(L, S[np.minimum((f * q * n / SR + 0.5).astype(int), len(S) - 1)])
+    L[f > 0.45 * SR] = floor
+    fit = L.mean(axis=2)
+    i, j = np.unravel_index(int(np.argmax(fit)), fit.shape)
+    if j == 0:
+        return 0.0
+    on, plain = L[i, j], L[int(np.argmax(fit[:, 0])), 0]
+    heard = (on > floor + 3) | (plain > floor + 3)
+    gain = on - plain
+    up = np.sqrt(1 + STRETCH_B[j] * k * k) - 1
+    own = k * up < 0.5  # higher up, the plain series can meet a neighbour
+    tell = own & heard & (up > STRETCH_TELL)  # the partials it moves
+    ok = tell.sum() >= 3 and gain[tell].mean() > STRETCH_GAIN and gain[own].min() > -12
+    return float(STRETCH_B[j]) if ok else 0.0
+
+
+def follow_stretch(mono: np.ndarray, f0: float, at: int) -> float:
+    """B as _stretch, for a struck or plucked string at a known pitch: its upper partials' peaks followed upward, each
+    looked for where the B so far puts it. Reads a lightly stiff, dull string that _stretch calls plain, but takes a
+    vibrato's wide peaks for stretch: only for strings left to ring (match_key_tracking)."""
     seg = mono[at:at + int(0.5 * SR)]
     if len(seg) < int(0.2 * SR):
         return 0.0

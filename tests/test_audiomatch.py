@@ -122,12 +122,16 @@ def test_round_trip_recovers_a_subtractive_patch(tmp_path):
     assert am.distance(am.prepare_target(note), y) < best["distance"] + 0.1
 
 
-def test_flat_partials_read_as_no_stretch():
-    # only two low partials, a little flat: following them up to the 59th once took a negative number's square root
-    from mcpsynth import audiomatch
-    t = np.arange(48000) / 48000
-    x = sum(np.sin(2 * np.pi * k * 200 * 0.9955 * t) for k in (5, 6))
-    assert audiomatch._stretch(x, 200.0, 0) == 0.0
+def test_stretch_is_a_stiff_strings_not_a_vibratos():
+    t = np.arange(SR) / SR
+    for B in (0.0, 1e-4, 1e-3):
+        x = sum(np.sin(2 * np.pi * 220 * k * np.sqrt(1 + B * k * k) * t) / k for k in range(1, 20))
+        assert abs(am._stretch(x, 220.0, 0) - B) <= 0.06 * B
+    for f0, depth in ((330, 0.2), (660, 0.3), (880, 0.4)):  # semitones
+        ph = 2 * np.pi * np.cumsum(f0 * 2 ** (depth / 12 * np.sin(2 * np.pi * 5 * t))) / SR
+        assert am._stretch(sum(np.sin(k * ph) / k for k in range(1, 16)), f0, 0) == 0.0
+    flat = sum(np.sin(2 * np.pi * k * 200 * 0.9955 * t) for k in (5, 6))  # once a negative number's square root
+    assert am._stretch(flat, 200.0, 0) == am.follow_stretch(flat, 200.0, 0) == 0.0
 
 
 def test_pitch_is_the_note_not_the_knock_or_an_octave():

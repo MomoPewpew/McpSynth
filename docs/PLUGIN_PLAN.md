@@ -482,17 +482,24 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
       loudness alone), the vibrato's growing depth (10 to 19 cents SD from E4 to C6, the preset a fixed 10).
 
 45. **Does the match score agree with the ear? (done, unreleased, 2026-12-13):** `tools/eartest.py` replays the saved
-    blind rounds against `audiomatch.distance`. Between synth versions it agreed on 74% of the piano pairs and 47% of
-    the violin's (a coin flip). The cause was the pitch: `_f0` (a harmonic product spectrum) took the hammer's knock
-    or an octave for the note in 47 of 90 Salamander samples and read a violin's G3 as G4; at a wrong pitch the
-    stretch term reads hundreds of cents and drowns the rest. `samples.pitch_hz` replaces it (the fundamental whose
-    harmonics explain the most peaks with the fewest gaps): 1 of 90 and 0 of 30 wrong (`tools/pitchbench.py`, against
-    the sample store's known keys). The stretch term grows as a logarithm past 1. Now 74% piano, 58% violin; with
-    0.1 per dB of note balance 72% and 68% (replay only: `match_audio` hears one note). Skipping the stretch on held
-    notes didn't help. Tuned on half the rounds and checked on the others, gains ran from -1 to +10 points. A fresh
-    blind round, predicted beforehand (8 violins, a new tune): 17 of 17 pairs, the old score 12 of 17. One round, with
-    small margins between A and B. In that round each of bow_noise 0.3, level falling 6 dB with the key, a -8 dB
-    high shelf, wide vibrato and no vibrato ranked A, above the unchanged Matched Violin (B): leads for the violin.
+    blind rounds against `audiomatch.distance` and counts the pairs of synth versions put in the user's order. At
+    first: piano 74%, violin 47% (a coin flip). Two misreadings were behind it, both checked since against the sample
+    store's known keys (`tools/pitchbench.py`):
+    - **Pitch:** `_f0` (a harmonic product spectrum) took the hammer's knock or an octave for the note in 47 of 90
+      Salamander samples, and a violin's G3 for G4. `samples.pitch_hz` (the fundamental whose harmonics explain the
+      most peaks with the fewest gaps): 1 of 90 and 0 of 30 wrong.
+    - **Stretch:** following the peaks one by one read 200-600 cents into vibrato notes, and drowned the other terms.
+      `_stretch` now fits the whole series at once: held notes read 0 (1 of 108 didn't), the grand's curve stays.
+      `follow_stretch` (the old one) stays for `match_key_tracking`: it reads lighter stiffness in dull strings. The
+      term also grows as a logarithm past 1.
+    - **Now:** piano 76%, violin 65%; with 0.1 per dB of note balance 78% and 70% (replay only: `match_audio` hears
+      one note). The 90% ranges are still ~20 points wide. Skipping the stretch on held notes didn't help.
+    - **Predictions are weaker than the replay looks:** with only the pitch fixed, the score predicted a fresh round
+      17 of 17 and the next one 0 of 9. With both fixes those two read 14 of 17 and 5 of 9, but the second fix was made
+      knowing them. Use the score to pick candidates, never instead of a blind round.
+    - **The violin:** in two blind rounds on new tunes every version with some bow_noise (0.15-0.3) ranked A and the
+      Matched Violin as released B; 0.15 with a -4 dB high shelf and -3 dB per octave up the keyboard became the
+      preset. The shelf and key route alone ranked B. 0.4 had been heard as hiss (44).
 
 ## Next (todo)
 

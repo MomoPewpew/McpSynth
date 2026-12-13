@@ -36,7 +36,7 @@ def features(x: np.ndarray, key: int) -> np.ndarray:
     s0 = max(0, ns[0]["start"] - int(am.PREROLL_S * SR)) if ns else 0
     mono = x[:, s0:s0 + int(am.MAX_NOTE_S * SR)].mean(0)
     on = int(np.argmax(np.abs(mono) > 0.1 * np.abs(mono).max()))
-    B = am._stretch(mono, 440.0 * 2 ** ((key - 69) / 12), on + int(0.01 * SR))
+    B = am.follow_stretch(mono, 440.0 * 2 ** ((key - 69) / 12), on + int(0.01 * SR))
     return np.array([level, bright, decay, math.log2(max(B, STRETCH_FLOOR))])
 
 
