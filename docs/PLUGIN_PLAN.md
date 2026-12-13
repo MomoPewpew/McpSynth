@@ -501,6 +501,29 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
       Matched Violin as released B; 0.15 with a -4 dB high shelf and -3 dB per octave up the keyboard became the
       preset. The shelf and key route alone ranked B. 0.4 had been heard as hiss (44).
 
+46. **Matching held notes (done, unreleased, 2026-12-13):** `match_audio` had no bow, and it misheard held notes
+    before any layout was tried. Checked on the stored violin (15 keys) and grand (30):
+    - **Notes cut up:** a vibrato's swells read as new onsets: 3-15 "notes" per held violin note, now 1 (13 of 15
+      keys). `note_starts` keeps an onset only when the pitch changes, the level passes the loudest of the 0.25 s
+      before by 3 dB, or there was a 12 dB gap.
+    - **Analysis:** the note was measured from its loudest moment (up to 3 s in), so vibrato was missed and 5 keys
+      read as decaying; it now starts at the plateau. Held or struck: 14 of 15 violin notes held, 30 of 30 piano
+      notes decaying. Noise share 0.9-1.0 -> ~0 (the floor window was narrower than a vibrato-smeared partial).
+      `pitch_hz` reads the middle of the swing (it read an edge, 22 cents sharp).
+    - **The bow:** `physical` races `string:friction:{violin,cello,none}` for held notes, its tone curve
+      (`excitation.fit`) made before the search (fitted only afterwards it was never closer) and again at the end,
+      a string per side in stereo. Blind (A4, G5, C6): A = the Violin - Vibrato
+      preset and the wavetable, B = the bow, C = FM, D = the saw; nothing S. So from one note the wavetable is the
+      closer copy; the bow is the one to build on with more notes (the preset is a bow with a curve per key).
+    - **A dip:** that wavetable had "a weird dip in the attack, but very good tone": the search had followed the first
+      vibrato dip with a 10 ms decay. A held note with a soft attack now decays over 0.4 s or more.
+    - **Steady noise: the score is wrong.** It puts the wavetable with lasting noise at 1.3-1.8 and without at 2.2-3.0
+      (G5, C6); blind, the same patch ranked B with the noise off and C with it (A: the Violin - Vibrato preset). So a
+      held note's noise layer lasts only when the recording is audibly noisy (`NOISY`), else it stays under -30 dB at the attack. The dip's fix tied with
+      the old wavetable (both B).
+    - **`match_harmonics`:** held notes are compared over 0.15-1 s without a strike (a pad's filter at 1800 Hz comes
+      back as 1799); a bow layer is refused with a pointer to `match_excitation`.
+
 ## Next (todo)
 
 - The Matched Violin in a DAW. Last DAW test (2026-12-10, Ardour, v0.28.0's Matched Salamander Piano): "the best modelled piano

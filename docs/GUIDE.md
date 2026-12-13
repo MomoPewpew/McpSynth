@@ -49,7 +49,9 @@ When the user wants "this sound" from an audio file, run `match_audio(path)` rat
   - `wavetable`: a table made from the recording's own harmonics at moments from the attack on, swept by an
     envelope. Often the closest for harmonic sounds.
   - `fm`: two operators with an index envelope, ratios suggested by the partials.
-  - `physical`: strings, and modal bars, bells and plates.
+  - `physical`: strings, and modal bars, bells and plates; for a held note a real bow on a string, with a tone
+    curve over its harmonics taken from the recording (a string per side when it's stereo) and Brightness and
+    Vibrato macros. With the instrument's other notes at hand, follow with `match_excitation`.
   - `noise`: filtered noise, for unpitched sounds.
 - **Pulsing:** a steady pulse in the level is measured, not searched. Copies of the note just above and below
   it mean tremolo (a vibraphone's fans), which every candidate gets as an LFO on `amp.level`; one extra note
@@ -79,6 +81,9 @@ tone so far"; in a second run the user heard a lower-scoring candidate as equal 
 worse. What it can't copy: a real instrument's note-to-note differences in harmonic balance (6-10 dB per key on
 the piano). A noise "knock" layer for the piano was tried and failed by ear (unfiltered: a hi-hat; lowpassed at
 the measured level: inaudible).
+Held notes (a pad, an organ, winds) are compared over 0.15-1 s instead, without a strike (the report says
+`held`). A bow layer (exciter `friction`) is refused: no setting of it makes a violin's harmonics; its tone curve
+per key (`match_excitation`) does.
 
 ### Reverb from recordings (`match_reverb`)
 

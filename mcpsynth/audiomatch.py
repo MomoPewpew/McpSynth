@@ -25,7 +25,7 @@ from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
-from scipy import signal
+from scipy import ndimage, signal
 
 from . import engine
 from .schema import Note, Patch
@@ -87,6 +87,36 @@ def onsets(mono: np.ndarray) -> list[int]:
     return sorted(set(out))
 
 
+RESTRIKE_DB = 3.0
+"""Louder by this than the loudest of the 0.25 s before (a vibrato's period and more): a new stroke."""
+GAP_DB = 12.0
+"""Or a dip this deep between them (a vibrato's own swing on a violin: up to 9 dB)."""
+
+
+def note_starts(mono: np.ndarray) -> list[int]:
+    """onsets, less those inside a held note: the same pitch on both sides and no jump in level (a violin's vibrato
+    and swells read as 3-15 onsets a note), or the same note's own attack, right after its first sound."""
+    from .samples import pitch_hz
+    on = onsets(mono)
+    lv = _frames_db(mono)
+    out = on[:1]
+    for i, s in enumerate(on[1:], 1):
+        end = on[i + 1] if i + 1 < len(on) else len(mono)
+        f = s // HOP
+        before, after = lv[max(out[-1] // HOP, f - 25):max(1, f)], lv[f:f + 10]
+        attack = s - out[-1] < int(0.12 * SR)
+        held = len(before) and len(after) and after.max() - before.max() < RESTRIKE_DB \
+            and min(after.max(), before.max()) - lv[max(0, f - 8):f + 1].min() < GAP_DB
+        if attack or held:
+            w = int(0.25 * SR)
+            a = pitch_hz(mono[s:s + w] if attack else mono[max(out[-1], s - w):s], SR)
+            b = pitch_hz(mono[s:max(min(end, s + w), s + int(0.1 * SR))], SR)
+            if a and b and abs(1200 * math.log2(a / b)) < 70:
+                continue
+        out.append(s)
+    return out
+
+
 def _periodicity(x: np.ndarray) -> float:
     """0..1: how strongly the segment repeats at one period (normalised autocorrelation peak, 40-2000 Hz)."""
     if len(x) < 2048:
@@ -105,7 +135,7 @@ def _periodicity(x: np.ndarray) -> float:
 def find_notes(x: np.ndarray) -> list[dict]:
     """The notes in a recording: [{"start", "end" (samples), "peak_db", "clarity", "score"}], in time order."""
     mono = x.mean(axis=0)
-    starts = onsets(mono)
+    starts = note_starts(mono)
     lv = _frames_db(mono)
     top = lv.max()
     out = []
@@ -335,10 +365,11 @@ class Analysis:
     tremolo_hz: float = 0.0  # a steady pulse in level (0 = none)
     tremolo_db: float = 0.0  # its depth, peak to peak
     beat_cents: float = 0.0  # or: two detuned components this far apart beat against each other
+    bow_tables: dict | None = None  # body -> the bow's tone curve fitted to this note (search fills it)
 
     def summary(self) -> dict:
         d = {k: (round(v, 4) if isinstance(v, float) else v) for k, v in self.__dict__.items()
-             if k not in ("frames", "peaks")}
+             if k not in ("frames", "peaks", "bow_tables")}
         d["peaks"] = [round(p, 3) for p in self.peaks[:8]]
         return d
 
@@ -352,6 +383,11 @@ def analyze_note(x: np.ndarray) -> Analysis:
     rel = lv - pk
     t = (np.arange(len(lv)) + 0.5) * HOP / SR
     start_i = int(np.argmax(rel > -30))
+    # a held note that wavers (vibrato, bowing) is loudest anywhere: its attack ends where it first gets about there
+    smooth_lv = np.convolve(np.pad(rel, 10, mode="edge"), np.ones(21) / 21, "valid")
+    plateau = start_i + int(np.argmax(smooth_lv[start_i:] > smooth_lv.max() - 4))
+    if (pk_i - start_i) * HOP > 0.3 * SR and pk_i - plateau > plateau - start_i:
+        pk_i = plateau
     attack = max(0.0005, t[pk_i] - t[start_i])
     above = np.nonzero(rel > -50)[0]
     end_i = int(above[-1]) if len(above) else len(lv) - 1
@@ -364,12 +400,16 @@ def analyze_note(x: np.ndarray) -> Analysis:
     loud = np.nonzero(body > -30)[0]
     span = body[:loud[-1] + 1] if len(loud) else body
     mid = span[len(span) // 4: max(len(span) // 4 + 2, 3 * len(span) // 4)]
+    if len(mid) > 42:
+        mid = signal.medfilt(np.pad(mid, 10, mode="edge"), 21)[10:-10]  # (the trend, not a vibrato's swing)
     mid_t = np.arange(len(mid)) * HOP / SR
     mid_slope = np.polyfit(mid_t, mid, 1)[0] if len(mid) > 3 else slope
-    decaying = bool(mid_slope < -8 or np.median(mid) < -20 or (mid[0] - mid[-1]) > 4)
+    fall = -mid_slope * len(mid) * HOP / SR  # dB over that part; a held note may waver, but stays near its peak
+    low = float(np.median(mid))
+    decaying = bool(mid_slope < -8 or low < -20 or fall > 4 or (low < -8 and fall > 1.5))
     early_db, early_s = 0.0, 0.1
     if decaying:
-        decay_s = (drop40[0] * HOP / SR) if len(drop40) else max(0.05, 40.0 / max(-slope, 1.0))
+        decay_s = (drop40[0] * HOP / SR) if len(drop40) else min(30.0, max(0.05, 40.0 / max(-slope, 1.0)))
         # two stages (a piano: a fast drop, then a long ring): the later decay as a line in dB, back to the peak
         tail_part = np.arange(len(body) // 2, len(body))
         tail_part = tail_part[body[tail_part] > -50]
@@ -403,20 +443,55 @@ def analyze_note(x: np.ndarray) -> Analysis:
     midi_f = 69 + 12 * math.log2(f0 / 440)
     midi = int(round(midi_f))
     cents = (midi_f - midi) * 100
+    # vibrato: pitch track by autocorrelation in 40 ms windows
+    vib_c, vib_hz = 0.0, 0.0
+    long = mono[a:a + int(max(0.1, min(2.0, held - (a / SR - t[start_i]))) * SR)]  # several swings of it
+    if pitched and len(long) > int(0.4 * SR):
+        w = int(0.04 * SR)
+        hop = int(0.01 * SR)
+        lag0 = SR / f0
+        track = []
+        for s in range(0, len(long) - w - int(lag0 * 1.2) - 2, hop):
+            q = long[s:s + w + int(lag0 * 1.2) + 2]
+            lags = np.arange(int(lag0 * 0.94), int(lag0 * 1.06) + 2)
+            c = np.array([np.dot(q[:w], q[L:L + w]) for L in lags])
+            j = int(np.argmax(c))
+            if 0 < j < len(c) - 1:
+                d = 0.5 * (c[j - 1] - c[j + 1]) / (c[j - 1] - 2 * c[j] + c[j + 1] + 1e-30)
+            else:
+                d = 0.0
+            track.append(1200 * math.log2(lag0 / (lags[j] + d)))
+        tr = np.array(track) - np.median(track)
+        if len(tr) > 16:
+            tr = signal.detrend(tr)
+            spec = np.abs(np.fft.rfft(tr * np.hanning(len(tr)), 1024))
+            ff = np.fft.rfftfreq(1024, hop / SR)
+            band = (ff > 3) & (ff < 9)
+            if band.any():
+                vib_hz = float(ff[band][np.argmax(spec[band])])
+                vib_c = float(np.std(tr) * math.sqrt(2))
+                if vib_c < 8:
+                    vib_c, vib_hz = 0.0, 0.0
     # long-term spectrum of the steady part: harmonicity, peaks, noise
     nfft = 1 << 16
     seg = steady * np.hanning(len(steady))
     P = np.abs(np.fft.rfft(seg, nfft)) ** 2
     fr = np.fft.rfftfreq(nfft, 1 / SR)
     m = fr > 0.5 * f0
-    smooth = signal.medfilt(np.log(P + 1e-30), 63)
+    # the local floor over half the spacing of the partials: a vibrato smears each one across tens of Hz
+    smooth = ndimage.median_filter(np.log(P + 1e-30), max(63, int(0.6 * f0 * nfft / SR) | 1))
     strong = (np.log(P + 1e-30) > smooth + math.log(10 ** 2)) & m  # 20 dB over the local floor
     pk_idx, _ = signal.find_peaks(np.where(strong, P, 0))
     tot = P[m].sum() + 1e-30
-    in_peaks = sum(P[max(i - 3, 0):i + 4].sum() for i in pk_idx)
+    inside = np.zeros(len(P), bool)
+    for i in pk_idx:
+        r = max(3, int(0.6 * vib_c / 1200 * i)) if vib_c else 3
+        inside[max(i - r, 0):i + r + 1] = True
+    in_peaks = P[inside].sum()
     ratio = fr[pk_idx] / f0
     # off the series: further from k f0 than a stiff string's stretch allows
     tol = np.maximum(np.maximum(0.03, 0.012 * np.round(ratio)), 3 * SR / nfft / f0) if len(pk_idx) else 0.0
+    tol = tol + 2 * ratio * vib_c / 1200  # (a vibrato's swing: cents/1200 x ln 2 x ~3 for its edges)
     near = np.abs(ratio - np.round(ratio)) < tol if len(pk_idx) else np.array([], bool)
     off_harm = sum(P[max(i - 3, 0):i + 4].sum() for i, ok in zip(pk_idx, near) if not ok)
     inharm = float(off_harm / max(in_peaks, 1e-30)) if len(pk_idx) else 0.0
@@ -449,34 +524,6 @@ def analyze_note(x: np.ndarray) -> Analysis:
     c_att = centroid(mono[start_i * HOP:start_i * HOP + int(0.05 * SR)])
     c_body = centroid(steady)
     drop = math.log2(max(c_att, 1.0) / max(c_body, 1.0))
-    # vibrato: pitch track by autocorrelation in 40 ms windows
-    vib_c, vib_hz = 0.0, 0.0
-    if pitched and len(steady) > int(0.4 * SR):
-        w = int(0.04 * SR)
-        hop = int(0.01 * SR)
-        lag0 = SR / f0
-        track = []
-        for s in range(0, len(steady) - w - int(lag0 * 1.2), hop):
-            q = steady[s:s + w + int(lag0 * 1.2) + 2]
-            lags = np.arange(int(lag0 * 0.94), int(lag0 * 1.06) + 2)
-            c = np.array([np.dot(q[:w], q[L:L + w]) for L in lags])
-            j = int(np.argmax(c))
-            if 0 < j < len(c) - 1:
-                d = 0.5 * (c[j - 1] - c[j + 1]) / (c[j - 1] - 2 * c[j] + c[j + 1] + 1e-30)
-            else:
-                d = 0.0
-            track.append(1200 * math.log2(lag0 / (lags[j] + d)))
-        tr = np.array(track) - np.median(track)
-        if len(tr) > 16:
-            tr = signal.detrend(tr)
-            spec = np.abs(np.fft.rfft(tr * np.hanning(len(tr)), 1024))
-            ff = np.fft.rfftfreq(1024, hop / SR)
-            band = (ff > 3) & (ff < 9)
-            if band.any():
-                vib_hz = float(ff[band][np.argmax(spec[band])])
-                vib_c = float(np.std(tr) * math.sqrt(2))
-                if vib_c < 8:
-                    vib_c, vib_hz = 0.0, 0.0
     # wavetable frames: harmonics at moments from the attack to the end, each normalised
     frames = []
     if pitched:
@@ -697,13 +744,25 @@ class P:
         return self.lo + u * (self.hi - self.lo)
 
 
+NOISY = 0.06
+"""Noise share from which a held note's noise layer may last as long as the note. Under it (every stored violin note,
+a tone with noise 10 dB down) it stays faint and at the attack: the distance likes steady noise between a violin's partials
+(1.3 against 2.2 without), but blind the same patch ranked a tier higher with it off."""
+SOFT_DECAY_S = 0.4
+"""The quickest decay searched after a held note's soft attack (halved, then doubled, by the Length macro)."""
+
+
 def _amp_params(a: Analysis) -> list[P]:
+    # a held note that swells in doesn't snap down again: fitted to a vibrato's first dip, a 10 ms decay did (heard
+    # as "a weird dip in the attack" on the best-ranked violin)
+    soft = not a.decaying and a.attack_s > 0.02
+    clean = not a.decaying and a.pitched and a.noise <= NOISY
     ps = [P("attack", 0.0005, 2.0, a.attack_s, True),
-          P("decay", 0.01, 30.0, a.decay_s, True),
+          P("decay", SOFT_DECAY_S if soft else 0.01, 30.0, max(a.decay_s, SOFT_DECAY_S) if soft else a.decay_s, True),
           P("sustain", 0.0, 1.0, a.sustain),
           P("release", 0.01, 6.0, a.release_s, True),
-          P("noise_db", -60.0, -6.0, -50.0 + 40 * min(a.noise, 1.0)),
-          P("noise_decay", 0.005, 4.0, 0.05, True)]
+          P("noise_db", -60.0, -30.0 if clean else -6.0, -50.0 + 40 * min(a.noise, 1.0)),
+          P("noise_decay", 0.005, 0.25 if clean else 4.0, 0.05, True)]
     if a.decaying:  # a second, faster stage on the oscillator's own envelope
         ps += [P("early_db", -40.0, 0.0, a.early_db), P("early_decay", 0.01, 4.0, a.early_s, True)]
     return ps
@@ -825,8 +884,74 @@ PIANO_START = {"ring": 19.8, "brightness": 0.8, "position": 0.145, "hardness": 0
 drop (amp sustain 0.6 after 0.8 s) was the early fall that worked by ear."""
 
 
+BOW_BODIES = ("violin", "cello", "none")
+
+
+def _bowed(a: Analysis, body: str):
+    """A held note as a real bow on a string. Searched in mono without a tone curve; _bow_finish adds both."""
+    table = (a.bow_tables or {}).get(body)
+    params = [P("attack", 0.005, 1.0, min(1.0, max(0.02, a.attack_s)), True),
+              P("sustain", 0.2, 1.0, max(0.5, a.sustain)),
+              P("release", 0.01, 6.0, max(0.05, a.release_s), True),
+              P("brightness", 0.0, 1.0, 0.8),
+              P("position", 0.03, 0.25, 0.07, True),
+              P("hardness", 0.3, 1.0, 0.7),
+              P("bow_noise", 0.0, 0.3, 0.1)]
+    if body != "none":
+        params.append(P("body_mix", 0.0, 1.0, 0.65))
+
+    def build(v):
+        osc = {"type": "physical", "model": "string", "exciter": "friction", "decay_s": 10.0,
+               "brightness": v["brightness"], "position": v["position"], "hardness": v["hardness"],
+               "bow_noise": round(v["bow_noise"], 4), "body": body, "level_db": -6.0, **_tune(a)}
+        if body != "none":
+            osc["body_mix"] = round(v["body_mix"], 4)
+        if table:
+            osc["excitation"] = table
+        p = {"oscillators": [osc], "envelopes": {"amp": {"attack_s": v["attack"], "decay_s": 1.0,
+                                                          "sustain": v["sustain"], "release_s": v["release"]}}}
+        _vibrato(a, p)
+        return _tremolo(a, p)
+    return params, build
+
+
+def _bow_tables(x: np.ndarray, a: Analysis) -> dict:
+    """{body: excitation table}: the starting bow's harmonics brought to the recording's (excitation.fit), what
+    moved the Matched Violin up a tier by ear (PLUGIN_PLAN 44). Fitted before the search, so the bow's settings are
+    searched around it."""
+    from . import excitation
+    out = {}
+    for body in BOW_BODIES:
+        params, build = _bowed(a, body)
+        patch = build({p.name: p.init for p in params})
+        try:
+            out[body] = excitation.fit(patch, {a.midi: x}, vel=0.8)["patch"]["oscillators"][0]["excitation"]
+        except ValueError:  # too short, or too few harmonics to read
+            pass
+    return out
+
+
+def _bow_finish(patch: dict, x: np.ndarray, t: Target, a: Analysis) -> dict:
+    """The found bow with its curve fitted again around the final settings; a stereo recording gets a string per
+    side, each with its own channel's curve. In mono the new curve stays only when it's closer."""
+    from . import excitation
+    p = patch
+    wide = a.width > 0.05
+    if wide:
+        o = patch["oscillators"][0]
+        p = {**patch, "oscillators": [{**o, "pan": -1.0}, {**o, "pan": 1.0}]}
+    try:
+        q = excitation.fit(p, {a.midi: x}, vel=0.8)["patch"]
+    except ValueError:
+        return p
+    dq, dp = distance(t, _render(q, a)), distance(t, _render(p, a))
+    return q if dq < dp + (0.1 if wide else 0.0) else p  # (the score is mono: it can't hear the sides' own curves)
+
+
 def _physical(a: Analysis, variant: str):
     model, exciter, material = variant.split(":")
+    if exciter == "friction":
+        return _bowed(a, material)
     ring = a.decay_s * 1.5 if a.decaying else 4.0
     piano = exciter == "hammer"
     st = PIANO_START if piano else {}
@@ -915,6 +1040,8 @@ def variants(a: Analysis, allowed=LAYOUTS) -> list[tuple[str, str]]:
                 if p > 1.05 and abs(p - round(p)) > 0.03:
                     ratios.append(round(p - 1, 3) if p > 2 else round(p, 3))
         out += [("fm", str(r)) for r in dict.fromkeys(r for r in ratios if 0.125 <= r <= 32)]
+    if "physical" in allowed and a.inharmonic < 0.4 and not a.decaying:  # held: a bow
+        out += [("physical", f"string:friction:{b}") for b in BOW_BODIES]
     if "physical" in allowed and (a.decaying or inharm):
         if not inharm:
             out += [("physical", "string:pluck:-"), ("physical", "string:strike:-"), ("physical", "string:hammer:-")]
@@ -933,6 +1060,8 @@ _W: dict = {}
 SCAN = {"subtractive": ("cutoff", "fenv"), "wavetable": ("sweep", "cutoff"), "fm": ("index", "ienv"),
         "physical": ("brightness", "ring"), "noise": ("cutoff", "fenv")}
 """Per layout, the two parameters a coarse grid tries before the search (what most changes the tone)."""
+HELD_NOISE = {"noise_db": -18.0, "noise_decay": 4.0}
+BOW_SCAN = ("brightness", "position")
 MIN_GENS = 10
 POP_TOTAL = 32
 """After the halving, the survivors' populations add up to about this many renders per round."""
@@ -1095,6 +1224,8 @@ def search(x: np.ndarray, time_s: float = 120.0, layouts=LAYOUTS, seed: int = 0,
     vs = variants(a, tuple(layouts))
     if not vs:
         raise ValueError(f"none of the layouts {list(layouts)} fit this sound")
+    if any("friction" in var for _, var in vs):
+        a.bow_tables = _bow_tables(x, a)
     states = {}
     with _main_hidden(), _pool(t, a) as ex:
         t0 = time.time()
@@ -1103,17 +1234,22 @@ def search(x: np.ndarray, time_s: float = 120.0, layouts=LAYOUTS, seed: int = 0,
         for lay, var in vs:
             params, _ = BUILDERS[lay](a, var)
             u0 = [p.to_u(p.init) for p in params]
-            idx = [i for i, p in enumerate(params) if p.name in SCAN[lay]]
+            idx = [i for i, p in enumerate(params) if p.name in (BOW_SCAN if "friction" in var else SCAN[lay])]
             jobs.append((lay, var, u0))
             owners.append((lay, var))
-            for g in np.linspace(0.05, 0.95, 5):
-                for h in np.linspace(0.05, 0.95, 5) if len(idx) > 1 else [None]:
-                    u = list(u0)
-                    u[idx[0]] = float(g)
-                    if h is not None:
-                        u[idx[1]] = float(h)
-                    jobs.append((lay, var, u))
-                    owners.append((lay, var))
+            starts = [u0]
+            if not a.decaying and a.noise > NOISY and any(p.name == "noise_db" for p in params):
+                # a held note's air lasts as long as it does: a valley of its own, found by luck otherwise
+                starts.append([p.to_u(HELD_NOISE.get(p.name, p.init)) for p in params])
+            for base in starts:
+                for g in np.linspace(0.05, 0.95, 5):
+                    for h in np.linspace(0.05, 0.95, 5) if len(idx) > 1 else [None]:
+                        u = list(base)
+                        u[idx[0]] = float(g)
+                        if h is not None:
+                            u[idx[1]] = float(h)
+                        jobs.append((lay, var, u))
+                        owners.append((lay, var))
         fs = list(ex.map(_eval, jobs, chunksize=max(1, len(jobs) // (4 * _workers()))))
         evals = len(fs)
         for i, k in enumerate(vs):
@@ -1162,11 +1298,12 @@ def search(x: np.ndarray, time_s: float = 120.0, layouts=LAYOUTS, seed: int = 0,
         params, build = BUILDERS[k[0]](a, k[1])
         v = {p.name: p.from_u(u) for p, u in zip(params, states[k].best[1])}
         patch = build(v)
+        if "friction" in k[1]:
+            patch = _bow_finish(patch, x, t, a)
         d, terms = distance(t, _render(patch, a), parts=True)
         cands.append({"layout": k[0], "variant": k[1], "distance": round(d, 4), "terms": terms,
                       "values": {n: round(x, 5) for n, x in v.items()}, "patch": patch})
-        if len(cands) == keep:
-            break
+    cands = sorted(cands, key=lambda c: c["distance"])[:keep]  # (a bow's curve can move it up)
     return {"analysis": a, "candidates": cands, "evaluations": evals, "rounds": rounds,
             "variants": [f"{lay}/{var}" for lay, var in vs]}
 
@@ -1179,7 +1316,7 @@ def finish_patch(c: dict, a: Analysis, name: str) -> dict:
     p = dict(c["patch"])
     lay = c["layout"]
     mods = list(p.get("modulation", []))
-    v = c["values"]
+    bowed = "friction" in c["variant"]
     # Brightness: the layout's tone control, moved +-; at 0.5 the fitted value
     if lay in ("subtractive", "noise", "wavetable"):
         f = dict(p["filters"][0])
@@ -1193,31 +1330,38 @@ def finish_patch(c: dict, a: Analysis, name: str) -> dict:
         p["oscillators"] = [o] + p["oscillators"][1:]
         mods.append({"source": "macro1", "target": "osc1.index", "amount": amt})
     else:
-        o = dict(p["oscillators"][0])
-        b = o["brightness"]
+        b = p["oscillators"][0]["brightness"]
         amt = round(max(0.05, min(0.6, 2 * b, 2 * (1 - b))), 3)
-        o["brightness"] = round(b - amt / 2, 4)
-        p["oscillators"] = [o] + p["oscillators"][1:]
-        mods.append({"source": "macro1", "target": "osc1.brightness", "amount": amt})
-    # Length: decay and release (physical: the ring time), +-1 octave
-    if lay == "physical":
+        n = len(p["oscillators"]) if bowed else 1  # (a stereo bow is two strings)
+        p["oscillators"] = [{**o, "brightness": round(b - amt / 2, 4)} if i < n else o
+                            for i, o in enumerate(p["oscillators"])]
+        mods += [{"source": "macro1", "target": f"osc{i + 1}.brightness", "amount": amt} for i in range(n)]
+    # Length: decay and release (physical: the ring time; a bow rings as long as it's held), +-1 octave
+    knob2 = "Length"
+    env = dict(p["envelopes"]["amp"])
+    vib = next((i for i, m in enumerate(mods) if bowed and m["target"] == "pitch"), None)
+    if vib is not None:  # a bowed note's second knob is its vibrato: none to twice the recording's
+        knob2 = "Vibrato"
+        mods[vib] = {**mods[vib], "amount": round(2 * mods[vib]["amount"], 3), "via": "macro2"}
+    elif bowed:
+        env["release_s"] = round(max(0.001, env["release_s"] / 2), 4)
+    elif lay == "physical":
         o = dict(p["oscillators"][0])
         o["decay_s"] = round(max(0.02, o["decay_s"] / 2), 4)
         p["oscillators"] = [o] + p["oscillators"][1:]
         mods.append({"source": "macro2", "target": "osc1.decay", "amount": 2.0})
-        env = dict(p["envelopes"]["amp"])
         env["release_s"] = round(max(0.001, env["release_s"] / 2), 4)
     else:
-        env = dict(p["envelopes"]["amp"])
         env["decay_s"] = round(max(0.001, env["decay_s"] / 2), 4)
         env["release_s"] = round(max(0.001, env["release_s"] / 2), 4)
         mods.append({"source": "macro2", "target": "amp_env.decay", "amount": 2.0})
-    mods.append({"source": "macro2", "target": "amp_env.release", "amount": 2.0})
+    if knob2 == "Length":
+        mods.append({"source": "macro2", "target": "amp_env.release", "amount": 2.0})
     p["envelopes"] = {**p["envelopes"], "amp": env}
     p["modulation"] = mods
-    p["macros"] = [{"name": "Brightness", "value": 0.5}, {"name": "Length", "value": 0.5}]
+    p["macros"] = [{"name": "Brightness", "value": 0.5}, {"name": knob2, "value": 0.5}]
     p["name"] = name
-    p["description"] = (f"Matched from a recording ({lay} layout, {c['variant']}). Brightness and Length sit at "
+    p["description"] = (f"Matched from a recording ({lay} layout, {c['variant']}). Brightness and {knob2} sit at "
                         f"the fitted sound in the middle.")
     p["tags"] = ["matched", lay]
     p["master"] = {"level_db": -6.0, "velocity_sensitivity": 0.5}

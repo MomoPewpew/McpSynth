@@ -17,6 +17,8 @@ from .engine import SR
 
 WINDOWS = ((0.0, 0.05), (0.05, 0.15), (0.15, 0.4), (0.4, 1.0))
 """Seconds after the onset: the strike, the early drop, the body, the tail."""
+HELD_WINDOWS = ((0.15, 0.4), (0.4, 0.7), (0.7, 1.0))
+"""For held notes (a bow, a pad, an organ): the sound once it's there. A slow attack has no strike to measure from."""
 HARMONICS = 16
 FLOOR_DB = 45.0
 """Harmonics further than this under the strongest are left out of the score (noise, masked)."""
@@ -30,12 +32,13 @@ EFFORT = {"quick": (40, 1, 60), "normal": (200, 3, 150), "thorough": (400, 4, 25
 """random draws, local refinements, evaluations per refinement."""
 
 
-def table(m: np.ndarray, key: int) -> np.ndarray:
-    """Harmonic levels (dB) of a mono note: WINDOWS x HARMONICS, nan above 16 kHz."""
+def table(m: np.ndarray, key: int, held: bool = False) -> np.ndarray:
+    """Harmonic levels (dB) of a mono note: WINDOWS x HARMONICS, nan above 16 kHz, re the strongest at the strike.
+    held: over HELD_WINDOWS, each harmonic's energy (a vibrato spreads its peak), re the strongest of all."""
     f0 = 440.0 * 2 ** ((key - 69) / 12)
     on = int(np.argmax(np.abs(m) > 0.1 * np.abs(m).max()))
     out = []
-    for a, b in WINDOWS:
+    for a, b in HELD_WINDOWS if held else WINDOWS:
         s = m[on + int(a * SR):on + int(b * SR)]
         if len(s) < int(0.02 * SR):
             out.append([np.nan] * HARMONICS)
@@ -43,13 +46,26 @@ def table(m: np.ndarray, key: int) -> np.ndarray:
         S = np.abs(np.fft.rfft(s * np.hanning(len(s)), 8 * len(s))) ** 2 / len(s)
         f = np.fft.rfftfreq(8 * len(s), 1 / SR)
         row = []
+        if held:
+            for k in range(1, HARMONICS + 1):
+                sel = np.abs(f / (k * f0) - 1) < 0.03
+                row.append(10 * np.log10(S[sel].sum() + 1e-20) if sel.any() and k * f0 < 16000 else np.nan)
+            out.append(row)
+            continue
         for k in range(1, HARMONICS + 1):
             # a stiff string's partials sit sharp of k f0 (more so higher up): look from just under to well over
             sel = (f > k * f0 * 0.985) & (f < k * f0 * (1.03 + 0.0008 * k * k))
             row.append(10 * np.log10(S[sel].max() + 1e-20) if sel.any() and k * f0 < 16000 else np.nan)
         out.append(row)
     T = np.array(out)
-    return T - np.nanmax(T[0])
+    return T - (np.nanmax(T) if held else np.nanmax(T[0]))
+
+
+def is_held(notes: dict[int, np.ndarray]) -> bool:
+    """Whether most of the notes are held (bowed, blown, organ) rather than struck or plucked."""
+    from . import audiomatch as am
+    h = [not am.analyze_note(am.pick_note(x)[0]).decaying for x in notes.values()]
+    return sum(h) * 2 > len(h)
 
 
 def score_tables(R: dict[int, np.ndarray], T: dict[int, np.ndarray]) -> dict[int, float]:
@@ -120,7 +136,7 @@ def _strip_random(patch: dict) -> dict:
     return p
 
 
-def render_tables(patch: dict, keys: list[int], vel: float) -> dict[int, np.ndarray]:
+def render_tables(patch: dict, keys: list[int], vel: float, held: bool = False) -> dict[int, np.ndarray]:
     from .schema import Note, Patch
     from .studio import _render_fast
     pv = Patch.model_validate(_strip_random(patch))
@@ -131,7 +147,7 @@ def render_tables(patch: dict, keys: list[int], vel: float) -> dict[int, np.ndar
         ks = keys[b:b + per]
         y = _render_fast(pv, [Note(note=k, start=i * STEP_S, dur=HOLD_S, vel=vel) for i, k in enumerate(ks)],
                          120.0, None).mean(0)
-        out.update({k: table(y[i * L:(i + 1) * L], k) for i, k in enumerate(ks)})
+        out.update({k: table(y[i * L:(i + 1) * L], k, held) for i, k in enumerate(ks)})
     return out
 
 
@@ -151,8 +167,12 @@ def fit(patch: dict, notes: dict[int, np.ndarray], layer: int = 1, vel: float = 
     and up to n_candidates clearly different good candidates: the score misjudges by ear, so play them."""
     if not 1 <= layer <= len(patch.get("oscillators", [])):
         raise ValueError(f"layer {layer}: the patch has {len(patch.get('oscillators', []))} oscillators")
+    if patch["oscillators"][layer - 1].get("exciter") == "friction":
+        raise ValueError(f"layer {layer} is a bow: its settings can't make a recording's harmonics. Use "
+                         "match_excitation (a tone curve per key), or match_audio for a first patch")
     keys = sorted(notes)
-    R = {k: table(notes[k].mean(0), k) for k in keys}
+    held = is_held(notes)
+    R = {k: table(notes[k].mean(0), k, held) for k in keys}
     base = json.loads(json.dumps(patch))
     params = candidates(base, layer)
     n_rand, n_ref, n_eval = EFFORT.get(effort, EFFORT["normal"])
@@ -160,7 +180,7 @@ def fit(patch: dict, notes: dict[int, np.ndarray], layer: int = 1, vel: float = 
     seen = []  # (score, u) of every setting tried
 
     def score_u(u):
-        s = float(np.mean(list(score_tables(R, render_tables(_from_u(base, params, u), keys, vel)).values())))
+        s = float(np.mean(list(score_tables(R, render_tables(_from_u(base, params, u), keys, vel, held)).values())))
         seen.append((s, np.clip(np.asarray(u, float), 0, 1)))
         return s
 
@@ -209,13 +229,13 @@ def fit(patch: dict, notes: dict[int, np.ndarray], layer: int = 1, vel: float = 
         cp = _from_u(base, params, u)
         cands.append({"score": round(s, 2), "settings": {name(pth): _get(cp, pth) for pth, *_ in params},
                       "patch": cp})
-    per_before = score_tables(R, render_tables(base, keys, vel))
-    per_after = score_tables(R, render_tables(out, keys, vel))
+    per_before = score_tables(R, render_tables(base, keys, vel, held))
+    per_after = score_tables(R, render_tables(out, keys, vel, held))
     return {"patch": out, "report": {
-        "keys": keys, "settings_before": before, "settings_after": after,
+        "keys": keys, "held": held, "settings_before": before, "settings_after": after,
         "changed": {k: v for k, v in after.items() if v != before[k]},
         "score_before": round(float(np.mean(list(per_before.values()))), 2),
         "score_after": round(float(np.mean(list(per_after.values()))), 2),
         "per_key": {int(k): [round(per_before[k], 2), round(per_after[k], 2)] for k in keys},
         "candidates": cands,
-        "score": "mean |dB| difference of the harmonic levels over the four windows; listen: it misjudges by ear"}}
+        "score": "mean |dB| difference of the harmonic levels over the note's windows (strike to tail; a held note's: 0.15-1 s); listen: it misjudges by ear"}}

@@ -237,10 +237,9 @@ def pitch_hz(mono: np.ndarray, sr: int) -> float | None:
     nf = 1 << 18
     sp = np.abs(np.fft.rfft(mono * np.hanning(len(mono)), nf))
     i0, i1 = int(f0 * h * (1 - PITCH_TOL) * nf / sr), int(f0 * h * (1 + PITCH_TOL) * nf / sr) + 2
-    k = i0 + int(np.argmax(sp[i0:i1]))
-    y0, y1, y2 = np.log(sp[k - 1:k + 2] + 1e-12)
-    d = y0 - 2 * y1 + y2
-    return float((k + (0.5 * (y0 - y2) / d if d else 0.0)) * sr / nf / h)
+    q = sp[i0:i1] ** 2
+    q = np.where(q > 0.05 * q.max(), q, 0.0)  # its middle: a vibrato's spectrum peaks at the edges of the swing
+    return float(np.sum(q * np.arange(i0, i1)) / q.sum() * sr / nf / h)
 
 
 def estimate_root(w: Wav) -> float | None:

@@ -148,3 +148,44 @@ def test_pitch_is_the_note_not_the_knock_or_an_octave():
     vib = sum(a * np.sin(k * ph) for k, a in ((1, 0.06), (2, 0.4), (3, 1.0), (4, 0.3), (5, 0.5), (6, 0.6)))
     assert abs(pitch_hz(vib, SR) - 196) < 2  # a violin's G3
     assert pitch_hz(rng.standard_normal(SR), SR) is None
+
+
+BOW = {"oscillators": [{"type": "physical", "model": "string", "exciter": "friction", "decay_s": 10, "body": "violin",
+                        "body_mix": 0.65, "hardness": 0.7, "position": 0.07, "brightness": 0.6}],
+       "envelopes": {"amp": {"attack_s": 0.08, "decay_s": 1, "sustain": 0.9, "release_s": 0.2}},
+       "lfos": [{"shape": "sine", "rate_hz": 5.5, "retrigger": True}],
+       "modulation": [{"source": "lfo1", "target": "pitch", "amount": 0.25},
+                      {"source": "lfo1", "target": "amp.level", "amount": 3}]}
+
+
+def test_a_wavering_held_note_is_one_note():
+    y = pad(render(BOW, [{"note": 69, "dur": 2.5}]))
+    assert len(am.find_notes(y)) == 1
+    a = am.analyze_note(am.pick_note(y)[0])
+    assert a.midi == 69 and abs(a.cents) < 15 and not a.decaying
+    assert abs(a.vibrato_hz - 5.5) < 0.5 and 15 < a.vibrato_cents < 35
+    assert a.inharmonic < 0.15 and a.noise < 0.2
+    twice = pad(render(PLUCK, [{"note": 69, "start": 0.0, "dur": 0.4}, {"note": 69, "start": 0.5, "dur": 0.4}]))
+    assert len(am.find_notes(twice)) == 2  # the same key struck again is another note
+
+
+def test_a_held_note_is_matched_with_a_bow():
+    note = am.pick_note(pad(render(BOW, [{"note": 69, "dur": 1.8}])))[0]
+    r = am.search(note, time_s=1.0, layouts=("physical", "subtractive"), max_evals=700)
+    best = r["candidates"][0]
+    assert best["layout"] == "physical" and "friction" in best["variant"], [c["distance"] for c in r["candidates"]]
+    p = am.finish_patch(best, r["analysis"], "b")
+    assert [m["name"] for m in p["macros"]] == ["Brightness", "Vibrato"]
+    assert next(m for m in p["modulation"] if m["target"] == "pitch")["via"] == "macro2"
+
+
+def test_lasting_noise_is_only_for_noisy_notes():
+    def longest(noise_db):
+        p = {"oscillators": [{"type": "va", "wave": "triangle", "level_db": -6},
+                             {"type": "noise", "color": "white", "level_db": noise_db}],
+             "envelopes": {"amp": {"attack_s": 0.05, "decay_s": 0.5, "sustain": 0.9, "release_s": 0.2}}}
+        a = am.analyze_note(pad(render(p, [{"note": 72, "dur": 1.5}]), 0.01))
+        ps = {q.name: q for q in am.BUILDERS["wavetable"](a, "fit")[0]}
+        assert not a.decaying and ps["decay"].lo == am.SOFT_DECAY_S  # (nor does a soft attack snap down)
+        return ps["noise_decay"].hi, ps["noise_db"].hi
+    assert longest(-24) == (0.25, -30.0) and longest(-6) == (4.0, -6.0)

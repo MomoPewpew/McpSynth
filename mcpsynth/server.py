@@ -168,7 +168,9 @@ def match_audio(path: str, at_s: Optional[float] = None, time_s: float = 120.0,
     that fit). Returns the best candidate per layout, closest first, each a finished patch with Brightness and
     Length macros (fit at 0.5), its distance (0 = identical; real instruments: ~0.5 good, ~1 same family) and a
     WAV; plus target_wav, the matched slice. Play the target and the candidates to the user and let THEM pick;
-    then refine the pick by hand (effects, velocity, space) as usual. One note is matched: across the keyboard
+    then refine the pick by hand (effects, velocity, space) as usual. Held notes also try a real
+    bow on a string (physical), its tone curve taken from the recording, with Brightness and Vibrato macros; given
+    the instrument's other notes, follow with match_excitation. One note is matched: across the keyboard
     the layout's key tracking is assumed, so check other notes."""
     from . import audiomatch
     try:
@@ -269,7 +271,8 @@ def match_harmonics(patch: dict[str, Any], instrument: Optional[str] = None, key
     wavetable: position; plus filter cutoff/resonance and the amp envelope's decay and sustain) so the patch's
     harmonics match recorded notes over time: harmonics 1-16 (a stiff string's stretch allowed) in four windows
     (0-50 ms strike, 50-150 early drop, 150-400 body, 0.4-1 s tail), each re the strongest at the strike, scored as
-    the mean dB difference. For layers making many partials at once (strings, saws, FM), where match_partials only
+    the mean dB difference; held notes (a pad, winds) over 0.15-1 s only. Not for a bow (exciter friction): use
+    match_excitation. For layers making many partials at once (strings, saws, FM), where match_partials only
     follows the strongest. Notes from a sampler instrument in the store (`keys`, default 5 spread over its sampled
     keys, in the velocity layer holding `vel`) or from WAVs of one note (`paths` with `key`). Search: random draws
     then local refinement (effort: quick ~10 s, normal ~3 min, thorough ~6 min for 5 keys). Existing key routes
