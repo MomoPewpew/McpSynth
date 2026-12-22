@@ -605,3 +605,22 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
   - The bass's upper partials still run flat (the stages can't follow its stretch); a high-order design tied.
   - Bright settings ring more partials above 3 kHz (98 peaks vs the real's 69).
   If the piano's top end or treble sustain is ever called synthetic, start with the first one.
+- Ideas after milestone 49 (2026-12-22), roughly in order:
+  1. Score from a pretrained audio embedding (CLAP, PANNs or OpenL3): replay the saved rounds (`tools/eartest.py`)
+     against embedding distance. Worth it if the violin beats 65% without the trumpet, clarinet or piano losing. Cheap,
+     needs no listening.
+  2. A fitted violin body: a dense per-microphone body filter estimated from the recording, so vibrato sweeps the
+     harmonics over narrow resonances and makes the ~6 dB swings itself ("homogeneous tone"; the room only faked it).
+     Test it first as a blind swap round with the diagnose tools; if it wins, add it to the engine and the matcher.
+  3. The melody round as a tool: `match_excitation` and `match_audio` return a melody render beside the recording.
+     The late starts, note balance and note ends were all heard first in melodies.
+  - Engine:
+    - Legato and transitions: slurs, glides, bow changes with the string still sounding. No round has tested any.
+    - A living vibrato: rate and depth varying note to note and starting late, the spread fitted from the recording.
+    - Swells within a note (bows, winds), fitted from recordings with crescendos, on aftertouch or the mod wheel.
+    - A bow with pressure and position as continuous controls, so the uneven start is set, not an accident.
+  - Matcher and process:
+    - An anchor version kept in every blind round, so tiers compare across rounds (one render went from C to A).
+    - `match_reverb` as a capped last step (heavy rooms lost).
+    - New instruments to find new gaps: a flute (jet untested), a cello, a plucked guitar.
+    - A swap-round tool: split into ingredients, swap, make the blind round in one call.
