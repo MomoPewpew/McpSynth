@@ -1024,17 +1024,25 @@ def _blown_finish(patch: dict, x: np.ndarray, t: Target, a: Analysis) -> dict:
     return q if distance(t, _render(q, a)) < distance(t, _render(patch, a)) else patch
 
 
-def _bow_tables(x: np.ndarray, a: Analysis) -> dict:
-    """{body: excitation table}: the starting bow's harmonics brought to the recording's (excitation.fit), what
-    moved the Matched Violin up a tier by ear (PLUGIN_PLAN 44). Fitted before the search, so the bow's settings are
-    searched around it."""
+def _bow_fit(patch: dict, x: np.ndarray, a: Analysis) -> dict:
+    """The patch with its bows' harmonics brought to the recording's: each one's exact held level (fit_blown; blind on
+    a violin a tier over the smooth curve, PLUGIN_PLAN 49), or for a note under ~1 s the smooth curve (excitation.fit)."""
     from . import excitation
+    try:
+        return excitation.fit_blown(patch, {0.8: {a.midi: x}})["patch"]
+    except ValueError:
+        return excitation.fit(patch, {a.midi: x}, vel=0.8)["patch"]
+
+
+def _bow_tables(x: np.ndarray, a: Analysis) -> dict:
+    """{body: excitation table}: the starting bow's harmonics brought to the recording's, what moved the Matched
+    Violin up a tier by ear (PLUGIN_PLAN 44, 49). Fitted before the search, so the bow's settings are searched
+    around it."""
     out = {}
     for body in BOW_BODIES:
         params, build = _bowed(a, body)
-        patch = build({p.name: p.init for p in params})
         try:
-            out[body] = excitation.fit(patch, {a.midi: x}, vel=0.8)["patch"]["oscillators"][0]["excitation"]
+            out[body] = _bow_fit(build({p.name: p.init for p in params}), x, a)["oscillators"][0]["excitation"]
         except ValueError:  # too short, or too few harmonics to read
             pass
     return out
@@ -1043,14 +1051,13 @@ def _bow_tables(x: np.ndarray, a: Analysis) -> dict:
 def _bow_finish(patch: dict, x: np.ndarray, t: Target, a: Analysis) -> dict:
     """The found bow with its curve fitted again around the final settings; a stereo recording gets a string per
     side, each with its own channel's curve. In mono the new curve stays only when it's closer."""
-    from . import excitation
     p = patch
     wide = a.width > 0.05
     if wide:
         o = patch["oscillators"][0]
         p = {**patch, "oscillators": [{**o, "pan": -1.0}, {**o, "pan": 1.0}]}
     try:
-        q = excitation.fit(p, {a.midi: x}, vel=0.8)["patch"]
+        q = _bow_fit(p, x, a)
     except ValueError:
         return p
     dq, dp = distance(t, _render(q, a)), distance(t, _render(p, a))

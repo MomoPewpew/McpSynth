@@ -101,7 +101,7 @@ def one(rd):
             d, parts = A.distance(t, seg, parts=True)
             rows.append({"score": d, **parts})
             bal.append(rms_db(seg) - rms_db(ref[:, a:b]))
-        terms = {k: float(np.mean([q.get(k, 0.0) for q in rows])) for k in
+        terms = {k: float(np.mean([q[k] for q in rows if k in q] or [0.0])) for k in
                  ("score", "spectrum", "envelope", "timbre", "stretch", "decay", "bloom")}
         terms["balance"] = float(np.mean(np.abs(np.array(bal) - np.mean(bal))))
         terms["with balance"] = terms["score"] + BALANCE * terms["balance"]

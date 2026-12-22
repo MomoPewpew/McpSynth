@@ -172,11 +172,11 @@ Ear-tested (Matched Salamander Piano, blind): the bass lost its boom and "feels 
 per key and velocity layer, but no fitted start. Use two identical friction strings panned hard left and right and
 `tongue` 0: the string then builds up over ~0.3 s, some keys settling into an uneven, rougher motion, and that
 beat every cleaner start tried (`tongue` 0.15-1, alone or with each harmonic's recorded start fitted on top: "fast
-attack and release, homogeneous tone"). Part of a violin's tone is its body and room: the held harmonics swing ~6 dB
-as the vibrato sweeps them over resonances, and notes ring on after the bow leaves. Put a short dense room on the
-patch before fitting (reverb size 0, decay 0.5 s, predelay 0, damping 8000 Hz, width 1, mix 0.15-0.25); the fit
-measures through it. Blind on a melody, 0-22 % ranked A and much more was heard as reverb. Ear-tested (Matched Violin):
-A, the recording alone in S. Its tone was never the problem; how notes start and end was.
+attack and release, homogeneous tone"). A recorded violin's held harmonics swing ~6 dB as the vibrato sweeps them
+over the body's resonances, and its notes ring on after the bow leaves; a short dense reverb (size 0, decay 0.5 s,
+predelay 0) adds both, and the fit measures through it. By ear, up to ~22 % mix ranked with none (all A) and more
+was heard as reverb; keep it light or leave it out. Ear-tested (Matched Violin): A, the recording alone in S. A tier
+is a place in its round: the same render went from C to A with different company.
 
 **Blown tubes** (brass, reeds, flutes; model 'tube'): the same call keeps each harmonic's exact level, for every
 velocity layer of the instrument, plus how each harmonic enters over the first 0.6 s (a trumpet's high overtones

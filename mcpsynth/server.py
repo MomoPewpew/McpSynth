@@ -430,9 +430,8 @@ def match_excitation(patch: dict[str, Any], instrument: str, vel: float = 0.6, e
     Friction bows (physical, exciter 'friction': violins) get each harmonic's held level (0.6-2 s) per key for every
     velocity layer, as tubes do, but no fitted start: blind on a violin, the string's own slow, uneven build-up
     (tongue 0) beat every fitted one, and a cleaner start (tongue above 0) sounded even and synthetic. Panned bows
-    get their own channel, as hammers do. A bow's tone also lives in the body and room: a light, short reverb
-    (size 0, decay 0.5 s, no predelay, mix 0.15-0.25) on the patch before fitting is measured through, and was
-    heard as part of the violin; much more is heard as reverb.
+    get their own channel, as hammers do. A reverb on the patch is measured through: a short one (size 0, decay
+    0.5 s) up to mix ~0.2 ranked with none by ear, more was heard as reverb.
     Blown tubes (physical, model 'tube': brass, reeds, flutes) get each harmonic's exact level per key for every
     velocity layer (up to 4; vel is ignored), and how each harmonic enters over the note's first 0.6 s: blind on a
     trumpet, each of the three was worth a tier. The notes must hold for over a second. Start from a tube with

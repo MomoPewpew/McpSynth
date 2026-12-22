@@ -577,16 +577,23 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
       ("fast attack and release, homogenous tone"); the default 0 (the slow, uneven build-up) won every time.
     - **What that comment meant, measured:** the recording's held harmonics swing 6.0 dB, the best patch's 1.9, the tongue
       versions' 0.5. 250/400 ms after the bow leaves, the recording is at -29/-40 dB, the synth -41/-65. A short dense
-      room (reverb size 0, decay 0.5 s, no predelay) gives both: the vibrato sweeps harmonics over its narrow resonances.
+      room (reverb size 0, decay 0.5 s, no predelay) gives both on paper: the vibrato sweeps harmonics over its narrow
+      resonances. By ear it did not prove itself (below).
     - **How much room:** among heavy rooms (50-80 %) the most won and tied the recording. Beside lighter ones (0-65 % in
       ten steps, the recording hidden once) the order flipped: 0-22 % A, 29-36 % B, 43-50 % C, 58-65 % D ("very
-      reverby"); 7-22 % hard to tell apart. Tiers are relative to the round: sweep a parameter's whole range in one round.
-    - **The refit alone is worth a tier:** levels from `fit_blown` (per layer and side, through the room) with no room:
-      A; the previous best fit (rounds 6-9, no room): C two rounds earlier.
+      reverby"); 7-22 % hard to tell apart, and none at all ranked with them. Sweep a parameter's whole range in one round.
+    - **The same sound, two tiers:** the no-room version of round 12 is byte-identical to round 10's v-exact-no-onset
+      (the same fit). It ranked C beside heavy rooms and A beside light ones. A tier is a place in its round, not a
+      grade: compare across rounds only through a version both share.
+    - **The score can't hear it yet:** replayed on all 26 violin rounds (`tools/eartest.py`), the score orders 65% of pairs
+      as the user did. How much the held harmonics swing agreed 66% on its own (nearly every pair from round 6 on, few
+      before), but added to the score at any weight it did no better; nor did penalising only a steadier synth. The
+      level after the note's held part (a legato melody rarely leaves one to read) was a coin flip. Neither was kept.
     - **Matcher:** `match_excitation` now fits bows with `fit_blown`: held levels per key and velocity layer, no onsets
       (bows read the table through the tube path when entries have `vel` or `onset`). Measured with `bow_noise` 0.
+      `match_audio`'s bow does the same on a note held over ~1 s (shorter: the smooth curve, as before).
     - **Preset:** Matched Violin refitted at an 18 % room. Its Space macro sets 0-45 % (0.4 = as matched).
-    - **Not tested:** fast passages, other bowed strings, a room fitted by the matcher.
+    - **Not tested:** fast passages, other bowed strings. The room is not added by the matcher: none and ~20 % tied.
 
 ## Next (todo)
 
