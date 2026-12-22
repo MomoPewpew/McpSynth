@@ -168,6 +168,13 @@ def variants(y, sy, f0, dur):
     return out, stats
 
 
+def dry(patch):
+    """A patch (or preset file) without its space (reverb, delay) and the routes to effects: the recordings are dry.
+    An EQ belongs to the tone and stays."""
+    p = json.loads(pathlib.Path(patch).read_text()) if isinstance(patch, (str, pathlib.Path)) else dict(patch)
+    return {**p, "fx": [f for f in p.get("fx", []) if f["type"] not in ("reverb", "delay")], "modulation": [m for m in p.get("modulation", []) if not m["target"].startswith("fx")]}
+
+
 def synth_notes(patch, notes, dur, n, out):
     step = dur + 1.0
     r = render_patch(patch, notes=[{"note": m["key"], "start": i * step, "dur": dur + 0.2, "vel": m["vel"]}
@@ -179,9 +186,7 @@ def synth_notes(patch, notes, dur, n, out):
 def diagnose(cfg):
     out = ROOT / "renders" / "diagnose" / cfg["name"]
     out.mkdir(parents=True, exist_ok=True)
-    patch = cfg["patch"]
-    patch = json.loads(pathlib.Path(patch).read_text()) if isinstance(patch, str) else patch
-    patch = {**patch, "fx": []}  # the recording is dry
+    patch = dry(cfg["patch"])
     dur, notes = float(cfg.get("dur_s", 2.2)), cfg["notes"]
     n = int((dur + TAIL) * SR)
     fade = np.ones(n)

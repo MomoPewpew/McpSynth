@@ -35,13 +35,15 @@ renders/diagnose/violin.
 | violin_hybrids.py, violin_levels.py | The real levels on the synth: exact, a neighbour's, the smooth trend, a tilt, one shared EQ. |
 | violin_noise.py, violin_fuzz.py | The rosin noise, and each harmonic's fast wobble, swapped both ways. |
 | violin_engine.py, violin_tables.py, violin_gap.py | Why the engine's version trailed the offline one: the fit weights, the notes' balance, the rosin noise. |
+| violin_body_swings.py | Milestone 49: are the harmonics' loudness swings (vibrato sweeping them over resonances) what the synth lacks? |
 
 For held notes of any instrument, start here:
 
 | Script | What it does |
 | --- | --- |
 | ingredients.py | Takes a JSON config (recordings, keys, velocities, a patch), splits every note into harmonics, noise, pitch and onset, and swaps one at a time with the synth's. Prints the differences and the match score's prediction. |
-| melody.py | A blind melody round: patches against the recorded samples (an SFZ) playing the same notes. Do this early. |
+| melody.py | A blind melody round: patches against the recorded samples (an SFZ) playing the same notes. Do this early. Patches named in "wet" keep their reverb. |
+| melody_swaps.py | The same melody with each note split into harmonics and noise and the halves swapped between the recording and a patch (the noise can also be none, or noise shaped like the recording's). Tells which half spoils a melody. |
 | trumpet_curves.py, trumpet_attack.py, trumpet_engine.py | The trumpet's next three rounds (milestone 47): which tone curve, which part of the onset, and the engine's own version. They need the VSCO-2-CE trumpet and renders/diagnose/trumpet/config.json. |
 
 The method: if the rebuild of the reference from all its peaks sounds like the reference, every hybrid built

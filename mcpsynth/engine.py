@@ -1412,25 +1412,34 @@ FRICTION_T = 0.15
 FRICTION_GAIN = 1.5
 
 
-def _bow_speed(n: int, segs: list) -> list:
-    """The bow's speed per sample: FRICTION_V while a key is held, slewing with FRICTION_T."""
+def _bow_speed(n: int, segs: list, bite: dict | None = None) -> tuple:
+    """The bow's speed per sample: FRICTION_V while a key is held, slewing with FRICTION_T. bite: {key-down: the share
+    of its speed the bow has at once}. Also {key-down: the speed that added}."""
+    downs = {s0 for s0, _ in segs if s0 < n}
+    added = {}
     held = np.zeros(n, dtype=bool)
     for s0, s1 in segs:
         held[s0:min(s1, n)] = True
     k = 1 - math.exp(-1 / (FRICTION_T * SR))
     v, out = 0.0, [0.0] * n
     for i, h in enumerate(held.tolist()):
+        if bite and i in downs and bite[i] * FRICTION_V > v:
+            added[i] = bite[i] * FRICTION_V - v
+            v = bite[i] * FRICTION_V
         v += ((FRICTION_V if h else 0.0) - v) * k
         out[i] = v if (h or v > 1e-4) else -1.0  # -1 = the bow is lifted
-    return out
+    return out, added
 
 
 def friction_string(osc: PhysicalOsc, fq: list, br: list, dm: list, ps: list, segs: list,
-                    ords=None, seed: int = 0, oi: int = 0, hd=None) -> np.ndarray:
+                    ords=None, seed: int = 0, oi: int = 0, hd=None, vel=None) -> np.ndarray:
     """A bowed string (stick-slip): the string is split at the bow; each sample the bow grips or slides by the
     friction curve of the speed difference. Rust: engine.rs, the `friction` branch."""
     n = len(fq)
-    bow = _bow_speed(n, segs)
+    # tongue: a bowed string builds up over many periods, where a player has it swinging within a few. It starts with a
+    # share (tongue x velocity) of the steady motion already on it: Helmholtz's corner, a sawtooth of height speed / 2 beta
+    vl = np.ones(n) if vel is None else np.asarray(vel, dtype=np.float64)
+    bow, added = _bow_speed(n, segs, {s0: osc.tongue * float(vl[s0]) for s0, _ in segs if s0 < n} if osc.tongue else None)
     if osc.bow_noise and ords is not None:  # rosin and hair: the speed jitters by this fraction, every sample
         o = np.asarray(ords, dtype=np.int64)
         jit = np.ones(n)
@@ -1455,12 +1464,18 @@ def friction_string(osc: PhysicalOsc, fq: list, br: list, dm: list, ps: list, se
             beta = min(max(ps[i], 0.02), 0.5)
             nb = min(max(1, _round(N * beta)), mask)
             nn = min(max(1, N - nb), mask)
-        x0 = bbuf[(i - nb) & mask] if i >= nb else 0.0
-        x1 = bbuf[(i - nb - 1) & mask] if i > nb else 0.0
+        if i in added:
+            N2 = nb + nn
+            A = added[i] * N2 / (2 * nb)
+            for a in range(1, N2 + 1):
+                nbuf[(i - a) & mask] += A * (2 * (a % N2) / N2 - 1)
+                bbuf[(i - a) & mask] -= A * (2 * ((a - nb) % N2) / N2 - 1)
+        x0 = bbuf[(i - nb) & mask]  # (before the first samples arrive the line is empty, or holds the start above)
+        x1 = bbuf[(i - nb - 1) & mask]
         ap = c * x0 + x1 - c * ap
         lp = b * ap + p * lp
         bridge = -lp
-        nut = -nbuf[(i - nn) & mask] if i >= nn else 0.0
+        nut = -nbuf[(i - nn) & mask]
         v = bow[i]
         if v < 0:
             new = 0.0
@@ -1471,7 +1486,9 @@ def friction_string(osc: PhysicalOsc, fq: list, br: list, dm: list, ps: list, se
         bbuf[i & mask] = nut + new
         out[i] = lp * FRICTION_GAIN
     out = np.asarray(out)
-    if osc.excitation:
+    if osc.excitation and any(e.vel is not None or e.onset for e in osc.excitation):
+        out = tube_excite(out, fq, segs, np.ones(n) if vel is None else vel, osc.excitation)
+    elif osc.excitation:
         out = friction_excite(out, fq, segs, osc.excitation)
     return out
 
@@ -1929,8 +1946,8 @@ def tube_firs(table: list, q: int, vel: float) -> list:
 
 
 def tube_excite(x: np.ndarray, fq: list, segs: list, vel, table: list) -> np.ndarray:
-    """A blown tube's sound through its key's excitation filters, crossfading through the note's start (as
-    friction_excite otherwise). Rust: the tube branch, after the tube."""
+    """A blown tube's or bowed string's sound through its key's excitation filters, crossfading through the note's start (as
+    friction_excite otherwise). Rust: TubeExc::run."""
     starts = sorted({s0 for s0, _ in segs if s0 < len(x)})
     if not starts:
         return x
@@ -2021,7 +2038,7 @@ def physical_wave(osc: PhysicalOsc, freq, segs: list, ords, seed: int, oi: int, 
     seg_det = {s0: float(det[s0]) for s0, _ in segs if s0 < n} if det is not None else None
     fq, br, dm, ps, hd = (np.asarray(v, dtype=np.float64).tolist() for v in (freq, bright, dmul, pos, hard))
     if osc.exciter == "friction":
-        return body_filter(osc, friction_string(osc, fq, br, dm, ps, segs, ords, seed, oi, hd))
+        return body_filter(osc, friction_string(osc, fq, br, dm, ps, segs, ords, seed, oi, hd, vel))
     if osc.exciter == "hammer":
         return body_filter(osc, hammer_string(osc, fq, br, dm, ps, segs, hd, seg_st, seg_det))
     if osc.model == "tube":

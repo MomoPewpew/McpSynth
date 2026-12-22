@@ -565,6 +565,29 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
       made from one note B; the old preset C. The score ordered all 18 ranked pairs as the user did.
     - **Not tested:** a flute; the violin, where the score is still a weak guide (63%).
 
+49. **Back to the violin: how a bowed note starts, and the room (done):** twelve blind melody rounds
+    (`tools/diagnose/melody.py`; history in renders/diagnose/violin/predictions.md).
+    - **Ruled out by ear:**
+      - The noise: its colour, real or shaped, made no difference (`melody_swaps.py`).
+      - Fitted starts: each harmonic's colour, the loudness course or both, at full or half strength, ranked a tier or
+        two under the string's own start. Boosting the start sounded worse still.
+      - Repeating the bow's jitter at every key-down so starts can be fitted: rumble under 2 kHz.
+    - **`tongue` for bows** (both engines): at the key-down the string already has tongue x velocity of its steady
+      sawtooth (a Helmholtz motion seeded into the delay lines). It sounded even and synthetic at every strength tried
+      ("fast attack and release, homogenous tone"); the default 0 (the slow, uneven build-up) won every time.
+    - **What that comment meant, measured:** the recording's held harmonics swing 6.0 dB, the best patch's 1.9, the tongue
+      versions' 0.5. 250/400 ms after the bow leaves, the recording is at -29/-40 dB, the synth -41/-65. A short dense
+      room (reverb size 0, decay 0.5 s, no predelay) gives both: the vibrato sweeps harmonics over its narrow resonances.
+    - **How much room:** among heavy rooms (50-80 %) the most won and tied the recording. Beside lighter ones (0-65 % in
+      ten steps, the recording hidden once) the order flipped: 0-22 % A, 29-36 % B, 43-50 % C, 58-65 % D ("very
+      reverby"); 7-22 % hard to tell apart. Tiers are relative to the round: sweep a parameter's whole range in one round.
+    - **The refit alone is worth a tier:** levels from `fit_blown` (per layer and side, through the room) with no room:
+      A; the previous best fit (rounds 6-9, no room): C two rounds earlier.
+    - **Matcher:** `match_excitation` now fits bows with `fit_blown`: held levels per key and velocity layer, no onsets
+      (bows read the table through the tube path when entries have `vel` or `onset`). Measured with `bow_noise` 0.
+    - **Preset:** Matched Violin refitted at an 18 % room. Its Space macro sets 0-45 % (0.4 = as matched).
+    - **Not tested:** fast passages, other bowed strings, a room fitted by the matcher.
+
 ## Next (todo)
 
 - The Matched Violin in a DAW. Last DAW test (2026-12-10, Ardour, v0.28.0's Matched Salamander Piano): "the best modelled piano

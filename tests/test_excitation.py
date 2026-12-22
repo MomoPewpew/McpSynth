@@ -158,3 +158,19 @@ def test_a_tube_with_a_hammer_is_refused():
     both["oscillators"].append(_piano()["oscillators"][0])
     with pytest.raises(ValueError, match="one kind"):
         excitation.fit_blown(both, {0.8: {60: np.zeros((2, 100))}})
+
+
+def test_a_bows_held_levels_come_back_without_a_fitted_start():
+    truth = _violin([{"key": 60, "vel": 0.8, "points": [[1, -6], [2, 3], [3, -4], [4, 2], [8, -3]]},
+                     {"key": 72, "vel": 0.8, "points": [[1, 2], [2, -5], [3, 3], [8, -6]]}], bow_noise=0.0)
+    pv = Patch.model_validate(truth)
+    layers = {0.8: {k: np.asarray(studio._render_fast(pv, [Note(note=k, start=0, dur=2.3, vel=0.8)], 120.0, None), float)
+                    for k in (60, 72)}}
+    r = excitation.fit_blown(_violin(bow_noise=0.2), layers)
+    got = {e["key"]: e for e in r["patch"]["oscillators"][0]["excitation"]}
+    for e in truth["oscillators"][0]["excitation"]:
+        assert "onset" not in got[e["key"]] and got[e["key"]]["vel"] == 0.8
+        g = dict((round(a), b) for a, b in got[e["key"]]["points"])
+        d = [g[k] - v for k, v in e["points"][:4] if k in g]
+        assert np.ptp(d) < 3, (e["key"], d)
+    assert r["patch"]["oscillators"][0]["bow_noise"] == 0.2  # measured without it, kept in the patch

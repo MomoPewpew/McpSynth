@@ -747,7 +747,7 @@ struct TubeState {
 struct PhysSpec {
     /// hammer: the excitation filter per MIDI key (time-reversed), empty without a table
     exc: Vec<Vec<f64>>,
-    /// blown tube: its excitation filters
+    /// blown tube, or a bow whose table has vel or onset: its excitation filters
     texc: Option<TubeExc>,
     string: bool,
     exciter: Exciter,
@@ -966,7 +966,7 @@ fn excitation_fir(table: &[ExcitationKey], q: i64, sr: f64, taps48: f64) -> Vec<
     out
 }
 
-/// A tube's excitation filters (Python: tube_firs): per velocity layer, onset knot and MIDI key, time-reversed.
+/// A tube's or a bowed string's excitation filters (Python: tube_firs): per velocity layer, onset knot and MIDI key, time-reversed.
 struct TubeExc {
     vels: Vec<f64>,
     /// ONSET_KNOTS' length, or 1 without an onset (the held sound only)
@@ -1025,6 +1025,46 @@ impl TubeExc {
         for ((o, &a), &b) in out.iter_mut().zip(f(lo)).zip(f(hi)) {
             *o = (1.0 - w) * a as f64 + w * b as f64;
         }
+    }
+
+    /// One sample through the key's filters (Python: tube_excite). mem: 2 x PHYS_BUF for the two blended filters,
+    /// then the history ring. at: the voice's sample and its last key-down.
+    #[allow(clippy::too_many_arguments)]
+    fn run(&self, x: f64, mem: &mut [f64], ew: &mut usize, eq: &mut usize, evel: &mut f64, ej: &mut usize, at: (u64, u64), f0: f64, vel: f64, sr: f64) -> f64 {
+        let et = self.taps;
+        let (i, on) = at;
+        let (firs, ring) = mem.split_at_mut(2 * PHYS_BUF);
+        let ring = &mut ring[..2 * et];
+        if i == 0 {
+            ring.fill(0.0);
+            *ew = 0;
+        }
+        if i == on {
+            *eq = (69.0 + 12.0 * (f0 / 440.0).log2() + 0.5).floor().clamp(0.0, 127.0) as usize;
+            *evel = vel;
+            *ej = usize::MAX;
+        }
+        let t = (i - on) as f64 / sr;
+        let j = if self.knots == 1 { 0 } else { ONSET_KNOTS.iter().rposition(|&k| k <= t).unwrap_or(0) };
+        let (ha, hb) = firs[..2 * et].split_at_mut(et);
+        let blooming = j + 1 < self.knots;
+        if j != *ej {
+            *ej = j;
+            self.blend(*eq, j, *evel, ha);
+            if blooming {
+                self.blend(*eq, j + 1, *evel, hb);
+            }
+        }
+        ring[*ew] = x;
+        ring[*ew + et] = x;
+        let past = &ring[*ew + 1..*ew + et + 1];
+        let mut s = dot(ha, past);
+        if blooming {
+            let w = (t - ONSET_KNOTS[j]) / (ONSET_KNOTS[j + 1] - ONSET_KNOTS[j]);
+            s += w * (dot(hb, past) - s);
+        }
+        *ew = (*ew + 1) % et;
+        s
     }
 }
 
@@ -1688,6 +1728,8 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
                     PhysExciter::Lips => Exciter::Lips,
                 };
                 let blown = matches!(exciter, Exciter::Reed | Exciter::Jet | Exciter::Lips);
+                // per loudness and through the onset: always for tubes, for a bow when its table says so
+                let shaped = |t: &Vec<ExcitationKey>| !t.is_empty() && (blown || matches!(exciter, Exciter::Friction) && t.iter().any(|e| e.vel.is_some() || e.onset.is_some()));
                 let string = string && !blown;
                 let string = string || matches!(exciter, Exciter::Friction | Exciter::Hammer); // strings only (the validator says so)
                 let modes = phys_modes(*material);
@@ -1737,9 +1779,9 @@ pub fn compile(patch: Patch, sr: f32) -> CompiledPatch {
                     },
                     strings: (*strings).clamp(1, 3) as usize,
                     det_c: *string_detune_cents,
-                    texc: excitation.as_ref().filter(|t| blown && !t.is_empty()).map(|t| TubeExc::new(t, srf)),
+                    texc: excitation.as_ref().filter(|t| shaped(t)).map(|t| TubeExc::new(t, srf)),
                     exc: match excitation {
-                        Some(t) if !t.is_empty() && !blown => {
+                        Some(t) if !t.is_empty() && !shaped(t) => {
                             let taps = if matches!(exciter, Exciter::Friction) { FRICTION_EXC_TAPS } else { EXC_TAPS };
                             (0..128).map(|q| excitation_fir(t, q, srf, taps)).collect()
                         }
@@ -4101,39 +4143,8 @@ impl Synth {
                                 }
                                 buf[(i & bmask) as usize] = new;
                                 if let Some(te) = &ps.texc {
-                                    // the key's excitation filters on the tube's sound (Python: tube_excite)
-                                    let et = te.taps;
-                                    let (firs, ring) = strings[oi * OSC_BUF + PHYS_BUF..(oi + 1) * OSC_BUF].split_at_mut(2 * PHYS_BUF);
-                                    let ring = &mut ring[..2 * et];
-                                    if i == 0 {
-                                        ring.fill(0.0);
-                                        st.ew = 0;
-                                    }
-                                    if i == v.seg_on {
-                                        st.eq = (69.0 + 12.0 * (f0 / 440.0).log2() + 0.5).floor().clamp(0.0, 127.0) as usize;
-                                        st.evel = v.vel;
-                                        st.ej = usize::MAX;
-                                    }
-                                    let t = (i - v.seg_on) as f64 / sr;
-                                    let j = if te.knots == 1 { 0 } else { ONSET_KNOTS.iter().rposition(|&k| k <= t).unwrap_or(0) };
-                                    let (ha, hb) = firs[..2 * et].split_at_mut(et);
-                                    let blooming = j + 1 < te.knots;
-                                    if j != st.ej {
-                                        st.ej = j;
-                                        te.blend(st.eq, j, st.evel, ha);
-                                        if blooming {
-                                            te.blend(st.eq, j + 1, st.evel, hb);
-                                        }
-                                    }
-                                    ring[st.ew] = s;
-                                    ring[st.ew + et] = s;
-                                    let past = &ring[st.ew + 1..st.ew + et + 1];
-                                    s = dot(ha, past);
-                                    if blooming {
-                                        let w = (t - ONSET_KNOTS[j]) / (ONSET_KNOTS[j + 1] - ONSET_KNOTS[j]);
-                                        s += w * (dot(hb, past) - s);
-                                    }
-                                    st.ew = (st.ew + 1) % et;
+                                    let mem = &mut strings[oi * OSC_BUF + PHYS_BUF..(oi + 1) * OSC_BUF];
+                                    s = te.run(s, mem, &mut st.ew, &mut st.eq, &mut st.evel, &mut st.ej, (i, v.seg_on), f0, v.vel, sr);
                                 }
                             } else if hammer {
                                 // hammered strings, each split at the hammer (Python: hammer_string)
@@ -4287,6 +4298,11 @@ impl Synth {
                                     st.eq = (69.0 + 12.0 * (f0 / 440.0).log2() + 0.5).floor().clamp(0.0, 127.0) as usize;
                                 }
                                 let held = v.off.is_none_or(|o| v.t < o);
+                                let mut added = 0.0;
+                                if v.t == v.seg_on && ps.tongue * v.vel * FRICTION_V > st.bow_v {
+                                    added = ps.tongue * v.vel * FRICTION_V - st.bow_v;
+                                    st.bow_v = ps.tongue * v.vel * FRICTION_V;
+                                }
                                 st.bow_v += (if held { FRICTION_V } else { 0.0 } - st.bow_v) * (1.0 - (-1.0 / (FRICTION_T * sr)).exp());
                                 let speed = if held || st.bow_v > 1e-4 {
                                     if ps.bow_noise > 0.0 {
@@ -4308,12 +4324,23 @@ impl Synth {
                                 let i = v.t;
                                 let (nb, nn) = (st.nb, st.nn);
                                 let (neck, bridge_buf) = buf.split_at_mut(HALF as usize);
-                                let x0 = if i >= nb { bridge_buf[((i - nb) & HMASK) as usize] } else { 0.0 };
-                                let x1 = if i > nb { bridge_buf[((i - nb - 1) & HMASK) as usize] } else { 0.0 };
+                                if added > 0.0 {
+                                    // a share of the steady motion is already on the string: a sawtooth of height speed / 2 beta
+                                    let n2 = nb + nn;
+                                    let h = added * n2 as f64 / (2 * nb) as f64;
+                                    for a in 1..=n2 {
+                                        let j = (i.wrapping_sub(a) & HMASK) as usize;
+                                        neck[j] += h * (2.0 * (a % n2) as f64 / n2 as f64 - 1.0);
+                                        bridge_buf[j] -= h * (2.0 * ((a + n2 - nb) % n2) as f64 / n2 as f64 - 1.0);
+                                    }
+                                }
+                                // (before the first samples arrive the line is empty, or holds that start)
+                                let x0 = bridge_buf[(i.wrapping_sub(nb) & HMASK) as usize];
+                                let x1 = bridge_buf[(i.wrapping_sub(nb + 1) & HMASK) as usize];
                                 st.ap = st.c * x0 + x1 - st.c * st.ap;
                                 st.lp = st.b * st.ap + st.p * st.lp;
                                 let bridge = -st.lp;
-                                let nut = if i >= nn { -neck[((i - nn) & HMASK) as usize] } else { 0.0 };
+                                let nut = -neck[(i.wrapping_sub(nn) & HMASK) as usize];
                                 let new = if speed < 0.0 {
                                     0.0
                                 } else {
@@ -4324,7 +4351,10 @@ impl Synth {
                                 neck[(i & HMASK) as usize] = bridge + new;
                                 bridge_buf[(i & HMASK) as usize] = nut + new;
                                 s = st.lp * ps.gain;
-                                if !ps.exc.is_empty() {
+                                if let Some(te) = &ps.texc {
+                                    let mem = &mut strings[oi * OSC_BUF + PHYS_BUF..(oi + 1) * OSC_BUF];
+                                    s = te.run(s, mem, &mut st.ew, &mut st.eq, &mut st.evel, &mut st.ej, (i, v.seg_on), f0, v.vel, sr);
+                                } else if !ps.exc.is_empty() {
                                     // the key's excitation filter on the string's sound (Python: friction_excite)
                                     let eh = &ps.exc[st.eq];
                                     let et = eh.len();

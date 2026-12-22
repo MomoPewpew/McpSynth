@@ -3,6 +3,7 @@
     .venv/bin/python tools/diagnose/melody.py <config.json>
 Config: {"name": "clarinet", "sfz": "<file>", "notes": [[key or null, beats, velocity], ...], "beat_s": 0.5,
          "patches": {"matched": "<preset.json or a patch>", ...}}
+Patches play without their reverb and delay, except those named in "wet": [...] (a room that is part of the tone).
 Single notes trimmed to their onsets hide a late start and say nothing about note ends: do this round early (the
 trumpet's fourth round was an A with notes that took 100 ms to speak). A null key is a rest and ends a phrase; each
 phrase is brought to the same loudness in every version, so the samples' own recording levels don't decide.
@@ -18,6 +19,7 @@ from scipy.io import wavfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
+from ingredients import dry  # noqa: E402
 from mcpsynth import sfz, studio  # noqa: E402
 from mcpsynth.engine import SR  # noqa: E402
 
@@ -36,8 +38,7 @@ def main(cfg):
     patches = {"samples": {"name": "samples", "oscillators": [{"type": "sampler", "instrument": inst}],
                            "envelopes": {"amp": {"attack_s": 0.002, "sustain": 1, "release_s": 0.12}}}}
     for n, p in cfg["patches"].items():
-        p = json.loads(pathlib.Path(p).read_text()) if isinstance(p, str) else p
-        patches[n] = {**p, "fx": []}
+        patches[n] = json.loads(pathlib.Path(p).read_text()) if n in cfg.get("wet", []) else dry(p)
     loud = [max((x["vel"] for x in notes if a <= x["start"] < b), default=1) for a, b in zip(cuts, cuts[1:] + [end])]
     wavs = {}
     for n, p in patches.items():

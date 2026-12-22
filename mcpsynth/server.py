@@ -427,10 +427,12 @@ def match_excitation(patch: dict[str, Any], instrument: str, vel: float = 0.6, e
     (keeping each note's energy, within 24 dB) becomes the `excitation` table of every hammer oscillator; keys in
     between blend. A hammer panned past halfway is fitted to that channel of the recording (twin strings panned
     hard left and right get each microphone's own pattern: the recording's stereo image, a piano's "depth").
-    Friction bows (physical, exciter 'friction': violins) get each key's SMOOTH trend instead: their held part
-    (0.35-2 s) is measured, each harmonic's energy up to 16 kHz, the patch as the median of 5 takes; the table is a
-    smooth curve per key over the harmonics (the exact pattern held still sounded worse than none: on a violin,
-    vibrato keeps it moving), applied to the string's sound. Panned bows get their own channel, as hammers do.
+    Friction bows (physical, exciter 'friction': violins) get each harmonic's held level (0.6-2 s) per key for every
+    velocity layer, as tubes do, but no fitted start: blind on a violin, the string's own slow, uneven build-up
+    (tongue 0) beat every fitted one, and a cleaner start (tongue above 0) sounded even and synthetic. Panned bows
+    get their own channel, as hammers do. A bow's tone also lives in the body and room: a light, short reverb
+    (size 0, decay 0.5 s, no predelay, mix 0.15-0.25) on the patch before fitting is measured through, and was
+    heard as part of the violin; much more is heard as reverb.
     Blown tubes (physical, model 'tube': brass, reeds, flutes) get each harmonic's exact level per key for every
     velocity layer (up to 4; vel is ignored), and how each harmonic enters over the note's first 0.6 s: blind on a
     trumpet, each of the three was worth a tier. The notes must hold for over a second. Start from a tube with
@@ -449,7 +451,7 @@ def match_excitation(patch: dict[str, Any], instrument: str, vel: float = 0.6, e
         return json.dumps({"ok": False, "errors": e.errors})
     try:
         step, raw = max(1, int(every)), patch if isinstance(patch, dict) else p.model_dump(mode="json", exclude_none=True)
-        if excitation.tubes(raw):
+        if excitation.tubes(raw) or excitation._bows(raw):
             layers = {v: keytrack.instrument_notes(instrument, v, step) for v in keytrack.velocity_layers(instrument)}
             layers = {v: ns for v, ns in layers.items() if ns}
             if not layers:

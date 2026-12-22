@@ -575,6 +575,17 @@ CASES = {
                                "lfos": [{"shape": "triangle", "rate_hz": 3}],
                                "modulation": [{"source": "lfo1", "target": "osc1.brightness", "amount": 0.3}]},
                               "chord"),
+    "phys_friction_onset": ({"oscillators": [
+        {"type": "physical", "exciter": "friction", "decay_s": 6, "brightness": 0.7, "position": 0.1, "hardness": 0.6,
+         "bow_noise": 0.2, "tongue": 0.7, "body": "violin", "body_mix": 0.6,
+         "excitation": [
+             {"key": 55, "vel": 0.3, "points": [[1, 2], [2, -6], [5, -20]]},
+             {"key": 76, "vel": 0.3, "points": [[1, 2], [3, -10]]},
+             {"key": 55, "vel": 0.9, "points": [[1, -6], [2, 4], [5, -3], [12, -12]],
+              "onset": [[8, -5, -14, -20], [6, -2, -9, -12], [3, 0, -4, -8], [1, 0, -2, -4], [0, 0, 0, -2]]},
+             {"key": 76, "vel": 0.9, "points": [[1, 2], [3, 6], [8, -10]]}]}],
+        "voice": {"mode": "legato", "glide_s": 0.05}, "lfos": [{"shape": "sine", "rate_hz": 5.5}],
+        "modulation": [{"source": "lfo1", "target": "pitch", "amount": 0.1}]}, "slides"),
     "phys_tube_excitation": ({"oscillators": [
         {"type": "physical", "model": "tube", "exciter": "lips", "brightness": 1, "hardness": 0.3, "position": 0,
          "tongue": 0.8, "excitation": [

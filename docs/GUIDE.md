@@ -168,11 +168,15 @@ the table is relative to the patch's own pattern, so change hardness, position o
 Ear-tested (Matched Salamander Piano, blind): the bass lost its boom and "feels fuller"; a melody tied (a better
 "sound shape", a little less fullness up top).
 
-**Bowed strings** (friction): the same call fits a violin, differently. It reads the held part of each note (0.35-2 s,
-up to 16 kHz) and writes each key's smooth tone curve and loudness, not the exact pattern (held still, that sounded
-worse than none: vibrato keeps a real violin's moving). Use two identical friction strings panned hard left and
-right, `bow_noise` 0, and no reverb while fitting; add the room after. Ear-tested (Matched Violin, blind): A against
-the plain Violin's B on a melody.
+**Bowed strings** (friction): the same call fits a violin the way it fits a tube: each harmonic's held level (0.6-2 s)
+per key and velocity layer, but no fitted start. Use two identical friction strings panned hard left and right and
+`tongue` 0: the string then builds up over ~0.3 s, some keys settling into an uneven, rougher motion, and that
+beat every cleaner start tried (`tongue` 0.15-1, alone or with each harmonic's recorded start fitted on top: "fast
+attack and release, homogeneous tone"). Part of a violin's tone is its body and room: the held harmonics swing ~6 dB
+as the vibrato sweeps them over resonances, and notes ring on after the bow leaves. Put a short dense room on the
+patch before fitting (reverb size 0, decay 0.5 s, predelay 0, damping 8000 Hz, width 1, mix 0.15-0.25); the fit
+measures through it. Blind on a melody, 0-22 % ranked A and much more was heard as reverb. Ear-tested (Matched Violin):
+A, the recording alone in S. Its tone was never the problem; how notes start and end was.
 
 **Blown tubes** (brass, reeds, flutes; model 'tube'): the same call keeps each harmonic's exact level, for every
 velocity layer of the instrument, plus how each harmonic enters over the first 0.6 s (a trumpet's high overtones

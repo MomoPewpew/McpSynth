@@ -422,20 +422,57 @@ def _course(rel: np.ndarray, weights: np.ndarray) -> np.ndarray:
 
 
 def fit_blown(patch: dict, layers: dict[float, dict[int, np.ndarray]]) -> dict:
-    """The patch with an excitation table on each tube: per velocity layer {vel: {key: (2, n)}} and key, each
+    """The patch with an excitation table on each tube or bow: per velocity layer {vel: {key: (2, n)}} and key, each
     harmonic's held level and how it gets there. One offset is taken out of the loudest layer (the recording's
-    balance between notes stays); softer layers get each key's energy from it, as velocity already sets loudness."""
-    blown = tubes(patch)
-    if not blown or _hammers(patch) or _bows(patch):
-        raise ValueError("fit one kind at a time: a patch with blown tubes and no hammers or bows")
+    balance between notes stays); softer layers get each key's energy from it, as velocity already sets loudness.
+    Oscillators panned past halfway are fitted to that side of the recording, each side centred. Bows get the held
+    levels only: their string starts each note its own way (tongue 0: slow and uneven, as a violin's)."""
+    driven = tubes(patch) or _bows(patch)
+    if not driven or _hammers(patch) or (tubes(patch) and _bows(patch)):
+        raise ValueError("fit one kind at a time: a patch with blown tubes, or with bows, and nothing hammered")
+    chans = {i: _channel(patch["oscillators"][i]) for i in driven}
+    bowed = not tubes(patch)
+    bare = _strip(patch)
+    for o in bare["oscillators"]:
+        if "bow_noise" in o:
+            o["bow_noise"] = 0.0  # (its random jitter now and then changes how a note vibrates: measure the usual way)
+    syn = {vel: _render(bare, sorted(notes), vel, BLOWN_HOLD, BLOWN_STEP) for vel, notes in layers.items()}
+    tables, rows = {}, []
+    for ch in sorted(set(chans.values()), key=lambda c: -1 if c is None else c):
+        tables[ch], r = _blown_table(layers, syn, ch)
+        rows += r
+    if bowed:  # blind on a violin, every fitted start (colour, loudness, or both) ranked under the string's own
+        for table in tables.values():
+            for e in table:
+                e.pop("onset")
+    out = json.loads(json.dumps(patch))
+    for i in driven:
+        out["oscillators"][i]["excitation"] = tables[chans[i]]
+    from .audiomatch import LATE_MS, speaks_ms
+    sides = {"left": 0, "right": 1, "mid": None}
+    for vel, notes in layers.items():
+        after = _render(out, sorted(notes), vel, BLOWN_HOLD, BLOWN_STEP)
+        for r in rows:
+            if r["vel"] == vel:
+                k, ch = r["key"], sides[r["channel"]]
+                f0 = 440 * 2 ** ((k - 69) / 12)
+                r["after"] = _bow_corr(_blown_note(_pick(notes[k], ch), f0)[0], _blown_note(_pick(after[k], ch), f0)[0])
+                r["speaks_ms"] = round(speaks_ms(after[k]))
+    said = [f"excitation set on osc{i + 1}" for i in driven]
+    slow = [r["key"] for r in rows if r["speaks_ms"] > 2 * LATE_MS]
+    if slow:
+        said.append(f"keys {sorted(set(slow))} take over {2 * LATE_MS:.0f} ms to sound after the key-down: they will "
+                    f"feel late to play (tubes: raise tongue, or hardness, and fit again; bows: a shorter amp attack)")
+    return {"patch": out, "keys": rows, "notes": said}
+
+
+def _blown_table(layers: dict, syn: dict, ch: int | None) -> tuple[list, list]:
     table, rows, loud = [], [], {}
     for vel in sorted(layers, reverse=True):
-        notes = layers[vel]
-        syn = _render(_strip(patch), sorted(notes), vel, BLOWN_HOLD, BLOWN_STEP)
         made = []
-        for k in sorted(notes):
+        for k in sorted(layers[vel]):
             f0 = 440 * 2 ** ((k - 69) / 12)
-            (R, rr), (P, pr) = _blown_note(notes[k], f0), _blown_note(syn[k], f0)
+            (R, rr), (P, pr) = _blown_note(_pick(layers[vel][k], ch), f0), _blown_note(_pick(syn[vel][k], ch), f0)
             ks = sorted(set(R) & set(P))
             if len(ks) < 2:
                 continue
@@ -447,7 +484,8 @@ def fit_blown(patch: dict, layers: dict[float, dict[int, np.ndarray]]) -> dict:
             on = np.clip((rr - _course(rr, w)[:, None]) - (pr - _course(pr, w)[:, None]), -ONSET_CLIP_DB, ONSET_CLIP_DB)
             gain = float(10 * np.log10(w.sum() / np.sum([10 ** (P[j] / 10) for j in ks])))
             made.append((k, ks, d, on, gain))
-            rows.append({"key": k, "vel": vel, "harmonics": len(ks), "before": _bow_corr(R, P)})
+            rows.append({"key": k, "vel": vel, "channel": {0: "left", 1: "right", None: "mid"}[ch],
+                         "harmonics": len(ks), "before": _bow_corr(R, P)})
         if not made:
             raise ValueError("no key had partials to compare (are the notes pitched and held for over a second?)")
         mean = float(np.mean([m[4] for m in made]))
@@ -462,20 +500,4 @@ def fit_blown(patch: dict, layers: dict[float, dict[int, np.ndarray]]) -> dict:
                           "onset": [[round(float(v), 1) for v in row] for row in on]})
         loud = loud or {m[0]: m[4] - mean for m in made}
     table.sort(key=lambda e: (e["vel"], e["key"]))
-    out = json.loads(json.dumps(patch))
-    for i in blown:
-        out["oscillators"][i]["excitation"] = table
-    from .audiomatch import LATE_MS, speaks_ms
-    for vel, notes in layers.items():
-        after = _render(out, sorted(notes), vel, BLOWN_HOLD, BLOWN_STEP)
-        for r in rows:
-            if r["vel"] == vel:
-                f0 = 440 * 2 ** ((r["key"] - 69) / 12)
-                r["after"] = _bow_corr(_blown_note(notes[r["key"]], f0)[0], _blown_note(after[r["key"]], f0)[0])
-                r["speaks_ms"] = round(speaks_ms(after[r["key"]]))
-    said = [f"excitation set on osc{i + 1}" for i in blown]
-    slow = [r["key"] for r in rows if r["speaks_ms"] > 2 * LATE_MS]
-    if slow:
-        said.append(f"keys {sorted(set(slow))} take over {2 * LATE_MS:.0f} ms to sound after the key-down: they will "
-                    f"feel late to play (raise tongue, or hardness, and fit again)")
-    return {"patch": out, "keys": rows, "notes": said}
+    return table, rows
