@@ -169,7 +169,10 @@ def match_audio(path: str, at_s: Optional[float] = None, time_s: float = 120.0,
     Length macros (fit at 0.5), its distance (0 = identical; real instruments: ~0.5 good, ~1 same family) and a
     WAV; plus target_wav, the matched slice. speaks_ms: how long after the key-down it sounds. too_close_to_call marks
     the candidates the score can't rank (within 1.6x of the best; up to 5 are returned then): don't name a winner,
-    have the user rank them with ab_test, target_wav as the reference. Let THEM pick; then refine the pick by hand (effects, velocity, space) as usual. Held notes also try a real
+    have the user rank them with ab_test, target_wav as the reference. Each candidate also has a melody_wav: when
+    the file holds a phrase, the candidate playing its notes (each levelled to the recording's), beside
+    melody_reference_wav, the phrase itself: rank those too, since late starts and note ends show in a phrase first.
+    On a single note there is no phrase: the melody_wav plays a tune around it, and melody_reference_wav is null. Let THEM pick; then refine the pick by hand (effects, velocity, space) as usual. Held notes also try a real
     bow on a string (physical), and blown tubes (lips, reed, flute jet; notes over a second), the tone taken from the recording, with Brightness and
     Vibrato macros; given the instrument's other notes, follow with match_excitation. One note is matched: across the keyboard
     the layout's key tracking is assumed, so check other notes."""
@@ -441,9 +444,12 @@ def match_excitation(patch: dict[str, Any], instrument: str, vel: float = 0.6, e
     Fit hammers, bows and tubes separately (one kind per patch).
     Run it last, after match_key_tracking: it is measured against the patch as it stands, so retune hardness,
     position or brightness afterwards and the table is stale (run it again). Returns the patch, per key the
-    partials used and how well the level pattern matched before and after (correlation, 1 = the same), and two WAVs
-    of an octave run (instrument, patch) to play to the user."""
-    from . import excitation, keytrack
+    partials used and how well the level pattern matched before and after (correlation, 1 = the same), two WAVs
+    of an octave run (instrument, patch) to play to the user, and a melody in both (melody_instrument_wav,
+    melody_patch_wav: a loud slurred phrase, a soft low one and a quick high one across the sampled keys, each phrase
+    at the same loudness in both). Rank fits blind on the melody (ab_test, melody_instrument_wav as the reference):
+    late starts, note ends and the balance of soft and loud were each heard there first, not in single notes."""
+    from . import excitation, keytrack, melody
     try:
         p = studio.parse_patch(patch)
     except studio.PatchError as e:
@@ -464,6 +470,7 @@ def match_excitation(patch: dict[str, Any], instrument: str, vel: float = 0.6, e
                 raise ValueError(f"no attack samples at velocity {vel} in instrument {instrument}")
             r = excitation.fit(raw, notes, vel=vel)
         r.update(keytrack.demo_wavs(notes, r["patch"], studio.RENDERS, studio.slugify(p.name), vel=vel))
+        r.update(melody.for_instrument(r["patch"], instrument, sorted(notes), studio.RENDERS, studio.slugify(p.name)))
         _checked(r)
     except ValueError as e:
         return _errors(e)

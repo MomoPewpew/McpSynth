@@ -595,6 +595,47 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     - **Preset:** Matched Violin refitted at an 18 % room. Its Space macro sets 0-45 % (0.4 = as matched).
     - **Not tested:** fast passages, other bowed strings. The room is not added by the matcher: none and ~20 % tied.
 
+50. **A pretrained audio embedding as the score? (tried, not kept, 2026-12-23):** `tools/embedtest.py` replays the same
+    72 blind rounds as `eartest.py`, with the same notes and the same placement in each example. It embeds every note
+    and the whole clip with PANNs Cnn14 (every conv block and the embedding), CLAP (`laion/larger_clap_music`), AST
+    (AudioSet, every second layer) and MERT-v1-95M (every layer). Each is compared to the recording by cosine distance of
+    the time average, the average plus spread, and the aligned frames one by one: 156 terms. The models live in their
+    own venv (`~/.cache/mcpsynth-embed`; see the script's docstring), not in the project's.
+    - **Synth against synth, the current score:** piano 75%, violin 65%, trumpet 87%, clarinet 100% (15 pairs).
+    - **Best embedding on the violin: 68%** (AST layer 0, the patch projection: little more than a spectrogram), with
+      piano 80% but trumpet 69% and clarinet 47%. PANNs' embedding 67% (piano 65%), MERT's frames 61-65%. All inside
+      the score's 90% range (56-73%), and the best of 156 terms is expected to look that good by chance. Whole clips
+      did worse than notes. CLAP was among the weakest (violin 48-61%).
+    - **Added to the score** (ranked within each round, weights 0.25-1): violin 64-68%, and every gain cost the
+      clarinet or the trumpet.
+    - **Round by round** the embeddings win violin rounds the score loses and lose rounds it wins, with no model
+      doing that consistently. The bow-noise round (20 pairs) is a coin flip for all of them.
+    - **What that says:** what the user hears in the violin isn't in a general-purpose embedding either. These models
+      tell instruments apart, not one violin take from a slightly different one. A metric trained on the saved rounds
+      themselves is the remaining route, but at ~300 violin pairs from one tune it would overfit. More rounds of new
+      instruments are the better use of listening time.
+    - **Two traps found on the way:** panns_inference leaves Cnn14 in training mode (SpecAugment drops random stripes,
+      so every run differs), and CLAP's default `fusion` crops clips over 10 s at random. The script fixes both.
+
+51. **The melody round as a tool (done, unreleased, 2026-12-23):** `mcpsynth/melody.py`. Late starts, note balance
+    and note ends were all heard first in melodies (milestones 47-49), so the match tools now render one.
+    - **`match_excitation`** returns `melody_instrument_wav` and `melody_patch_wav`: the default tune (the violin
+      and clarinet rounds' shape: a loud slurred phrase, a soft low one, a quick high one, 27 keys) across the
+      instrument's sampled keys, played by its own samples and by the fitted patch, each phrase at the same
+      loudness in both, -20 LUFS. Ready for `ab_test`.
+    - **`match_audio`** gives each candidate a `melody_wav`. On a phrase the candidate plays the phrase's own notes
+      beside `melody_reference_wav` (the phrase, from its first note, up to 30 s), each note levelled to the
+      recording's over its first 1.5 s, since a velocity read from a recording would be a guess. On one note: the
+      tune around it, no reference.
+    - **Transcribing a phrase:** `find_notes` splits on loudness, so slurred notes merged (the violin tune's soft
+      phrase read as one note: 10 of 20 found). Now each note is split again where the pitch settles over 0.7
+      semitones away for 75 ms (vibrato and single misread frames don't); notes too short to follow get one pitch.
+      On the violin and clarinet sample melodies: 20 of 20 and 18 of 19 notes, none spurious. The miss is a 0.12 s
+      slurred clarinet note.
+    - **Not done:** velocity from the recording (levelled instead), legato between transcribed notes (each is
+      lifted before the next), and `match_key_tracking` still returns only its octave run.
+    - `tools/diagnose/melody.py` now uses the module and plays the default tune when the config has no `notes`.
+
 ## Next (todo)
 
 - The Matched Violin in a DAW. Last DAW test (2026-12-10, Ardour, v0.28.0's Matched Salamander Piano): "the best modelled piano
@@ -606,14 +647,11 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
   - Bright settings ring more partials above 3 kHz (98 peaks vs the real's 69).
   If the piano's top end or treble sustain is ever called synthetic, start with the first one.
 - Ideas after milestone 49 (2026-12-22), roughly in order:
-  1. Score from a pretrained audio embedding (CLAP, PANNs or OpenL3): replay the saved rounds (`tools/eartest.py`)
-     against embedding distance. Worth it if the violin beats 65% without the trumpet, clarinet or piano losing. Cheap,
-     needs no listening.
+  1. ~~Score from a pretrained audio embedding~~: tried in milestone 50, no better than the score.
   2. A fitted violin body: a dense per-microphone body filter estimated from the recording, so vibrato sweeps the
      harmonics over narrow resonances and makes the ~6 dB swings itself ("homogeneous tone"; the room only faked it).
      Test it first as a blind swap round with the diagnose tools; if it wins, add it to the engine and the matcher.
-  3. The melody round as a tool: `match_excitation` and `match_audio` return a melody render beside the recording.
-     The late starts, note balance and note ends were all heard first in melodies.
+  3. ~~The melody round as a tool~~: done in milestone 51.
   - Engine:
     - Legato and transitions: slurs, glides, bow changes with the string still sounding. No round has tested any.
     - A living vibrato: rate and depth varying note to note and starting late, the spread fitted from the recording.

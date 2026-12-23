@@ -61,8 +61,14 @@ When the user wants "this sound" from an audio file, run `match_audio(path)` rat
     real instrument, around 1 the same family, over ~1.5 a different sound;
   - its `terms`: spectrum, envelope, timbre, stretch (pitched), decay (decaying notes). The largest says what's
     off: a large stretch on a piano means unstretched partials (wavetable, FM, subtractive can't stretch);
-  - a WAV, plus a finished patch with Brightness and Length macros (the fit sits at 0.5).
-- **Then:** `play` the `target_wav` and the candidates to the user and let them choose. Refine the choice by hand:
+  - a WAV, plus a finished patch with Brightness and Length macros (the fit sits at 0.5);
+  - a `melody_wav`. When the file holds a phrase, the candidate plays the phrase's own notes, found by onset and by
+    pitch (slurred notes have no onset of their own), each note levelled to the recording's. Rank these blind
+    beside `melody_reference_wav`, the phrase itself. A file of one note has no phrase to copy: `melody_wav` plays a
+    tune around it, and `melody_reference_wav` is null.
+- **Then:** let the user rank the candidates blind (`ab_test`): the notes against `target_wav`, and the melodies
+  against `melody_reference_wav` when there is one. Late starts, note ends and the balance of soft and loud were
+  each heard first in melodies. Refine the choice by hand:
   effects, velocity, key tracking (only one note was matched), space. The result is a starting point.
 - **Limits:**
   - One note is matched, so the result can't capture what changes across the keyboard.
@@ -186,6 +192,14 @@ for over a second; sample every third or fourth key or closer. Ear-tested on a t
 preset's C; without the onsets, without the soft curves, or on keys between the sampled ones: B.
 On a melody it tied with the recorded samples themselves (S), and so did a clarinet (reed: position 0.4, hardness
 0.3, `tongue` 1), in its first round.
+
+**The melody round:** besides the octave run, `match_excitation` returns `melody_instrument_wav` and
+`melody_patch_wav`: the instrument's own samples and the fitted patch playing one tune, each phrase at the same
+loudness in both. The tune is a loud slurred phrase, a soft low one and a quick high one, across the sampled keys.
+Give the patch's melody (and any alternatives fitted the same way) to `ab_test` with `melody_instrument_wav` as the
+reference, early: single notes hide a late start (the trumpet's fourth round was an A with notes that took 100 ms
+to speak). For more versions, or your own notes, use `tools/diagnose/melody.py`; without `notes` it plays the same
+tune.
 
 ### When a model "isn't right" and every knob ties
 

@@ -1546,9 +1546,21 @@ def match_file(path, at_s: float | None = None, time_s: float = 120.0, layouts=L
             wavfile.write(w, SR, np.ascontiguousarray(y.T.astype(np.float32)))
             row["wav"] = str(w)
         res["candidates"].append(row)
+    if out_dir and res["candidates"]:
+        from . import melody
+        m = melody.for_recording(x, [c["patch"] for c in res["candidates"]], out_dir, stem, a.midi)
+        for row, w in zip(res["candidates"], m.pop("melody_wavs")):
+            row["melody_wav"] = w
+        res.update(m)
     close = sum(c["too_close_to_call"] for c in res["candidates"])
     res["next"] = (f"The first {close} are too close for the score to call (it agrees with the user's ears ~70% of the time "
                    f"at this distance): let them rank these blind (ab_test, target_wav as the reference) before "
                    f"calling one the best." if close else
                    "The first is clearly the closest by score. Still let the user hear it against target_wav.")
+    if res.get("melody_reference_wav"):
+        res["next"] += (" Rank the melody_wav renders too (melody_reference_wav as the reference): late starts, "
+                        "note ends and balance show in a phrase before they do in one note.")
+    elif res.get("melody_notes"):
+        res["next"] += (" The recording is one note, so each candidate's melody_wav plays a tune around it with "
+                        "nothing to compare to: play it to hear key tracking and note ends.")
     return res
