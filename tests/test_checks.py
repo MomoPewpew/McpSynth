@@ -27,6 +27,14 @@ def test_unrouted_macro_flagged():
     assert "no routes" in checks.macro_reach(p)[0]
 
 
+def test_macro_used_only_as_via_is_routed():
+    def wobble(octaves):
+        return _saw(lfos=[{"shape": "sine", "rate_hz": 3}],
+                    modulation=[{"source": "lfo1", "target": "filter1.cutoff", "amount": octaves, "via": "macro1"}])
+    assert checks.macro_reach(wobble(3.0)) == []
+    assert "barely changes" in checks.macro_reach(wobble(0.001))[0]  # still measured
+
+
 def test_clipping_flagged_with_fix():
     p = _saw(master={"level_db": 12}, oscillators=[{"type": "va", "wave": "saw", "level_db": 6}])
     w = checks.levels(p)

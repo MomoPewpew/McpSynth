@@ -54,7 +54,7 @@ def macro_reach(patch: dict) -> list[str]:
     macros = patch.get("macros", [])
     mods = patch.get("modulation", [])
     for i, mc in enumerate(macros, 1):
-        routes = [m for m in mods if m.get("source") == f"macro{i}"]
+        routes = [m for m in mods if f"macro{i}" in (m.get("source"), m.get("via"))]
         if not routes:
             out.append(f"macro {i} ({mc.get('name', '')}) has no routes")
             continue
