@@ -202,7 +202,25 @@ def results(rid: str, wait_s: float = 0.0) -> dict:
         ids = [s for s in (body["tiers"].get(t) or []) if s in by_id and s not in placed]
         placed.update(ids)
         tiers.append({"tier": t, "examples": [entry(s) for s in ids]})
-    return {"round": rid, "submitted": True, "submission": body.get("submission", 1), "question": meta["question"],
-            "tiers": tiers, "unranked": [entry(s) for s in by_id if s not in placed],
-            "comment": str(body.get("comment") or ""),
-            "reference_plays": {k: int(v) for k, v in (body.get("reference_plays") or {}).items()}}
+    out = {"round": rid, "submitted": True, "submission": body.get("submission", 1), "question": meta["question"],
+           "tiers": tiers, "unranked": [entry(s) for s in by_id if s not in placed],
+           "comment": str(body.get("comment") or ""),
+           "reference_plays": {k: int(v) for k, v in (body.get("reference_plays") or {}).items()}}
+    if (rd / "predictions.json").is_file():
+        out["prediction"] = prediction(json.loads((rd / "predictions.json").read_text()), tiers)
+    return out
+
+
+def prediction(pred: dict, tiers: list[dict]) -> dict:
+    """How often a saved prediction ({"score": {label: distance}}, lower = closer) put two examples from different
+    tiers in the user's order. Read only after they've sent: the round stays blind."""
+    rank = {e["label"]: i for i, t in enumerate(tiers) for e in t["examples"]}
+    got = [(rank[k], v) for k, v in pred.get("score", {}).items() if k in rank]
+    ok = n = 0
+    for i, (ta, sa) in enumerate(got):
+        for tb, sb in got[i + 1:]:
+            if ta != tb:
+                n += 1
+                ok += 0.5 if sa == sb else float((sa < sb) == (ta < tb))  # a tie in the score: half, as in eartest
+    return {"agreed": ok, "pairs": n, "share": round(ok / n, 2) if n else None,
+            "score": pred.get("score", {})}

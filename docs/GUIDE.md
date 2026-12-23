@@ -203,8 +203,12 @@ tune.
 
 ### When a model "isn't right" and every knob ties
 
-For a held note (blown, bowed, sung), start with `tools/diagnose/ingredients.py`: give it recordings and a patch, and
-it writes the hybrids below in seconds, with the score's prediction. The trumpet took four rounds this way.
+For a held note (blown, bowed, sung), start with `swap_round(patch, instrument)`: it splits a few of the
+instrument's notes into ingredients (each harmonic's held level, its onset, the pitch course, the noise, the stereo
+image), swaps them one at a time with the patch's, and opens the blind round, with the recording as the reference,
+in about 20 s. The rebuild (the control) and the patch as it is (an anchor) are always in; `swaps` picks the rest.
+The score's prediction is saved with the round, and `ab_results` reports how often it agreed with the user. The
+trumpet took four rounds this way. For loose WAV files, `paths` + `keys`, or `tools/diagnose/ingredients.py`.
 
 Rebuild the reference and transplant before adding features. tools/diagnose (see its README) splits a recorded
 note into its spectral peaks and sums them back. If that rebuild sounds like the recording, build hybrids: one

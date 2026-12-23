@@ -41,7 +41,7 @@ For held notes of any instrument, start here:
 
 | Script | What it does |
 | --- | --- |
-| ingredients.py | Takes a JSON config (recordings, keys, velocities, a patch), splits every note into harmonics, noise, pitch and onset, and swaps one at a time with the synth's. Prints the differences and the match score's prediction. |
+| ingredients.py | Takes a JSON config (recordings, keys, velocities, a patch), splits every note into harmonics, noise, pitch and onset, and swaps one at a time with the synth's. Prints the differences and the match score's prediction. The work is in mcpsynth/swaps.py; the MCP tool `swap_round` does the same from a store instrument and opens the blind round. |
 | melody.py | A blind melody round: patches against the recorded samples (an SFZ) playing the same notes. Do this early. Patches named in "wet" keep their reverb. |
 | melody_swaps.py | The same melody with each note split into harmonics and noise and the halves swapped between the recording and a patch (the noise can also be none, or noise shaped like the recording's). Tells which half spoils a melody. |
 | trumpet_curves.py, trumpet_attack.py, trumpet_engine.py | The trumpet's next three rounds (milestone 47): which tone curve, which part of the onset, and the engine's own version. They need the VSCO-2-CE trumpet and renders/diagnose/trumpet/config.json. |

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import time
 
 from pydantic import ValidationError
 from pathlib import Path
@@ -591,6 +592,53 @@ def ab_test(examples: list[Any], references: Optional[list[Any]] = None, questio
     return json.dumps({"ok": True, **r, "next": f"Tell the user the page is up ({note}: {r['url']}) and to press "
                        "'Send to the agent' when done, then call ab_results with this round. Don't reveal which example is which "
                        "until they've sent."}, indent=1)
+
+
+@mcp.tool(structured_output=False)
+def swap_round(patch: dict[str, Any], instrument: Optional[str] = None, paths: Optional[list[str]] = None,
+               keys: Optional[list[int]] = None, vels: Optional[list[float]] = None, swaps: Optional[list[str]] = None,
+               dur_s: float = 2.0, keep_space: bool = False, question: str = "") -> str:
+    """What gives a matched held note (blown, bowed, sung) away? Splits recorded notes into ingredients (each
+    harmonic's held level, its onset over the first 0.6 s, the pitch course, the noise between the harmonics, the
+    stereo image), swaps them one at a time between the recording and the patch, and opens the blind ab_test
+    round of the results in one call. An ingredient whose swap moves the rank is a cause; one that ties is ruled
+    out. Use it when a matched patch "isn't right" and the knobs all tie.
+    Notes: a sampler instrument from the store (4 keys over its range in the loudest layer and the middle one in the
+    softest, or `keys`: sampled roots), or WAV `paths` with their `keys` (and `vels`). They must hold for over dur_s.
+    swaps: which variants (default all; names in the result); the rebuild (the recording summed back from its own
+    ingredients: the control: if the user hears it as unlike the recording, nothing else in the round counts) and
+    the patch as it is (the anchor) are always in. The patch plays without reverb and delay unless keep_space.
+    The recording is the round's reference. Returns the round id; the score's prediction is saved with it, and
+    ab_results reports how often it agreed with the user. Stay blind: say only "the recording's and the patch's
+    ingredients swapped one at a time", never which letter is which, until they've sent."""
+    from . import abtest
+    from . import swaps as sw
+    try:
+        if instrument:
+            notes = sw.pick_notes(instrument, keys)
+        elif paths:
+            notes = sw.file_notes(paths, keys or [], vels)
+        else:
+            raise ValueError("give an instrument from the store, or paths with their keys")
+        name = studio.slugify(patch.get("name") or "patch") if isinstance(patch, dict) else "patch"
+        out = studio.RENDERS / "swaps" / f"{name}-{int(time.time())}"
+        r = sw.build(patch, notes, out, dur_s=dur_s, only=swaps, dry_patch=not keep_space)
+        rd = abtest.open_round([{"path": p, "label": k} for k, p in r["paths"].items()],
+                               [{"path": r["original"], "label": "the recording"}],
+                               question or "Which sound most like the recording? Each plays the same notes in the "
+                                           "same order.")
+    except studio.PatchError as e:
+        return json.dumps({"ok": False, "errors": e.errors})
+    except (ValueError, FileNotFoundError) as e:
+        return _errors(e)
+    (abtest.root() / rd["round"] / "predictions.json").write_text(json.dumps({"score": r["score"],
+                                                                               "stats": r["stats"]}, indent=1))
+    note = "opened in the browser" if rd["opened"] else "open this link in a browser"
+    return json.dumps({"ok": True, **rd, "variants": {k: sw.SWAPS[k] for k in r["paths"]},
+                       "notes": [{"key": m["key"], "vel": m["vel"]} for m in notes], "stats": r["stats"],
+                       "next": f"Tell the user the page is up ({note}: {rd['url']}): the recording's and the patch's "
+                               "ingredients swapped one at a time, the same notes in each. Don't say which is which "
+                               "or what you expect until they've sent; then ab_results with this round."}, indent=1)
 
 
 @mcp.tool(structured_output=False)

@@ -636,6 +636,19 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
       lifted before the next), and `match_key_tracking` still returns only its octave run.
     - `tools/diagnose/melody.py` now uses the module and plays the default tune when the config has no `notes`.
 
+52. **Swap rounds in one call (done, unreleased, 2026-12-23):** MCP tool `swap_round` and `mcpsynth/swaps.py`
+    (`tools/diagnose/ingredients.py`'s code, moved unchanged: same scores and byte-identical WAVs on the trumpet
+    config). From a store instrument it picks 4 keys over the range in the loudest layer plus the middle one in the
+    softest (or `keys`; or WAV `paths`). It builds the 11 variants (or `swaps`, always with the rebuild as the
+    control and the patch as it is as an anchor) and opens the blind round with the recording as the reference.
+    About 20 s for the Matched Violin.
+    - **The prediction is kept:** the score of each variant goes into the round's `predictions.json`, and
+      `ab_results` reports how many cross-tier pairs it put in the user's order (ties half, as in eartest). Read
+      only after the user has sent, so the round stays blind.
+    - **Notes that don't hold** are refused: the level just before `dur_s` must be within 20 dB of the held level.
+      The old length check passed any file long enough, ringing tails included.
+    - New swaps go into `SWAPS` and `variants`; the fitted violin body (idea 2) is the first candidate.
+
 ## Next (todo)
 
 - The Matched Violin in a DAW. Last DAW test (2026-12-10, Ardour, v0.28.0's Matched Salamander Piano): "the best modelled piano
@@ -650,7 +663,12 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
   1. ~~Score from a pretrained audio embedding~~: tried in milestone 50, no better than the score.
   2. A fitted violin body: a dense per-microphone body filter estimated from the recording, so vibrato sweeps the
      harmonics over narrow resonances and makes the ~6 dB swings itself ("homogeneous tone"; the room only faked it).
-     Test it first as a blind swap round with the diagnose tools; if it wins, add it to the engine and the matcher.
+     **Probably already answered (found 2026-12-23):** round b1 (2026-12-13, renders/diagnose/violin/predictions.md,
+     `tools/diagnose/violin_body_swings.py`) put the real violin with its swings removed in S beside the recording,
+     and the synth with each harmonic's level following its own note's vibrato (per-note body slopes, more exact
+     than one shared body) in B, under the plain synth's A. A shared fitted body would be a smoothed version of
+     that. Only worth a round if the "homogeneous tone" comment returns on a patch whose starts are already right
+     (b1's S versions all had the recorded onset).
   3. ~~The melody round as a tool~~: done in milestone 51.
   - Engine:
     - Legato and transitions: slurs, glides, bow changes with the string still sounding. No round has tested any.
@@ -661,4 +679,4 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     - An anchor version kept in every blind round, so tiers compare across rounds (one render went from C to A).
     - `match_reverb` as a capped last step (heavy rooms lost).
     - New instruments to find new gaps: a flute (jet untested), a cello, a plucked guitar.
-    - A swap-round tool: split into ingredients, swap, make the blind round in one call.
+    - ~~A swap-round tool~~: done in milestone 52.
