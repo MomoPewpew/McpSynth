@@ -23,7 +23,11 @@ the **spectrogram image** returned by `render`, the **analysis numbers**, and **
    use `ab_test` instead: a page where they rank them in tiers by ear, then `ab_results`. It is always blind
    (shuffled letters, loudness-matched, the original playable when matching); keep it blind in what you say:
    don't name which letter is new, saved or your pick until they've sent. Knowing biases the ear.
-   and ask which directions to pursue.
+   A tier is a place in its round, not a grade (one render went from C to A with different company): for rounds
+   you'll compare, give them one `series` name and, in the first, an `anchor` (the saved version of the same
+   notes). Every round of the series then holds the anchor as one more blind example, and `ab_results` places
+   each version against it (`vs_anchor`) and lists every version of the series (`series_table`).
+   Ask which directions to pursue.
 9. **Tell the user, briefly, how you got the sound** (at most 3 sentences per reply, not per preset). Name the
    one or two decisions that matter, in plain synth terms, so they learn what the knobs do:
    - "For the spacey feel I stacked detuned saws with a slowly sweeping lowpass and put a 9 s dark reverb on it."

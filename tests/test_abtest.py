@@ -68,3 +68,50 @@ def test_round_rejects_bad_input(renders):
         abtest.open_round([a, a], tiers=["S", "S"], open_browser=False)
     with pytest.raises(ValueError):
         abtest.results("../etc")
+
+
+def _send(rid, ranking):
+    """Rank by label: {"S": ["x"], ...}; labels starting with 'anchor' find the anchor."""
+    rd = studio.RENDERS / "ab" / rid
+    meta = json.loads((rd / "round.json").read_text())
+    ids = {("anchor" if e.get("anchor") else e["label"]): e["id"] for e in meta["examples"]}
+    (rd / "result.json").write_text(json.dumps({"tiers": {t: [ids[x] for x in xs] for t, xs in ranking.items()}}))
+
+
+def test_a_series_places_every_version_against_one_anchor(renders):
+    x, y, z = (_wav(renders / f"{n}.wav", 0.1, f) for n, f in (("x", 440), ("y", 550), ("z", 660)))
+    saved = _wav(renders / "saved.wav", 0.1, 330)
+    r1 = abtest.open_round([{"path": x, "label": "x"}, {"path": y, "label": "y"}], open_browser=False,
+                           series="Violin melody", anchor={"path": saved, "label": "saved"})
+    assert r1["anchor_added"] and r1["examples"] == 3
+    _wav(renders / "saved.wav", 0.3, 880)  # re-rendered at the same path: the series keeps its copy
+    _send(r1["round"], {"S": ["x"], "B": ["anchor"], "C": ["y"]})
+    res = abtest.results(r1["round"])
+    assert res["anchor"]["tier"] == "B"
+    vs = {e["label"]: e["vs_anchor"] for t in res["tiers"] for e in t["examples"]}
+    assert vs == {"x": 2, "y": -1, "anchor: saved": 0}
+
+    r2 = abtest.open_round([{"path": y, "label": "y"}, {"path": z, "label": "z"}], open_browser=False,
+                           series="violin melody")  # the same series, any spelling
+    assert r2["anchor_added"]
+    _send(r2["round"], {"S": ["z"], "A": ["anchor", "y"]})
+    tab = abtest.results(r2["round"])["series_table"]
+    assert [a["tier"] for a in tab["anchor_tiers"]] == ["B", "A"]  # the anchor moved: the company did
+    assert [(v["label"], v["mean_vs_anchor"]) for v in tab["versions"]] == [("x", 2.0), ("z", 1.0), ("y", -0.5)]
+    assert len(tab["versions"][2]["rounds"]) == 2  # the same file in two rounds is one version
+
+
+def test_series_mistakes_are_refused_and_an_anchor_among_the_examples_is_not_doubled(renders):
+    a, b = _wav(renders / "a.wav", 0.1), _wav(renders / "b.wav", 0.1, 550)
+    with pytest.raises(ValueError, match="give its anchor"):
+        abtest.open_round([a, b], open_browser=False, series="new")
+    with pytest.raises(ValueError, match="give series"):
+        abtest.open_round([a, b], open_browser=False, anchor=a)
+    r = abtest.open_round([a, b], open_browser=False, series="s", anchor=a)
+    assert not r["anchor_added"] and r["examples"] == 2
+    with pytest.raises(ValueError, match="already has an anchor"):
+        abtest.open_round([a, b], open_browser=False, series="s", anchor=b)
+    t = np.arange(3 * SR) / SR  # a 3 s example beside a 1 s anchor
+    wavfile.write(renders / "long.wav", SR, (0.1 * np.sin(2 * np.pi * 300 * t)).astype(np.float32))
+    r = abtest.open_round([str(renders / "long.wav"), b], open_browser=False, series="s")
+    assert "same notes" in r["warnings"][0]

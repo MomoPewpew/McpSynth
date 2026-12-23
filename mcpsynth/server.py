@@ -571,7 +571,7 @@ def play(paths: list[str], gap_s: float = 0.6) -> str:
 
 @mcp.tool(structured_output=False)
 def ab_test(examples: list[Any], references: Optional[list[Any]] = None, question: str = "",
-            tiers: Optional[list[str]] = None) -> str:
+            tiers: Optional[list[str]] = None, series: Optional[str] = None, anchor: Optional[Any] = None) -> str:
     """Let the user rank sounds by ear on a local web page: a tier list (default S A B C D, best first) they fill
     by dragging cards, playing each with a click. Use it whenever the user judges candidates to zero in on a sound
     (matching a recording or their own idea, before vs after a change, variations): not play.
@@ -581,11 +581,17 @@ def ab_test(examples: list[Any], references: Optional[list[Any]] = None, questio
     examples: 2-40 WAV paths (render_batch first), or {"path": ..., "label": ...} (the label is for you). references: WAVs the user compares against, playable on the page (the recording
     when matching; leave out for their own creative vision). question: what to judge, e.g. "Which is closest to
     the recording's attack?". All files are copied at matched loudness. Opens the page in the browser; then call
-    ab_results with the round id to get the tiers."""
+    ab_results with the round id to get the tiers.
+    A tier is a place in its round, not a grade: the same render has ranked C beside one set and A beside another.
+    For rounds you'll compare (several rounds zeroing in on one sound), give them one `series` name: its first round
+    also takes an `anchor` (a WAV of the same notes as the examples: the saved version is a good one), and every
+    round of the series holds that anchor as one more blind example (it counts toward the 40). ab_results then
+    gives each example's `vs_anchor` (tiers above it, + ; below, -) and a `series_table` of every version from
+    every round, placed against the anchor. Don't tell the user which letter is the anchor."""
     from . import abtest
 
     try:
-        r = abtest.open_round(examples, references, question, tiers)
+        r = abtest.open_round(examples, references, question, tiers, series=series, anchor=anchor)
     except (ValueError, FileNotFoundError) as e:
         return _errors(e)
     note = "opened in the browser" if r["opened"] else "open this link in a browser"

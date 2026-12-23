@@ -649,6 +649,18 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
       The old length check passed any file long enough, ringing tails included.
     - New swaps go into `SWAPS` and `variants`; the fitted violin body (idea 2) is the first candidate.
 
+53. **An anchor across rounds (done, unreleased, 2026-12-23):** `ab_test(series=..., anchor=...)`. A tier is a
+    place in its round: milestone 49's byte-identical render went C -> A with different company. The first round of
+    a series takes the anchor WAV (copied into renders/ab/series/, so re-rendering its source can't change it), and
+    every later round of the series adds it as one more blind example. An anchor already among the examples (the
+    same bytes) isn't doubled; an anchor of another length than the examples is flagged.
+    - **`ab_results`:** each example's `vs_anchor` (tiers above the anchor: +2, level: 0, below: -1) and a
+      `series_table`: every version from every sent round of the series, one row per file (by content, so a
+      version repeated in several rounds is one row with each round's place and the mean), best first, plus the
+      anchor's own tier per round (its moving is the company changing, not the sound).
+    - **Not done:** `swap_round` has no series (its rounds have their own anchor, the patch as it is), and rounds
+      from before this have none: eartest still compares only within rounds.
+
 ## Next (todo)
 
 - The Matched Violin in a DAW. Last DAW test (2026-12-10, Ardour, v0.28.0's Matched Salamander Piano): "the best modelled piano
@@ -676,7 +688,7 @@ any file. Latency of a 250 ms poll is irrelevant for "click to audition".
     - Swells within a note (bows, winds), fitted from recordings with crescendos, on aftertouch or the mod wheel.
     - A bow with pressure and position as continuous controls, so the uneven start is set, not an accident.
   - Matcher and process:
-    - An anchor version kept in every blind round, so tiers compare across rounds (one render went from C to A).
+    - ~~An anchor version kept in every blind round~~: done in milestone 53 (`ab_test` series).
     - `match_reverb` as a capped last step (heavy rooms lost).
     - New instruments to find new gaps: a flute (jet untested), a cello, a plucked guitar.
     - ~~A swap-round tool~~: done in milestone 52.
